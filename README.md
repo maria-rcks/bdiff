@@ -2,7 +2,7 @@
 
 GNU `diff` for Linux, rewritten in [Blood](https://blood-lang.org): it prints what GNU diff 3.10 prints, in less time, and hands over the calls it isn't sure about.
 
-It is checked against GNU diffutils 3.10 as Debian 13 ships it. Early work: an independent check of an earlier version found 19 faults, most of them around pipes, special files and handing over. They are fixed, and there may be more. For x86-64 only. `patch`, `diff3` and `sdiff` are to follow.
+It is checked against GNU diffutils 3.10 as Debian 13 ships it. Early work: an independent check of an earlier version found 19 faults, most of them around pipes, special files and handing over. They are fixed, but the next check found rare cases in which two different things still count as the same, so don't rely on it yet. For x86-64 only. `patch`, `diff3` and `sdiff` are to follow.
 
 ## The same edit as GNU
 
