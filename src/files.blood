@@ -19,6 +19,9 @@ pub fn reason(code: i32) -> str {
     else if code == 40 { "Too many levels of symbolic links" }
     else if code == 36 { "File name too long" }
     else if code == 5 { "Input/output error" }
+    else if code == 9 { "Bad file descriptor" }
+    else if code == 27 { "File too large" }
+    else if code == 32 { "Broken pipe" }
     else if code == 28 { "No space left on device" }
     else if code == 24 { "Too many open files" }
     else if code == 12 { "Cannot allocate memory" }
@@ -61,14 +64,18 @@ pub fn load(f: Input) -> Vec<u8> needs { Sys } fails { std.os.Errno } {
 }
 
 /// Everything printed. It goes out in large pieces.
-pub struct Out { bytes: std.bytes.Bytes, broken: bool }
+pub struct Out {
+    bytes: std.bytes.Bytes
+    /// The error that ended all output, or 0.
+    broken: i32
+}
 
 pub fn Out.flush(mut out: Out) needs { Sys } {
     let at: u64 = 0
     let n = out.bytes.len()
-    while at < n && !out.broken {
+    while at < n && out.broken == 0 {
         try { at += Sys.write(1, out.bytes.view_range(at, n))?.to_u64() } catch {
-            std.os.Errno { code } => { if code != 4 { out.broken = true } }
+            std.os.Errno { code } => { if code != 4 { out.broken = code } }
         }
     }
     out.bytes.clear()

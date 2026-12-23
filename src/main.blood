@@ -442,10 +442,13 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env } {
     if !sure || auto || (english && !begins(order, "en")) {
         if find_original() is .Some(path) { become(path, whole) }
     }
-    let r = Run { o: move o, program: move program, english, old_dates: is_c(locale("LC_TIME")), c_letters: is_c(locale("LC_CTYPE")), inside: [], original: .None, out: Out { bytes: std.bytes.Bytes.new(), broken: false } }
+    let r = Run { o: move o, program: move program, english, old_dates: is_c(locale("LC_TIME")), c_letters: is_c(locale("LC_CTYPE")), inside: [], original: .None, out: Out { bytes: std.bytes.Bytes.new(), broken: 0 } }
     let status = compare_operands(mut r)
     r.out.flush()
-    if r.out.broken { return 2 }
+    if r.out.broken != 0 {
+        complain(r.program, "standard output", reason(r.out.broken))
+        return 2
+    }
     status
 }
 

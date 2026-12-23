@@ -1,0 +1,35 @@
+# Which edit GNU diff picks
+
+Two files usually have many shortest edits. Programs that read a diff, and people who compare two of them, want the one GNU diff prints. Its source was not opened for this. What follows was worked out by asking the program about made-up files, writing down a rule, and counting where the rule and the program differ.
+
+The base is E. Myers, "An O(ND) Difference Algorithm and Its Variations" (1986), in its linear-space form: search from both corners at once, split where the two searches meet, and repeat on both halves. The paper leaves the following open.
+
+## Small files, `--minimal`
+
+All pairs of files with up to 6 lines of 3 kinds and up to 5 lines of 4 kinds, each shape once: 277,511 pairs. All answers are shortest edits. The variants of the algorithm were run against them.
+
+| Rule | Pairs that differ |
+|---|---|
+| diagonals upwards, no sliding | more than 47,000 |
+| diagonals from the highest to the lowest, changes slide down | 45,546 of 198,947 |
+| the same, but a run of changes that can stand next to a change of the other file goes there | 11,812 of 198,947 |
+| the same, and lines that both files begin or end with are set aside first | **0 of 277,511** |
+
+The manual describes the last point under `--horizon-lines`. With `-u` and `-c`, as many of those lines stay in the comparison as there are lines of context. That showed on real edits: `-U0` agreed at once, `-u` in 92%.
+
+## Default mode
+
+- **Lines without a partner** in the other file are left out of the search. With that rule: 0 of 277,511 pairs differ. On 235,312 real edits, 1.6% did.
+- **Frequent lines** are left out too when they stand among such lines. Probes with one frequent line between unmatched ones, one quantity varied at a time, gave:
+  - Frequent is more than 5 occurrences in the other file. The limit doubles when the line's own file reaches 256, 1,024 and 4,096 lines. The size of the other file doesn't matter. Both count only what is left after the shared beginning and end.
+  - A run is what lies between two lines that stay. Frequent lines at its ends stay.
+  - When more than a quarter of a run is frequent, all of them stay.
+  - A block of frequent lines stays if it is longer than 1, or 2 from a run length of 16, 4 from 64, 8 from 256.
+  - From each end, frequent lines stay until three lines without partner in a row have passed, or the first one from the ninth line on.
+
+  Checked with all 16,382 patterns up to 13 lines and 16,206 random ones up to 1,100: 0 differ.
+- **Very different files.** A search that has taken 4,096 steps from each side stops and splits at the furthest point reached, the first one in search order when several are equally far. Found with shuffled files, checked with 50 of them and with the 10 real edits that reach it: 0 differ. The limit was the same for files of 4,000 and of 24,000 lines. It was not checked for files with more than 16 million lines.
+
+## Real edits
+
+See the README for the current count. Data: every n-th modified file in the histories of curl, Django, Go, PostgreSQL, Rails and React. The rules were tuned on one sample and then checked on a second one that shares no edit with it by position in the history.

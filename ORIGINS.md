@@ -1,0 +1,24 @@
+# Origins
+
+Everything that was read to write bdiff, and what for. No source of GNU diffutils, GNU patch, gnulib, git's xdiff, LibXDiff, BusyBox or toybox was opened.
+
+## Read
+
+| What | For |
+|---|---|
+| E. Myers, "An O(ND) Difference Algorithm and Its Variations", 1986 | the comparison |
+| The manual of GNU diffutils, and `diff --help` | the options |
+| The output of GNU diff 3.10 as Debian 13 ships it, on made-up files and on public histories | everything else: which edit is picked, all formats, messages and exit codes. [docs/choices.md](docs/choices.md) has the experiments |
+| Blood 0.0.19 (MIT): `docs/guide`, `skills/blood/SKILL.md` and its references, signatures in `std`, single functions in `std/os/fd.blood`, `std/bytes/ops.blood`, `std/sys/fs/stat.blood` and lines of `pkg/jni` and `pkg/pty` | using the language |
+| `src/original.blood` of burl (MIT, same owner) | how to declare `execv` |
+| README and ORIGINS.md of brep, the file list of bernel | how a repository of this family looks |
+
+## Seen, and not opened
+
+- Blood ships a package `pkg/diff` and an app `apps/bdiff`. Both mention GNU in comments, and what they were written after isn't stated. Only their READMEs were read. The app is measured as a rival.
+- brep's code. Parts of it are written after GNU sources.
+- An earlier `diff` by another agent of the same owner, which had looked into GNU's source.
+
+## What can't be excluded
+
+bdiff was written by an AI model. Such a model has met GNU diff in its training, and the shape of some guesses in the experiments surely comes from there: that runs of changes slide, that frequent lines are treated apart, that a deep search is cut off. Each rule and each number was then measured on the program, as docs/choices.md describes, and nothing was copied from a source.

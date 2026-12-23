@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Times this diff and its rivals on the same work, in turn, on the same machine.
+
+usage: run.py [--second] [--rows WORDS] [--only NAMES] [--save FILE]
+RIVALS names a file with lines `name<TAB>how to call it`; `{}` stands for options and files.
+--second uses other inputs, to see whether a win is real."""
+import argparse, json, os, platform, random, subprocess, sys, time
+
+p = argparse.ArgumentParser()
+p.add_argument("--second", action="store_true"); p.add_argument("--rows", default=""); p.add_argument("--only", default=""); p.add_argument("--save"); p.add_argument("--quick", action="store_true")
+o = p.parse_args()
+here = os.path.dirname(os.path.abspath(__file__))
+work = "/dev/shm/bdiff-bench" + ("-second" if o.second else "")
+seed = 77 if o.second else 7
+os.makedirs(work, exist_ok=True)
+subprocess.run(["cc", "-O2", "-o", work + "/turns", here + "/turns.c"], check=True)
+WORDS = "int return if while for the value of size length count buffer index static const struct node left right parse print error result file name line text open close read write".split()
+
+
+def lines(rnd, n):
+    out = []
+    for _ in range(n):
+        r = rnd.random()
+        if r < 0.15: out.append("")
+        elif r < 0.25: out.append("    }")
+        else: out.append(" " * rnd.choice([0, 4, 4, 8, 12]) + " ".join(rnd.choice(WORDS) for _ in range(rnd.randint(2, 9))) + rnd.choice([";", " {", "", f" {rnd.randint(0, 9999)};"]))
+    return out
+
+
+def edit(rnd, rows, changes):
+    rows = list(rows)
+    for _ in range(changes):
+        k = rnd.randrange(len(rows)); w = rnd.random()
+        if w < 0.5: rows[k] = (rows[k] or "") + " changed"
+        elif w < 0.75: rows[k] = (rows[k] or "") + "\nnew line " + str(k)
+        else: rows[k] = None if rnd.random() < .5 else "other " + str(k)
+    return [r for r in rows if r is not None]
+
+
+def put(name, rows):
+    path = f"{work}/{name}"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f: f.write("\n".join(rows) + "\n")
+
+
+def inputs():
+    if os.path.exists(work + "/done"): return
+    rnd = random.Random(seed); k = 3 if o.second else 1
+    s = lines(rnd, 30 * k); put("small1", s); put("small2", edit(rnd, s, 3)); put("small3", s)
+    s = lines(rnd, 3000 * k); put("source1", s); put("source2", edit(rnd, s, 12))
+    s = lines(rnd, 30000 // k); put("mb1", s); put("mb2", edit(rnd, s, 20)); put("mbmany2", edit(rnd, s, 1500))
+    x = s[:]; rnd.shuffle(x); put("shuffled2", x)
+    r = [rnd.choice(["a", "b", "}", "", "x = 1;"]) for _ in range(20000 // k)]; put("repeat1", r); put("repeat2", [rnd.choice(["a", "b", "}", "", "x = 1;"]) if rnd.random() < .2 else l for l in r])
+    s = lines(rnd, 3000000 // k); put("big1", s); put("bigsame", s); put("bigfew2", edit(rnd, s, 30)); put("bigmany2", edit(rnd, s, 30000 // k)); put("bigend2", s[:-1] + ["the end"])
+    for i in range(10000 // k):
+        s = lines(rnd, rnd.randint(5, 200)); n = f"{i % 97:02d}/{i % 7}/f{i}.c"; put("tree1/" + n, s); put("tree2/" + n, edit(rnd, s, 3) if i % 100 == 3 else s)
+    open(work + "/done", "w").close()
+
+
+ROWS = [("start: --version", 400, ["--version"], None), ("two small files, same", 400, [], ("small1", "small3")), ("two small files", 400, [], ("small1", "small2")), ("two small files, -u", 400, ["-u"], ("small1", "small2")),
+        ("100 KB, 12 changes, -u", 200, ["-u"], ("source1", "source2")), ("1 MB, 20 changes, -u", 100, ["-u"], ("mb1", "mb2")), ("1 MB, 20 changes, -uw", 60, ["-uw"], ("mb1", "mb2")), ("1 MB, 1500 changes, -u", 60, ["-u"], ("mb1", "mbmany2")),
+        ("1 MB, shuffled lines", 5, ["-u"], ("mb1", "shuffled2")), ("20,000 lines of 5 kinds", 7, ["-u"], ("repeat1", "repeat2")),
+        ("100 MB, same", 11, [], ("big1", "bigsame")), ("100 MB, last line, -q", 11, ["-q"], ("big1", "bigend2")), ("100 MB, 30 changes, -u", 9, ["-u"], ("big1", "bigfew2")), ("100 MB, 30,000 changes, -u", 5, ["-u"], ("big1", "bigmany2")),
+        ("10,000 files, 100 changed, -ru", 11, ["-ru"], ("tree1", "tree2")), ("10,000 files, 100 changed, -rq", 11, ["-rq"], ("tree1", "tree2"))]
+inputs()
+rivals = [l.rstrip("\n").split("\t") for l in open(os.environ["RIVALS"]) if l.strip()]
+if o.only: rivals = [r for r in rivals if any(w in r[0] for w in o.only.split(","))]
+result = {"machine": next((l.split(":")[1].strip() for l in open("/proc/cpuinfo") if "model name" in l), platform.machine()), "cpus": os.cpu_count(), "date": time.strftime("%Y-%m-%d"),
+          "commit": subprocess.run(["git", "-C", here, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip(), "second": o.second, "rows": {}}
+print(f"{'':32}" + "".join(f"{n:>15}" for n, _ in rivals))
+for name, rounds, opts, files in ROWS:
+    if o.rows and not any(w in name for w in o.rows.split("|")): continue
+    call = opts + ([f"{work}/{f}" for f in files] if files else [])
+    text = ""
+    for _, how in rivals:
+        words = []
+        for w in how.split(" "):
+            words += call if w == "{}" else [w]
+        text += "\t".join(words) + "\n"
+    r = subprocess.run([work + "/turns", str(max(3, rounds // 4) if o.quick else rounds), work + "/out"], input=text, capture_output=True, text=True, env=dict(os.environ, LC_ALL="C.UTF-8", GIT_CONFIG_NOSYSTEM="1", HOME=work)).stdout.split("\n")
+    row = {}
+    for (n, _), l in zip(rivals, r):
+        a, b, m, c = l.split(); row[n] = {"us": float(a), "best": float(b), "kib": int(m), "exit": int(c)}
+    result["rows"][name] = row
+    show = lambda u: f"{u / 1e3:.2f} ms" if u < 1e6 else f"{u / 1e6:.2f} s"
+    print(f"{name:32}" + "".join(f"{show(v['us']) if v['exit'] < 3 else 'exit ' + str(v['exit']):>15}" for v in row.values()), flush=True)
+    print(f"{'  memory':32}" + "".join(f"{v['kib'] / 1024:>12.1f} MB" for v in row.values()), flush=True)
+if o.save: json.dump(result, open(o.save, "w"), indent=1)
