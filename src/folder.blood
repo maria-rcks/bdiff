@@ -7,15 +7,32 @@ pub struct Span { from: u32, to: u32, kind: u8 }
 
 fn Names.name(n: Names, i: u64) -> [u8] { n.text[n.spans[i].from.to_u64()..n.spans[i].to.to_u64()] }
 
-/// The bytes of the character at `at`, 1 where the text isn't UTF-8.
+/// The bytes of the character at `at`, or 0 where the text isn't UTF-8. The C library still knows the
+/// longer forms of five and six bytes.
 fn char_len(s: [u8], at: u64) -> u64 {
     let c = s[at]
-    let n: u64 = if c < 0xC2 || c > 0xF4 { 1 } else if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }
-    if at + n > s.len() || !std.bytes.is_valid_utf8_range(s, at, at + n) { 1 } else { n }
+    if c < 0x80 { return 1 }
+    if c < 0xC2 || c > 0xFD { return 0 }
+    let n: u64 = if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else if c < 0xF8 { 4 } else if c < 0xFC { 5 } else { 6 }
+    if at + n > s.len() { return 0 }
+    for i in at + 1..at + n { if s[i] & 0xC0 != 0x80 { return 0 } }
+    // no longer form than needed, and no halves of a pair
+    let d = s[at + 1]
+    if (c == 0xE0 && d < 0xA0) || (c == 0xED && d > 0x9F) || (c == 0xF0 && d < 0x90) || (c == 0xF8 && d < 0x88) || (c == 0xFC && d < 0x84) { 0 } else { n }
 }
 
-/// Whether `name` matches a pattern with `*` and `?`. With `utf8`, `?` is a whole character. In a UTF-8
-/// locale either way will do.
+fn is_text(s: [u8]) -> bool {
+    let at: u64 = 0
+    while at < s.len() {
+        let n = char_len(s, at)
+        if n == 0 { return false }
+        at += n
+    }
+    true
+}
+
+/// Whether `name` matches a pattern with `*` and `?`. With `utf8`, `?` is a whole character, and both
+/// have to be UTF-8.
 fn matches(pattern: [u8], name: [u8], utf8: bool) -> bool {
     let p: u64 = 0
     let n: u64 = 0
@@ -31,12 +48,19 @@ fn matches(pattern: [u8], name: [u8], utf8: bool) -> bool {
             p += 1
         } else if star != std.u64.MAX {
             p = star + 1
-            back += 1
+            back += if utf8 { char_len(name, back) } else { 1 }
             n = back
         } else { return false }
     }
     while p < pattern.len() && pattern[p] == '*' { p += 1 }
     p == pattern.len()
+}
+
+/// Whether a pattern of `-x` excludes a name. In a UTF-8 locale it can match by characters or by bytes,
+/// and only by bytes when one of the two isn't UTF-8.
+fn is_excluded(name: [u8], excludes: [std.bytes.Bytes], utf8: bool) -> bool {
+    for x in excludes { if matches(x, name, false) || (utf8 && is_text(x) && is_text(name) && matches(x, name, true)) { return true } }
+    false
 }
 
 /// The names in a folder that no pattern of `-x` excludes, in no order.
@@ -56,9 +80,7 @@ pub fn list(path: [u8], excludes: [std.bytes.Bytes], utf8: bool) -> Names needs 
                 let kind = buf[at + 18]
                 at = next
                 if name.eq(".") || name.eq("..") { continue }
-                let out = false
-                for x in excludes { if matches(x, name, false) || (utf8 && matches(x, name, true)) { out = true } }
-                if out { continue }
+                if is_excluded(name, excludes, utf8) { continue }
                 let from = names.text.len().to_u32()
                 names.text.push_bytes(name)
                 names.spans.push(Span { from, to: names.text.len().to_u32(), kind })
@@ -128,8 +150,9 @@ fn english(a: [u8], b: [u8]) -> i32 {
 @derive(Copy, Eq)
 pub enum Order { Bytes, English }
 
-/// Puts names in English order. `.None` when it isn't certain for two of them.
-fn Pair.sort_english(p: Pair) -> Option<Pair> {
+/// Puts names in English order. When it isn't certain for two of them, they stay as they are and the answer
+/// is no.
+pub fn Pair.sort_english(mut p: Pair) -> bool {
     let n = p.place.len()
     let by: Vec<u32> = [i.to_u32() for i in 0..n]
     let sure = true
@@ -140,9 +163,9 @@ fn Pair.sort_english(p: Pair) -> Option<Pair> {
     }
     // sorting may not have compared every pair, but neighbours decide
     for i in 1..n { if english(p.names.name(by[i - 1].to_u64()), p.names.name(by[i].to_u64())) >= 0 { sure = false } }
-    if !sure { return .None }
+    if !sure { return false }
     let q = Pair.empty()
-    q.names.text = p.names.text.clone()
+    q.names.text = std.mem.replace(mut p.names.text, [])
     for k in by {
         let at = k.to_u64()
         q.names.spans.push(p.names.spans[at])
@@ -150,7 +173,8 @@ fn Pair.sort_english(p: Pair) -> Option<Pair> {
         q.same.push(p.same[at])
         q.inner.push(p.inner[at])
     }
-    .Some(move q)
+    p = move q
+    true
 }
 
 /// Whether the C library has a locale like `en_US.UTF-8`.
@@ -221,8 +245,8 @@ pub fn Pair.of(move x: Names, move y: Names) -> Pair {
         let c: std.Ordering = if i == x.spans.len() { .Greater } else if j == y.spans.len() { .Less } else { std.bytes.cmp(x.name(i), y.name(j)) }
         let from = all.text.len().to_u32()
         all.text.push_bytes(if c == .Greater { y.name(j) } else { x.name(i) })
-        // the kind only counts for a name in both, where both agree
-        let kind: u8 = if c == .Equal && x.spans[i].kind == y.spans[j].kind { x.spans[i].kind } else { 0 }
+        // for a name in both the kind only counts where they agree
+        let kind: u8 = if c == .Less { x.spans[i].kind } else if c == .Greater || x.spans[i].kind == y.spans[j].kind { y.spans[j].kind } else { 0 }
         all.spans.push(Span { from, to: all.text.len().to_u32(), kind })
         place.push(if c == .Less { 1 } else if c == .Greater { 2 } else { 3 })
         if c != .Greater { i += 1 }
@@ -243,6 +267,7 @@ pub fn join(folder: [u8], name: [u8]) -> std.bytes.Bytes {
 /// The kinds of a folder's entries that are looked at ahead.
 const FILE: u8 = 8
 const FOLDER: u8 = 4
+const LINK: u8 = 10
 /// Files up to this size are compared ahead.
 const SMALL: u64 = 49152
 
@@ -258,46 +283,12 @@ fn peek(path: [u8], mut buf: Vec<u8>) -> Option<u64> needs { Sys } {
     n
 }
 
-fn Pair.has_link(p: Pair) -> bool {
-    // without a kind the two aren't of the same one, and either may be a link
-    for i in 0..p.place.len() { if p.place[i] == 3 && (p.names.spans[i].kind == 10 || p.names.spans[i].kind == 0) { return true } }
-    false
-}
-
-pub fn any_link(tree: [Pair]) -> bool {
-    for p in tree { if p.has_link() { return true } }
-    false
-}
-
-pub fn any_doubt(tree: [Pair]) -> bool {
-    for p in tree { if p.sort_english() is .None { return true } }
-    false
-}
-
-/// Whether the order of the names isn't certain in some folder of a tree. Goes through links as the
-/// comparison does. `one_sided` when a folder without a partner is compared too. Links can go in
-/// circles, so with more than `budget` folders the answer is yes.
-pub fn in_doubt(a: [u8], b: [u8], excludes: [std.bytes.Bytes], utf8: bool, one_sided: bool, mut budget: u64) -> bool needs { Sys } {
-    if budget == 0 { return true }
-    budget -= 1
-    let missing = false
-    let x = try { list(a, excludes, utf8)? } catch { std.os.Errno { .. } => { missing = true; Names.empty() } }
-    let y = try { list(b, excludes, utf8)? } catch { std.os.Errno { .. } => { if missing { return false }; Names.empty() } }
-    let p = Pair.of(move x, move y)
-    if p.sort_english() is .None { return true }
-    for i in 0..p.place.len() {
-        if p.names.spans[i].kind == FILE || (p.place[i] != 3 && !one_sided) { continue }
-        if in_doubt(join(a, p.names.name(i)), join(b, p.names.name(i)), excludes, utf8, one_sided, mut budget) { return true }
-    }
-    false
-}
-
 /// Marks the small files of a pair of folders that are the same.
 fn Pair.look(mut p: Pair, a: [u8], b: [u8]) needs { Sys } {
     let x: Vec<u8> = Vec.zeroed_u8(SMALL)
     let y: Vec<u8> = Vec.zeroed_u8(SMALL)
     for i in 0..p.place.len() {
-        if p.names.spans[i].kind != FILE { continue }
+        if p.names.spans[i].kind != FILE || p.place[i] != 3 { continue }
         let f = join(a, p.names.name(i))
         let g = join(b, p.names.name(i))
         f.push_byte(0)
@@ -311,54 +302,151 @@ fn Pair.look(mut p: Pair, a: [u8], b: [u8]) needs { Sys } {
 /// So many pairs of folders are kept in memory.
 const MOST_AHEAD: u64 = 100000
 
-/// A pair of folders on the way to be read, and which entry of which pair it is.
-struct Visit { a: std.bytes.Bytes, b: std.bytes.Bytes, parent: u32, entry: u32 }
+/// How a tree is walked.
+@derive(Copy)
+pub struct Walk {
+    utf8: bool
+    /// Folders that are walked without a partner: 1 for those of the first tree, 2 for the second.
+    alone: u8
+    /// Whether small files are compared.
+    look: bool
+    /// Whether names come in English order.
+    english: bool
+    /// Whether to stop when that order isn't certain.
+    ask: bool
+}
+
+/// A pair of folders on the way to be read, and which entry of which pair it is. `place` as in `Pair`.
+struct Visit { a: std.bytes.Bytes, b: std.bytes.Bytes, place: u8, parent: u32, entry: u32 }
+
+/// What a visit found. `more` are the folders behind links, or under a name that is something else in the
+/// other tree.
+struct Found { pair: Pair, sure: bool, more: Vec<Visit> }
+
+/// A tree that was read ahead, the outermost pair first. `sure` when the order of all names is certain.
+pub struct Tree { pairs: Vec<Pair>, sure: bool }
 
 /// Reads a whole tree ahead, one level after the other, each on all processors. Whatever can't be
-/// read is left out here and complained about in its turn.
-pub fn read_tree(a: [u8], b: [u8], move first: Pair, excludes: [std.bytes.Bytes], utf8: bool) -> Vec<Pair> needs { Sys, std.tasks.Tasks } {
-    let all: Vec<Pair> = [move first]
+/// read is left out here and complained about in its turn. `place` tells which of the two folders are there.
+pub fn read_tree(a: [u8], b: [u8], move first: Pair, place: u8, excludes: [std.bytes.Bytes], w: Walk) -> Tree needs { Sys, std.tasks.Tasks } {
+    let root = found(move first, a, b, true, w)
     let level: Vec<Visit> = []
-    visits(all[0], 0, a, b, mut level)
+    visits(root.pair, 0, a, b, w.alone, mut level)
+    let more = move root.more
+    let all: Vec<Pair> = [move root.pair]
     // enough to be worth waking other threads?
     let files: u64 = 0
-    for s in all[0].names.spans { if s.kind == FILE { files += 1 } }
-    if level.len() + files / 16 < 8 { return all }
-    let whole = all[0].clone()
-    all[0] = looked(whole, a, b)
-    // a tree of any size, but not all of it in memory
-    while level.len() > 0 && all.len() < MOST_AHEAD {
-        let got = std.tasks.par_map_dynamic(level, 1) { v => look_into(v, excludes, utf8) }
+    for i in 0..all[0].place.len() { if all[0].names.spans[i].kind == FILE && all[0].place[i] == 3 { files += 1 } }
+    if w.look && level.len() + files / 16 >= FEW { all[0].look(a, b) }
+    // a tree of any size, but not all of it in memory. The rest is read only for the order of its names
+    while level.len() > 0 && (all.len() < MOST_AHEAD || w.ask) {
+        let keep = all.len() < MOST_AHEAD
+        let now = w
+        now.look = w.look && keep
         let next: Vec<Visit> = []
         let i: u64 = 0
-        for g in move got {
-            if g is .Some(p) {
-                let at = all.len().to_u32()
-                all[level[i].parent.to_u64()].inner[level[i].entry.to_u64()] = at
-                visits(p, at, level[i].a, level[i].b, mut next)
-                all.push(p.clone())
+        for g in look_into_all(level, excludes, now) {
+            if g is .Some(f) {
+                if !f.sure && w.ask { return Tree { pairs: move all, sure: false } }
+                visits(f.pair, all.len().to_u32(), level[i].a, level[i].b, w.alone, mut next)
+                for v in f.more { more.push(v.clone()) }
+                if keep {
+                    all[level[i].parent.to_u64()].inner[level[i].entry.to_u64()] = all.len().to_u32()
+                    all.push(f.pair.clone())
+                }
             }
             i += 1
         }
         level = move next
     }
-    all
+    let sure = !w.ask || is_sure(move more, excludes, w)
+    Tree { pairs: move all, sure }
 }
 
-fn looked(p: Pair, a: [u8], b: [u8]) -> Pair needs { Sys } {
-    let q = p.clone()
-    q.look(a, b)
-    q
-}
+/// Fewer folders than this aren't worth waking other threads.
+const FEW: u64 = 8
 
-fn look_into(v: Visit, excludes: [std.bytes.Bytes], utf8: bool) -> Option<Pair> needs { Sys } {
-    let p = try { Pair.of(list(v.a, excludes, utf8)?, list(v.b, excludes, utf8)?) } catch { std.os.Errno { .. } => return .None }
-    p.look(v.a, v.b)
-    .Some(move p)
-}
-
-fn visits(p: Pair, at: u32, a: [u8], b: [u8], mut out: Vec<Visit>) {
-    for i in 0..p.place.len() {
-        if p.names.spans[i].kind == FOLDER { out.push(Visit { a: join(a, p.names.name(i)), b: join(b, p.names.name(i)), parent: at, entry: i.to_u32() }) }
+fn look_into_all(level: [Visit], excludes: [std.bytes.Bytes], w: Walk) -> Vec<Option<Found>> needs { Sys, std.tasks.Tasks } {
+    if level.len() < FEW {
+        let few = w
+        few.look = false
+        return [look_into(v, excludes, few) for v in level]
     }
+    std.tasks.par_map_dynamic(level, 1) { v => look_into(v, excludes, w) }
+}
+
+fn look_into(v: Visit, excludes: [std.bytes.Bytes], w: Walk) -> Option<Found> needs { Sys } {
+    let x = Names.empty()
+    let y = Names.empty()
+    try {
+        if v.place & 1 != 0 { x = list(v.a, excludes, w.utf8)? }
+        if v.place & 2 != 0 { y = list(v.b, excludes, w.utf8)? }
+    } catch { std.os.Errno { .. } => return .None }
+    let f = found(Pair.of(move x, move y), v.a, v.b, false, w)
+    if w.look { f.pair.look(v.a, v.b) }
+    .Some(move f)
+}
+
+fn found(move p: Pair, a: [u8], b: [u8], sorted: bool, w: Walk) -> Found needs { Sys } {
+    let sure = !w.english || sorted || p.sort_english()
+    let more: Vec<Visit> = []
+    if w.ask && sure {
+        for i in 0..p.place.len() {
+            let kind = p.names.spans[i].kind
+            if (kind != LINK && kind != 0) || (p.place[i] != 3 && p.place[i] & w.alone == 0) { continue }
+            let v = Visit { a: join(a, p.names.name(i)), b: join(b, p.names.name(i)), place: p.place[i], parent: 0, entry: 0 }
+            let _ = v.settle(w.alone)
+            if v.place != 0 { more.push(move v) }
+        }
+    }
+    Found { pair: move p, sure, more: move more }
+}
+
+/// The folders that a visit leads to, whatever they were called.
+@derive(Copy, Eq, Hash)
+struct Place { a: i64, on_a: i64, b: i64, on_b: i64 }
+
+/// Leaves only the folders in `place`, and nothing where they wouldn't be compared.
+fn Visit.settle(mut v: Visit, alone: u8) -> Place needs { Sys } {
+    let at = Place { a: 0, on_a: 0, b: 0, on_b: 0 }
+    let folders: u8 = 0
+    if v.place & 1 != 0 { try { let s = stat(v.a)?; if s.kind() == .Folder { folders |= 1; at.a = s.words[1]; at.on_a = s.words[0] } } catch { std.os.Errno { .. } => {} } }
+    if v.place & 2 != 0 { try { let s = stat(v.b)?; if s.kind() == .Folder { folders |= 2; at.b = s.words[1]; at.on_b = s.words[0] } } catch { std.os.Errno { .. } => {} } }
+    v.place = if folders == 3 || folders & alone != 0 { folders } else { 0 }
+    at
+}
+
+fn visits(p: Pair, at: u32, a: [u8], b: [u8], alone: u8, mut out: Vec<Visit>) {
+    for i in 0..p.place.len() {
+        if p.names.spans[i].kind == FOLDER && (p.place[i] == 3 || p.place[i] & alone != 0) { out.push(Visit { a: join(a, p.names.name(i)), b: join(b, p.names.name(i)), place: p.place[i], parent: at, entry: i.to_u32() }) }
+    }
+}
+
+/// Whether the order of names is certain in the folders behind links too. Links can go in circles, but the
+/// same two folders have the same names each time.
+fn is_sure(move level: Vec<Visit>, excludes: [std.bytes.Bytes], w: Walk) -> bool needs { Sys, std.tasks.Tasks } {
+    let seen: Set<Place> = Set.new()
+    let names_only = w
+    names_only.look = false
+    while level.len() > 0 {
+        let fresh: Vec<Visit> = []
+        for v in level {
+            let u = v.clone()
+            let at = u.settle(w.alone)
+            if u.place != 0 && seen.insert(at) { fresh.push(move u) }
+        }
+        if seen.len() > MOST_AHEAD { return false }
+        let next: Vec<Visit> = []
+        let i: u64 = 0
+        for g in look_into_all(fresh, excludes, names_only) {
+            if g is .Some(f) {
+                if !f.sure { return false }
+                visits(f.pair, 0, fresh[i].a, fresh[i].b, w.alone, mut next)
+                for v in f.more { next.push(v.clone()) }
+            }
+            i += 1
+        }
+        level = move next
+    }
+    true
 }

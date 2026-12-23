@@ -440,15 +440,23 @@ fn compare_folders(mut r: Run, a: Input, b: Input, at: u64) -> u8 needs { Sys, s
         let y = names_in(r, b, mut trouble)
         if trouble { return 2 }
         pair = Pair.of(move x, move y)
-        // only the outermost folders decide whether the whole tree is read ahead
-        if r.o.recursive && r.inside.len() == 0 && a.stat is .Some(_) && b.stat is .Some(_) && !prints_all(r.o) && r.o.form != .Ed {
-            r.tree = read_tree(a.path, b.path, move pair, r.o.excludes, !r.c_letters)
-            pair = std.mem.replace(mut r.tree[0], Pair.empty())
+        let english = r.order == .English
+        let sure = !english || pair.sort_english()
+        // The outermost folders are read ahead with all that is in them. When the order of names in there isn't
+        // certain, the original answers, and that has to be known before anything is printed.
+        if r.inside.len() == 0 {
+            let ask = english && Sys.has_original() == 1
+            if r.o.recursive && (sure || !ask) {
+                let place: u8 = (if a.stat is .Some(_) { 1u8 } else { 0u8 }) + (if b.stat is .Some(_) { 2u8 } else { 0u8 })
+                let alone: u8 = if r.o.new_file { 3 } else if r.o.first_new_file { 2 } else { 0 }
+                let t = read_tree(a.path, b.path, move pair, place, r.o.excludes, Walk { utf8: !r.c_letters, alone, look: !prints_all(r.o) && r.o.form != .Ed, english, ask })
+                sure = t.sure
+                r.tree = move t.pairs
+                pair = std.mem.replace(mut r.tree[0], Pair.empty())
+            }
+            if ask && !sure { r.hand_over() }
         }
     }
-    // The names of the whole tree decide, before anything is printed.
-    if r.order == .English && r.inside.len() == 0 && Sys.has_original() == 1 && r.order_in_doubt(a, b, pair) { r.hand_over() }
-    if r.order == .English { if pair.sort_english() is .Some(sorted) { pair = sorted.clone() } }
     r.inside.push(Folders { a: a.stat, b: b.stat })
     let status: u8 = 0
     for k in 0..pair.place.len() {
@@ -463,16 +471,6 @@ fn compare_folders(mut r: Run, a: Input, b: Input, at: u64) -> u8 needs { Sys, s
     }
     r.inside.truncate(r.inside.len() - 1)
     status
-}
-
-/// Whether the order of the names isn't certain in one of the folders that will be compared.
-fn Run.order_in_doubt(r: Run, a: Input, b: Input, first: Pair) -> bool needs { Sys } {
-    if !r.o.recursive { return first.sort_english() is .None }
-    let one_sided = r.o.new_file || r.o.first_new_file
-    // a tree that was read ahead has them all, but for what is behind links and in one of the two only
-    if !one_sided && r.tree.len() > 1 && r.tree.len() < MOST_AHEAD && !first.has_link() && !any_link(r.tree) { return first.sort_english() is .None || any_doubt(r.tree) }
-    let budget: u64 = 20000
-    in_doubt(a.path, b.path, r.o.excludes, !r.c_letters, one_sided, mut budget)
 }
 
 const UNREAD: u64 = 18446744073709551615
