@@ -17,6 +17,16 @@ subprocess.run(["cc", "-O2", "-o", work + "/turns", here + "/turns.c"], check=Tr
 WORDS = "int return if while for the value of size length count buffer index static const struct node left right parse print error result file name line text open close read write".split()
 
 
+GIT = {"-ru": ["-r", "-u"], "-uw": ["-u", "-w"], "-rq": ["-r", "--name-only"], "-q": ["--quiet"]}
+
+
+def answer(words):
+    """What a command prints, without headers, which every program words in its own way."""
+    try: out = subprocess.run(words, capture_output=True, timeout=20, env=dict(os.environ, LC_ALL="C.UTF-8", HOME=work)).stdout
+    except subprocess.TimeoutExpired: return None
+    return hash(b"\n".join(l for l in out.split(b"\n") if not l.startswith((b"--- ", b"+++ ", b"diff ", b"index "))).replace(b"@@ ", b"@@\n", 0))
+
+
 def lines(rnd, n):
     out = []
     for _ in range(n):
@@ -67,22 +77,27 @@ rivals = [l.rstrip("\n").split("\t") for l in open(os.environ["RIVALS"]) if l.st
 if o.only: rivals = [r for r in rivals if any(w in r[0] for w in o.only.split(","))]
 result = {"machine": next((l.split(":")[1].strip() for l in open("/proc/cpuinfo") if "model name" in l), platform.machine()), "cpus": os.cpu_count(), "date": time.strftime("%Y-%m-%d"),
           "commit": subprocess.run(["git", "-C", here, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip(), "second": o.second, "rows": {}}
-print(f"{'':32}" + "".join(f"{n:>15}" for n, _ in rivals))
+print("* prints another edit or another form than GNU diff\n" + f"{'':32}" + "".join(f"{n:>15}" for n, _ in rivals))
 for name, rounds, opts, files in ROWS:
     if o.rows and not any(w in name for w in o.rows.split("|")): continue
     call = opts + ([f"{work}/{f}" for f in files] if files else [])
     text = ""
-    for _, how in rivals:
+    full = []
+    for n, how in rivals:
         words = []
         for w in how.split(" "):
-            words += call if w == "{}" else [w]
+            words += (sum((GIT.get(c, [c]) for c in call), []) if n == "git" else call) if w == "{}" else [w]
+        full.append(words)
         text += "\t".join(words) + "\n"
     r = subprocess.run([work + "/turns", str(max(3, rounds // 4) if o.quick else rounds), work + "/out"], input=text, capture_output=True, text=True, env=dict(os.environ, LC_ALL="C.UTF-8", GIT_CONFIG_NOSYSTEM="1", HOME=work)).stdout.split("\n")
     row = {}
     for (n, _), l in zip(rivals, r):
         a, b, m, c = l.split(); row[n] = {"us": float(a), "best": float(b), "kib": int(m), "exit": int(c)}
+    if not name.startswith("100 MB") or o.save:
+        want = answer(["/usr/bin/diff" if "ORIGINAL" not in os.environ else os.environ["ORIGINAL"]] + call)
+        for (n, _), w in zip(rivals, full): row[n]["same"] = row[n]["exit"] < 2 and answer(w) == want
     result["rows"][name] = row
     show = lambda u: f"{u / 1e3:.2f} ms" if u < 1e6 else f"{u / 1e6:.2f} s"
-    print(f"{name:32}" + "".join(f"{show(v['us']) if v['exit'] < 2 else 'over 10 s' if v['exit'] == 137 else 'no answer':>15}" for v in row.values()), flush=True)
+    print(f"{name:32}" + "".join(f"{show(v['us']) + ('' if v.get('same', True) else ' *') if v['exit'] < 2 else 'over 10 s' if v['exit'] == 137 else 'no answer':>15}" for v in row.values()), flush=True)
     print(f"{'  memory':32}" + "".join(f"{v['kib'] / 1024:>12.1f} MB" for v in row.values()), flush=True)
 if o.save: json.dump(result, open(o.save, "w"), indent=1)

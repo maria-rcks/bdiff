@@ -4,5 +4,8 @@ Package {
     src: "src"
     entry: "bdiff.main"
     toolchain: "0.0.19"
-    ffi: Ffi { symbols: ["open", "close", "read", "pread", "write", "fstat", "stat", "isatty", "execv", "fork", "waitpid", "_exit", "getdents", "localtime_r", "clock_gettime"] }
+    ffi: Ffi {
+        symbols: ["open", "close", "read", "write", "fstat", "stat", "isatty", "fork", "waitpid", "_exit", "getdents", "localtime_r", "clock_gettime", "bdiff_*"]
+        linux: Link { c_sources: ["src/start.c"], c_flags: ["-O2"] }
+    }
 }

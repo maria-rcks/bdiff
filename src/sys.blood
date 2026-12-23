@@ -5,12 +5,14 @@ pub shareable extern service Sys {
     fn open(@ptr path: [u8], flags: i32) -> i32 fails { std.os.Errno } = "open";
     fn close(fd: i32) -> i32 = "close";
     fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read";
-    fn pread(fd: i32, mut buf: [u8], at: i64) -> i64 fails { std.os.Errno } = "pread";
     fn write(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write";
     fn fstat(fd: i32, @ptr mut st: [i64]) -> i32 fails { std.os.Errno } = "fstat";
     fn stat(@ptr path: [u8], @ptr mut st: [i64]) -> i32 fails { std.os.Errno } = "stat";
     fn isatty(fd: i32) -> i32 = "isatty";
-    fn execv(path: std.ffi.CStr, @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execv";
+    /// `words` are the arguments, each with a zero at its end.
+    fn become(@ptr path: [u8], words: [u8]) -> i32 = "bdiff_become";
+    fn guard(@ptr path: [u8], words: [u8]) = "bdiff_guard";
+    fn wrote() = "bdiff_wrote";
     fn fork() -> i32 fails { std.os.Errno } = "fork";
     fn waitpid(pid: i32, @ptr mut status: [i32], options: i32) -> i32 fails { std.os.Errno } = "waitpid";
     fn exit(code: i32) = "_exit";

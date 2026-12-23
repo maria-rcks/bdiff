@@ -28,11 +28,62 @@ pub struct Script {
 /// A search deeper than this splits at the furthest point reached and gives up on the shortest edit.
 const DEEPEST: i64 = 4096
 
-/// Texts are followed by this many zero bytes, so that whole words can be read at their end.
-pub const PADDING: u64 = 32
+/// Work on more bytes than this is spread over several threads, in pieces.
+const LARGE: u64 = 4194304
+const PIECE: u64 = 262144
+/// The same for lists of lines.
+const MANY: u64 = 131072
+const PORTION: u64 = 16384
+
+fn pieces(len: u64, size: u64) -> Vec<u64> { [i * size for i in 0..(len + size - 1) / size] }
+
+/// How many bytes `a` and `b` begin with that are the same.
+pub fn same_start(a: [u8], b: [u8]) -> u64 needs { std.tasks.Tasks } {
+    let n = std.num.min(a.len(), b.len())
+    let done: u64 = 0
+    // the first piece alone, then more and more at once
+    let next: u64 = if n < LARGE { n } else { PIECE }
+    while done < n {
+        let end = std.num.min(n, done + next)
+        let from = done
+        if end - done <= PIECE || n < LARGE {
+            let k = std.bytes.common_prefix_len(a[from..end], b[from..end])
+            if k < end - from { return from + k }
+        } else {
+            let same = std.tasks.par_map_dynamic(pieces(end - from, PIECE), 1) { p =>
+                let q = std.num.min(from + p + PIECE, end)
+                if std.bytes.eq(a[from + p..q], b[from + p..q]) { std.u64.MAX } else { from + p + std.bytes.common_prefix_len(a[from + p..q], b[from + p..q]) }
+            }
+            for k in same { if k != std.u64.MAX { return k } }
+        }
+        done = end
+        next = std.num.min(next * 8, 268435456)
+    }
+    n
+}
 
 /// How many bytes at the end of `a` and `b` are the same, at most `most`.
-fn same_end(a: [u8], b: [u8], most: u64) -> u64 {
+fn same_end(a: [u8], b: [u8], most: u64) -> u64 needs { std.tasks.Tasks } {
+    let n = same_end_near(a, b, std.num.min(most, PIECE))
+    let next = PIECE * 8
+    // whole pieces from the end on, several at once
+    while n % PIECE == 0 && n + PIECE <= most && n > 0 {
+        let from = n
+        let count = std.num.min(next, most - n) / PIECE
+        let same = std.tasks.par_map_dynamic(pieces(count * PIECE, PIECE), 1) { p =>
+            std.bytes.eq(a[a.len() - from - p - PIECE..a.len() - from - p], b[b.len() - from - p - PIECE..b.len() - from - p])
+        }
+        for k in same {
+            if !k { break }
+            n += PIECE
+        }
+        if n < from + count * PIECE { break }
+        next = std.num.min(next * 8, 268435456)
+    }
+    if n >= PIECE { n + same_end_near(a[..a.len() - n], b[..b.len() - n], std.num.min(most - n, PIECE)) } else { n }
+}
+
+fn same_end_near(a: [u8], b: [u8], most: u64) -> u64 {
     let n: u64 = 0
     while n + 32 <= most {
         let x = std.simd.u8x32.load(a, a.len() - n - 32)
@@ -45,6 +96,14 @@ fn same_end(a: [u8], b: [u8], most: u64) -> u64 {
     n
 }
 
+fn count_lines(text: [u8]) -> u64 needs { std.tasks.Tasks } {
+    if text.len() < LARGE { return std.bytes.count_byte(text, '\n') }
+    let n: u64 = 0
+    let counts = std.tasks.par_map_dynamic(pieces(text.len(), PIECE), 1) { p => std.bytes.count_byte(text[p..std.num.min(p + PIECE, text.len())], '\n') }
+    for k in counts { n += k }
+    n
+}
+
 const K0: u64 = 0x9E3779B97F4A7C15
 const K1: u64 = 0xD6E8FEB86659FD93
 const K2: u64 = 0xA0761D6478BD642F
@@ -52,14 +111,22 @@ const K2: u64 = 0xA0761D6478BD642F
 @inline(always)
 fn fold(a: u64, b: u64) -> u64 { a.wrapping_mul(b) ^ std.u64.mul_hi(a, b) }
 
-/// Hashes `text[from..to]`. Reads up to 16 bytes from `from` on, whatever `to` is.
+/// The word at `at`, with zeros for what lies behind the text.
+@cold
+fn load_end(text: [u8], at: u64) -> u64 {
+    let w: u64 = 0
+    for i in 0..8 { if at + i < text.len() { w = w | (text[at + i].to_u64() << (i * 8)) } }
+    w
+}
+
 @inline(always)
 @overflow(wrap)
 fn hash(text: [u8], from: u64, to: u64) -> u64 {
     let len = to - from
     if len <= 16 {
-        let a = std.bytes.load_u64_le(text, from)
-        let b = std.bytes.load_u64_le(text, from + 8)
+        let near = from + 16 > text.len()
+        let a = if near { load_end(text, from) } else { std.bytes.load_u64_le(text, from) }
+        let b = if near { load_end(text, from + 8) } else { std.bytes.load_u64_le(text, from + 8) }
         if len < 8 {
             a = a & ((1u64 << (len * 8)) - 1)
             b = 0
@@ -76,14 +143,24 @@ fn hash(text: [u8], from: u64, to: u64) -> u64 {
     fold(std.bytes.load_u64_le(text, to - 16) ^ K0 ^ h, std.bytes.load_u64_le(text, to - 8) ^ K1)
 }
 
-/// Splits `text[from..to]` into lines and hashes them. Padding has to follow `to`.
-fn read_lines(text: [u8], from: u64, to: u64, mut starts: Vec<u32>, mut hashes: Vec<u64>) {
-    let nl = std.simd.u8x32.splat('\n')
+/// The line feeds among the 32 bytes at `at`, up to `to`, one bit each.
+@inline(always)
+fn feeds(text: [u8], at: u64, to: u64) -> u32 {
+    let v = if at + 32 <= text.len() { std.simd.u8x32.load(text, at) } else { std.simd.u8x32.load_tail(text, at, 0) }
+    let found: u32 = (v == std.simd.u8x32.splat('\n')).bitmask()
+    if to - at < 32 { found & ((1u32 << (to - at).to_u32()) - 1) } else { found }
+}
+
+/// Splits `text[from..to]` into lines and hashes them.
+fn lines_of(text: [u8], from: u64, to: u64) -> Side needs { std.tasks.Tasks } {
+    if to - from >= LARGE { return lines_of_large(text, from, to) }
+    let guess = (to - from) / 24 + 16
+    let starts: Vec<u32> = Vec.with_capacity(guess)
+    let hashes: Vec<u64> = Vec.with_capacity(guess)
     let start = from
     let at = from
     while at < to {
-        let found: u32 = (std.simd.u8x32.load(text, at) == nl).bitmask()
-        if to - at < 32 { found = found & ((1u32 << (to - at).to_u32()) - 1) }
+        let found = feeds(text, at, to)
         while found != 0 {
             let end = at + found.trailing_zeros().to_u64() + 1
             starts.push(start.to_u32())
@@ -97,14 +174,70 @@ fn read_lines(text: [u8], from: u64, to: u64, mut starts: Vec<u32>, mut hashes: 
         starts.push(start.to_u32())
         hashes.push(hash(text, start, to))
     }
+    starts.push(to.to_u32())
+    Side { starts: move starts, hashes: move hashes, changed: [] }
 }
 
-fn lines_of(text: [u8], from: u64, to: u64) -> Side {
-    let guess = (to - from) / 24 + 16
-    let s = Side { starts: Vec.with_capacity(guess), hashes: Vec.with_capacity(guess), changed: [] }
-    read_lines(text, from, to, mut s.starts, mut s.hashes)
-    s.starts.push(to.to_u32())
-    s
+/// The same on several threads: count the line feeds of each piece, then every thread knows which
+/// lines are its own.
+fn lines_of_large(text: [u8], from: u64, to: u64) -> Side needs { std.tasks.Tasks } {
+    let counts = std.tasks.par_map_dynamic(pieces(to - from, PIECE), 1) { p => std.bytes.count_byte(text[from + p..std.num.min(from + p + PIECE, to)], '\n') }
+    // how many line feeds come before each piece
+    let sums: Vec<u64> = [0]
+    for c in counts { sums.push(sums[sums.len() - 1] + c) }
+    let n = sums[sums.len() - 1] + if text[to - 1] == '\n' { 0 } else { 1 }
+    // starts[i + 1] is behind the i-th line feed
+    let starts: Vec<u32> = Vec.filled(n + 1, 0u32)
+    starts[0] = from.to_u32()
+    std.tasks.par_for_chunks_mut(mut starts.slice_mut(1, n + 1), PORTION) { k, mut out =>
+        let skip = k * PORTION
+        // the last piece with no more than `skip` line feeds before it
+        let lo: u64 = 0
+        let hi = sums.len() - 1
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2
+            if sums[mid] <= skip { lo = mid } else { hi = mid }
+        }
+        skip -= sums[lo]
+        let at = from + lo * PIECE
+        let i: u64 = 0
+        while i < out.len() && at < to {
+            let found = feeds(text, at, to)
+            let here = found.popcount().to_u64()
+            if skip >= here {
+                skip -= here
+                at += 32
+                continue
+            }
+            while found != 0 && i < out.len() {
+                if skip > 0 { skip -= 1 } else {
+                    out[i] = (at + found.trailing_zeros().to_u64() + 1).to_u32()
+                    i += 1
+                }
+                found = found & (found - 1)
+            }
+            at += 32
+        }
+        if i < out.len() { out[i] = to.to_u32() }
+    }
+    let hashes = hash_lines(text, starts)
+    Side { starts: move starts, hashes: move hashes, changed: [] }
+}
+
+fn hash_lines(text: [u8], starts: [u32]) -> Vec<u64> needs { std.tasks.Tasks } {
+    let n = starts.len() - 1
+    let out: Vec<u64> = Vec.filled(n, 0u64)
+    if n < MANY {
+        for i in 0..n { out[i] = hash(text, starts[i].to_u64(), starts[i + 1].to_u64()) }
+        return out
+    }
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), PORTION) { k, mut part =>
+        for i in 0..part.len() {
+            let z = k * PORTION + i
+            part[i] = hash(text, starts[z].to_u64(), starts[z + 1].to_u64())
+        }
+    }
+    out
 }
 
 /// What of a line counts when two are compared.
@@ -181,21 +314,23 @@ fn number(mut ids: Vec<u64>, starts: [u32], text: [u8], a: [u8], b: [u8], mut t:
     }
 }
 
-/// The lines of a side in the form in which they are compared.
-struct Keys { text: Vec<u8>, starts: Vec<u32> }
+/// Lines in the form in which they are compared: the text itself, or one without what is ignored.
+struct Keys { text: [u8], starts: [u32] }
+struct OwnKeys { text: Vec<u8>, starts: Vec<u32> }
 
-fn keys(text: [u8], side: Side, g: Ignore) -> Keys {
-    let k = Keys { text: [], starts: [] }
-    let n = side.starts.len() - 1
+fn OwnKeys.view(k: OwnKeys) -> Keys { Keys { text: k.text, starts: k.starts } }
+
+fn keys(text: [u8], starts: [u32], g: Ignore) -> OwnKeys {
+    let k = OwnKeys { text: [], starts: [] }
+    let n = starts.len() - 1
     for i in 0..n {
-        let from = side.starts[i].to_u64()
-        let to = side.starts[i + 1].to_u64()
+        let from = starts[i].to_u64()
+        let to = starts[i + 1].to_u64()
         k.starts.push(k.text.len().to_u32())
         let ended = text[to - 1] == '\n'
         push_key(mut k.text, text[from..if ended { to - 1 } else { to }], ended, g)
     }
     k.starts.push(k.text.len().to_u32())
-    for i in 0..PADDING { k.text.push(0) }
     k
 }
 
@@ -211,11 +346,10 @@ fn quick_pairs(x: [u64], y: [u64]) -> Alone {
     // how many lines may still be passed over in long searches
     let patience = (x.len() + y.len()) * 4 + 1000
     while i < x.len() && j < y.len() {
-        if x[i] == y[j] {
-            i += 1
-            j += 1
-            continue
-        }
+        let same = equal_lines(x, y, i, j)
+        i += same
+        j += same
+        if i == x.len() || j == y.len() { break }
         let gap = nearby(x, y, i, j)
         if gap.0 == std.u64.MAX { gap = far(x, y, i, j, mut patience) }
         for k in i..i + gap.0 { out.a.push(k.to_u32()) }
@@ -226,6 +360,20 @@ fn quick_pairs(x: [u64], y: [u64]) -> Alone {
     for k in i..x.len() { out.a.push(k.to_u32()) }
     for k in j..y.len() { out.b.push(k.to_u32()) }
     out
+}
+
+/// How many lines from `i` and `j` on are equal.
+fn equal_lines(x: [u64], y: [u64], i: u64, j: u64) -> u64 {
+    let n = std.num.min(x.len() - i, y.len() - j)
+    let k: u64 = 0
+    while k + 4 <= n {
+        let p = x[i + k..i + k + 4]
+        let q = y[j + k..j + k + 4]
+        if (p[0] ^ q[0]) | (p[1] ^ q[1]) | (p[2] ^ q[2]) | (p[3] ^ q[3]) != 0 { break }
+        k += 4
+    }
+    while k < n && x[i + k] == y[j + k] { k += 1 }
+    k
 }
 
 /// How many lines to skip on each side until two lines in a row are equal, 24 at most in all.
@@ -298,15 +446,33 @@ fn Counts.of(wanted: [u64]) -> Counts {
     c
 }
 
-fn Counts.scan(mut c: Counts, d: [u64], second: bool) {
+/// The slot of `h`, or `std.u64.MAX`.
+@inline(always)
+fn Counts.slot(c: Counts, h: u64) -> u64 {
+    if (c.filter[(h >> 6) & (c.filter.len() - 1)] >> (h & 63)) & 1 == 0 { return std.u64.MAX }
     let mask = c.keys.len() - 1
-    let bits = c.filter.len() - 1
-    for h in d {
-        if (c.filter[(h >> 6) & bits] >> (h & 63)) & 1 == 0 { continue }
-        let at = (h >> 32) & mask
-        while c.used[at] == 1 && c.keys[at] != h { at = (at + 1) & mask }
-        if c.used[at] == 1 { if second { c.in_b[at] += 1 } else { c.in_a[at] += 1 } }
+    let at = (h >> 32) & mask
+    while c.used[at] == 1 && c.keys[at] != h { at = (at + 1) & mask }
+    if c.used[at] == 1 { at } else { std.u64.MAX }
+}
+
+fn Counts.scan(mut c: Counts, d: [u64], second: bool) needs { std.tasks.Tasks } {
+    if d.len() < MANY {
+        for h in d {
+            let at = c.slot(h)
+            if at != std.u64.MAX { if second { c.in_b[at] += 1 } else { c.in_a[at] += 1 } }
+        }
+        return
     }
+    let hits = std.tasks.par_map_dynamic(pieces(d.len(), PORTION * 4), 1) { p =>
+        let found: Vec<u32> = []
+        for i in p..std.num.min(p + PORTION * 4, d.len()) {
+            let at = c.slot(d[i])
+            if at != std.u64.MAX { found.push(at.to_u32()) }
+        }
+        found
+    }
+    for found in hits { for at in found { if second { c.in_b[at.to_u64()] += 1 } else { c.in_a[at.to_u64()] += 1 } } }
 }
 
 /// How often `h` is in the other file, or `std.u32.MAX` when that wasn't counted.
@@ -535,7 +701,7 @@ fn backward(xs: [u64], ys: [u64], ahead: [i32], mut back: [i32], zero: i64, lo: 
 }
 
 @overflow(wrap)
-fn search(mut s: Search, mut a: Side, mut b: Side, from_x: i64, to_x: i64, from_y: i64, to_y: i64) {
+fn search(mut s: Search, mut f: Flags, from_x: i64, to_x: i64, from_y: i64, to_y: i64) {
     let al = from_x
     let ah = to_x
     let bl = from_y
@@ -544,15 +710,15 @@ fn search(mut s: Search, mut a: Side, mut b: Side, from_x: i64, to_x: i64, from_
         while al < ah && bl < bh && s.xs[al.to_u64()] == s.ys[bl.to_u64()] { al += 1; bl += 1 }
         while al < ah && bl < bh && s.xs[(ah - 1).to_u64()] == s.ys[(bh - 1).to_u64()] { ah -= 1; bh -= 1 }
         if al == ah {
-            if bl < bh { mark(mut b.changed, s.y_out, bl, bh) }
+            if bl < bh { mark(mut f.b, s.y_out, bl, bh) }
             return
         }
         if bl == bh {
-            mark(mut a.changed, s.x_out, al, ah)
+            mark(mut f.a, s.x_out, al, ah)
             return
         }
         let m = middle(mut s, al, ah, bl, bh)
-        search(mut s, mut a, mut b, al, m.x, bl, m.y)
+        search(mut s, mut f, al, m.x, bl, m.y)
         al = m.x
         bl = m.y
         continue()
@@ -607,12 +773,18 @@ fn frequent_in_run(mut out: Vec<u8>, from: u64, to: u64, frequent: u64) {
     for z in from..to { if out[z] == 3 { out[z] = 0 } }
 }
 
+fn same_line(text: [u8], starts: [u32], i: u64, j: u64) -> bool {
+    let p = starts[i].to_u64()
+    let q = starts[j].to_u64()
+    let len = starts[i + 1].to_u64() - p
+    starts[j + 1].to_u64() - q == len && std.bytes.eq(text[p..p + len], text[q..q + len])
+}
+
 /// Moves runs of changed lines as far down as equal lines allow, joining runs that meet. A run that
 /// can stand next to a change of the other file goes there instead.
-fn slide(mut s: Side, other: [u8]) {
-    let ids: [u64] = s.hashes
-    let changed = s.changed.view_of_mut()
-    let n = ids.len()
+fn slide(text: [u8], starts: [u32], mut flags: Vec<u8>, other: [u8]) {
+    let changed = flags.view_of_mut()
+    let n = changed.len()
     let m = other.len()
     let i: u64 = 0
     let j: u64 = 0
@@ -632,7 +804,7 @@ fn slide(mut s: Side, other: [u8]) {
         let beside = std.u64.MAX
         loop () {
             let len = end - start
-            while start > 0 && ids[start - 1] == ids[end - 1] {
+            while start > 0 && same_line(text, starts, start - 1, end - 1) {
                 start -= 1
                 end -= 1
                 changed[start] = 1
@@ -642,7 +814,7 @@ fn slide(mut s: Side, other: [u8]) {
                 while start > 0 && changed[start - 1] == 1 { start -= 1 }
             }
             beside = if (j < m && other[j] == 1) || (j > 0 && other[j - 1] == 1) { end } else { std.u64.MAX }
-            while end < n && ids[start] == ids[end] {
+            while end < n && same_line(text, starts, start, end) {
                 changed[start] = 0
                 changed[end] = 1
                 start += 1
@@ -671,88 +843,110 @@ fn slide(mut s: Side, other: [u8]) {
     }
 }
 
+/// A stretch of equal lines: where it is in each text, and how long.
+@derive(Copy)
+struct Stretch { p: u64, q: u64, len: u64 }
+
 /// Whether the lines a script leaves unchanged really are the same text.
-fn holds(a: [u8], x: [u8], a_starts: [u32], b: [u8], y: [u8], b_starts: [u32]) -> bool {
+fn holds(a: Keys, x: [u8], b: Keys, y: [u8]) -> bool needs { std.tasks.Tasks } {
     let n = x.len()
     let m = y.len()
     let i: u64 = 0
     let j: u64 = 0
+    let long: Vec<Stretch> = []
     while i < n || j < m {
         while i < n && x[i] == 1 { i += 1 }
         while j < m && y[j] == 1 { j += 1 }
         let step = std.num.min(std.bytes.find_byte(x, i, n, 1) - i, std.bytes.find_byte(y, j, m, 1) - j)
         if step == 0 { return i == n && j == m }
-        let p = a_starts[i].to_u64()
-        let q = b_starts[j].to_u64()
-        let len = a_starts[i + step].to_u64() - p
-        if b_starts[j + step].to_u64() - q != len || !std.bytes.eq(a[p..p + len], b[q..q + len]) { return false }
+        let p = a.starts[i].to_u64()
+        let q = b.starts[j].to_u64()
+        let len = a.starts[i + step].to_u64() - p
+        if b.starts[j + step].to_u64() - q != len { return false }
+        if len < PIECE { if !std.bytes.eq(a.text[p..p + len], b.text[q..q + len]) { return false } }
+        else { for k in pieces(len, PIECE) { long.push(Stretch { p: p + k, q: q + k, len: std.num.min(PIECE, len - k) }) } }
         i += step
         j += step
     }
+    if long.len() < 16 {
+        for s in long { if !std.bytes.eq(a.text[s.p..s.p + s.len], b.text[s.q..s.q + s.len]) { return false } }
+        return true
+    }
+    let p: [u8] = a.text
+    let q: [u8] = b.text
+    let same = std.tasks.par_map_dynamic(long, 1) { s => std.bytes.eq(p[s.p..s.p + s.len], q[s.q..s.q + s.len]) }
+    for ok in same { if !ok { return false } }
     true
 }
 
-/// Fills in what changed, going by the hashes alone.
-fn decide(mut x: Side, mut y: Side, shortest: bool) {
+/// What `decide` finds: 1 for each line that changed.
+struct Flags { a: Vec<u8>, b: Vec<u8> }
+
+/// Finds what changed, going by the hashes alone.
+fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) -> Flags needs { std.tasks.Tasks } {
+    let f = Flags { a: Vec.zeroed_u8(x.len()), b: Vec.zeroed_u8(y.len()) }
     let s = Search { xs: [], ys: [], x_out: [], y_out: [], ahead: [], back: [], shortest }
-    x.changed = Vec.zeroed_u8(x.hashes.len())
-    y.changed = Vec.zeroed_u8(y.hashes.len())
     if !shortest {
-        let alone = quick_pairs(x.hashes, y.hashes)
+        let alone = quick_pairs(x, y)
         let wanted: Vec<u64> = []
         let reach: u64 = 4
-        for k in alone.a { for z in k.to_u64()..std.num.min(k.to_u64() + reach, x.hashes.len()) { wanted.push(x.hashes[z]) } }
-        for k in alone.b { for z in k.to_u64()..std.num.min(k.to_u64() + reach, y.hashes.len()) { wanted.push(y.hashes[z]) } }
+        for k in alone.a { for z in k.to_u64()..std.num.min(k.to_u64() + reach, x.len()) { wanted.push(x[z]) } }
+        for k in alone.b { for z in k.to_u64()..std.num.min(k.to_u64() + reach, y.len()) { wanted.push(y[z]) } }
         loop () {
             let c = Counts.of(wanted)
-            c.scan(x.hashes, false)
-            c.scan(y.hashes, true)
+            c.scan(x, false)
+            c.scan(y, true)
             let known = wanted.len()
             reach *= 4
-            s.x_out = left_out(x.hashes, alone.a, c, false, mut wanted, reach)
-            s.y_out = left_out(y.hashes, alone.b, c, true, mut wanted, reach)
+            s.x_out = left_out(x, alone.a, c, false, mut wanted, reach)
+            s.y_out = left_out(y, alone.b, c, true, mut wanted, reach)
             if wanted.len() == known { break }
             continue()
         }
     }
-    for k in s.x_out { x.changed[k.to_u64()] = 1 }
-    for k in s.y_out { y.changed[k.to_u64()] = 1 }
-    s.xs = x.hashes.clone()
-    s.ys = y.hashes.clone()
+    for k in s.x_out { f.a[k.to_u64()] = 1 }
+    for k in s.y_out { f.b[k.to_u64()] = 1 }
+    s.xs = move x
+    s.ys = move y
     take_out(mut s.xs, s.x_out)
     take_out(mut s.ys, s.y_out)
     let n = s.xs.len().to_i64()
     let m = s.ys.len().to_i64()
-    search(mut s, mut x, mut y, 0, n, 0, m)
-    slide(mut x, y.changed)
-    slide(mut y, x.changed)
+    search(mut s, mut f, 0, n, 0, m)
+    slide(a.text, a.starts, mut f.a, f.b)
+    slide(b.text, b.starts, mut f.b, f.a)
+    f
 }
 
-/// Numbers the lines of both files, so that equal numbers mean equal lines without any doubt.
-fn number_all(mut x: Side, a: [u8], a_starts: [u32], mut y: Side, b: [u8], b_starts: [u32]) {
-    let n = a_starts.len() + b_starts.len()
+/// Decides with hashes, and once more with numbers if the hashes were wrong.
+fn decide_surely(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) -> Flags needs { std.tasks.Tasks } {
+    let f = decide(a, move x, b, move y, shortest)
+    if holds(a, f.a, b, f.b) { return f }
+    // equal numbers mean equal lines without any doubt
+    let n = a.starts.len() + b.starts.len()
     let size: u64 = 16
     while size < n * 2 { size *= 2 }
     let t = Table { slots: Vec.filled(size, 0u32), tags: Vec.filled(size, 0u32), from: [], to: [], in_b: [] }
-    x.hashes.clear()
-    y.hashes.clear()
-    number(mut x.hashes, a_starts, a, a, b, mut t, false)
-    number(mut y.hashes, b_starts, b, a, b, mut t, true)
+    let p: Vec<u64> = []
+    let q: Vec<u64> = []
+    number(mut p, a.starts, a.text, a.text, b.text, mut t, false)
+    number(mut q, b.starts, b.text, a.text, b.text, mut t, true)
+    decide(a, move p, b, move q, shortest)
 }
 
-/// Compares two texts that differ. They are `a[..a_len]` and `b[..b_len]`, with `PADDING` zeros
-/// after them. `shortest` is `--minimal`. Of the lines both begin and end with, `keep` on each side
-/// take part in the comparison, so that changes can slide into the context shown.
-pub fn compare(a: [u8], a_len: u64, b: [u8], b_len: u64, shortest: bool, g: Ignore, keep: u64) -> Script {
-    let head = std.bytes.common_prefix_len(a[..a_len], b[..b_len])
+/// Compares two texts that differ. `same` is how many bytes both begin with. `shortest` is
+/// `--minimal`. Of the lines both begin and end with, `keep` on each side take part in the
+/// comparison, so that changes can slide into the context shown.
+pub fn compare(a: [u8], b: [u8], same: u64, shortest: bool, g: Ignore, keep: u64) -> Script needs { std.tasks.Tasks } {
+    let head = same
     while head > 0 && a[head - 1] != '\n' { head -= 1 }
-    let most = std.num.min(a_len, b_len) - head
-    let tail = same_end(a[..a_len], b[..b_len], most)
+    let most = std.num.min(a.len(), b.len()) - head
+    let tail = same_end(a, b, most)
     // the shared end has to begin with a whole line in both files
-    let whole = (tail == a_len - head || a[a_len - tail - 1] == '\n') && (tail == b_len - head || b[b_len - tail - 1] == '\n')
+    let whole = (tail == a.len() - head || a[a.len() - tail - 1] == '\n') && (tail == b.len() - head || b[b.len() - tail - 1] == '\n')
     if !whole {
-        let nl = std.bytes.find_byte(a, a_len - tail, a_len, '\n')
-        tail = if nl < a_len { a_len - nl - 1 } else { 0 }
+        let nl = std.bytes.find_byte(a, a.len() - tail, a.len(), '\n')
+        tail = if nl < a.len() { a.len() - nl - 1 } else { 0 }
     }
     for i in 0..keep {
         if head == 0 { break }
@@ -761,34 +955,20 @@ pub fn compare(a: [u8], a_len: u64, b: [u8], b_len: u64, shortest: bool, g: Igno
     }
     for i in 0..keep {
         if tail == 0 { break }
-        let nl = std.bytes.find_byte(a, a_len - tail, a_len, '\n')
-        tail = if nl < a_len { a_len - nl - 1 } else { 0 }
+        let nl = std.bytes.find_byte(a, a.len() - tail, a.len(), '\n')
+        tail = if nl < a.len() { a.len() - nl - 1 } else { 0 }
     }
-    let x = lines_of(a, head, a_len - tail)
-    let y = lines_of(b, head, b_len - tail)
-    if g.nothing() {
-        decide(mut x, mut y, shortest)
-        if !holds(a, x.changed, x.starts, b, y.changed, y.starts) {
-            let xs = x.starts.clone()
-            let ys = y.starts.clone()
-            number_all(mut x, a, xs, mut y, b, ys)
-            decide(mut x, mut y, shortest)
-        }
+    let Side { starts: xs, hashes: xh, .. } = lines_of(a, head, a.len() - tail)
+    let Side { starts: ys, hashes: yh, .. } = lines_of(b, head, b.len() - tail)
+    let f: Flags = if g.nothing() {
+        decide_surely(Keys { text: a, starts: xs }, move xh, Keys { text: b, starts: ys }, move yh, shortest)
     } else {
-        let p = keys(a, x, g)
-        let q = keys(b, y, g)
-        hash_keys(mut x.hashes, p)
-        hash_keys(mut y.hashes, q)
-        decide(mut x, mut y, shortest)
-        if !holds(p.text, x.changed, p.starts, q.text, y.changed, q.starts) {
-            number_all(mut x, p.text, p.starts, mut y, q.text, q.starts)
-            decide(mut x, mut y, shortest)
-        }
+        let p = keys(a, xs, g)
+        let q = keys(b, ys, g)
+        let ph = hash_lines(p.text, p.starts)
+        let qh = hash_lines(q.text, q.starts)
+        decide_surely(p.view(), move ph, q.view(), move qh, shortest)
     }
-    Script { a: move x, b: move y, before: std.bytes.count_byte(a[0..head], '\n') }
-}
-
-fn hash_keys(mut out: Vec<u64>, k: Keys) {
-    out.clear()
-    for i in 0..k.starts.len() - 1 { out.push(hash(k.text, k.starts[i].to_u64(), k.starts[i + 1].to_u64())) }
+    let Flags { a: fa, b: fb } = move f
+    Script { a: Side { starts: move xs, hashes: [], changed: move fa }, b: Side { starts: move ys, hashes: [], changed: move fb }, before: count_lines(a[0..head]) }
 }

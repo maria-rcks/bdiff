@@ -4,12 +4,12 @@ namespace bdiff
 /// Always absolute, so a program named `diff` on `PATH` can't find itself.
 priv const ORIGINALS: [str; 3] = ["/usr/bin/diff", "/bin/diff", "/usr/local/bin/gdiff"]
 
-/// The original's path, or `.None` on a system without it.
+/// The original's path with a zero at its end, or `.None` on a system without it.
 fn find_original() -> Option<Vec<u8>> needs { Sys, std.sys.Env } {
     let own: Option<Stat> = try { .Some(stat("/proc/self/exe")?) } catch { std.os.Errno { .. } => .None }
     if std.os.env_bytes("BDIFF_ORIGINAL") is .Some(p) {
         if p.len() > 0 && p.byte(0) == '/' {
-            return .Some(p.view_of().to_vec())
+            return .Some(zero_ended(p))
         }
     }
     for name in ORIGINALS {
@@ -17,33 +17,20 @@ fn find_original() -> Option<Vec<u8>> needs { Sys, std.sys.Env } {
         if own is .Some(me) {
             if me.same(st) { continue }
         }
-        return .Some(std.bytes.of_str(name))
+        return .Some(zero_ended(name))
     }
     .None
 }
 
-/// Becomes the original. Returns only when that failed.
-fn become(path: Vec<u8>, args: [std.bytes.Bytes]) needs { Sys } {
-    provide { std.mem.Arena } {
-        try {
-            let argv: Vec<u64> = []
-            for a in args { argv.push(std.ffi.CStr.from_bytes(a)?.as_ptr()) }
-            argv.push(0)
-            Sys.execv(std.ffi.CStr.from_bytes(path)?, argv)?
-            ()
-        } catch {
-            std.os.Errno { .. } => {},
-            std.Malformed { .. } => {},
-        }
-    }
-}
+/// Becomes the original. Returns only when that failed. `words` as for `Sys.become`.
+fn become(path: [u8], words: [u8]) needs { Sys } { let _ = Sys.become(path, words) }
 
 /// Runs the original and waits for it. Its exit status.
-fn run_original(path: Vec<u8>, args: [std.bytes.Bytes]) -> u8 needs { Sys } {
+fn run_original(path: [u8], words: [u8]) -> u8 needs { Sys } {
     try {
         let pid = Sys.fork()?
         if pid == 0 {
-            become(path, args)
+            become(path, words)
             Sys.exit(2)
         }
         let status: [i32; 1] = [0]

@@ -28,25 +28,20 @@ pub fn reason(code: i32) -> str {
     else { "Unknown error ${code}" }
 }
 
-/// A file's text, `data[..len]`. At least `bdiff.edit.PADDING` zeros follow it.
+/// A file's text in memory, `data[..len]`.
 pub struct Text { data: Vec<u8>, len: u64 }
 
 pub fn Text.view(t: Text) -> [u8] { t.data[..t.len] }
 
-/// Makes room for `len` bytes and the padding.
-fn Text.reserve(mut t: Text, len: u64) {
-    let want = len + bdiff.edit.PADDING
+fn Text.reserve(mut t: Text, want: u64) {
     if t.data.len() < want {
         // fresh memory from the system is zero already, and what was in the old one isn't needed
         if t.len == 0 { t.data = Vec.zeroed_u8(want) } else { t.data.resize_u8(std.num.max(want, t.data.len() * 2), 0) }
     }
 }
 
-fn Text.pad(mut t: Text) { for i in t.len..t.len + bdiff.edit.PADDING { t.data[i] = 0 } }
-
-/// Files from this size on are read and compared by several threads.
-pub const LARGE: u64 = 4194304
-const PIECE: u64 = 1048576
+/// Regular files from this size on are mapped instead of read.
+const MAPPED: u64 = 65536
 
 fn read_some(fd: i32, mut spot: [u8]) -> u64 needs { Sys } fails { std.os.Errno } {
     loop () {
@@ -61,8 +56,8 @@ fn read_all(fd: i32, size: u64, mut t: Text) needs { Sys } fails { std.os.Errno 
     t.len = 0
     t.reserve(std.num.max(size, 1))
     loop () {
-        if t.len + bdiff.edit.PADDING >= t.data.len() { t.reserve(t.data.len() + 65536) }
-        let end = t.data.len() - bdiff.edit.PADDING
+        if t.len == t.data.len() { t.reserve(t.data.len() + 65536) }
+        let end = t.data.len()
         let got = read_some(fd, mut t.data.slice_mut(t.len, end))?
         if got == 0 { return }
         t.len += got
@@ -72,41 +67,32 @@ fn read_all(fd: i32, size: u64, mut t: Text) needs { Sys } fails { std.os.Errno 
     }
 }
 
-/// Reads `size` bytes of a large file in pieces, each on some thread. Whether that worked.
-fn read_pieces(fd: i32, size: u64, mut t: Text) -> bool needs { Sys, std.tasks.Tasks } {
-    t.len = 0
-    t.reserve(size)
-    let short = std.sync.Atomic.new(false)
-    std.tasks.par_for_chunks_mut(mut t.data.slice_mut(0, size), PIECE) { i, mut piece =>
-        let at: u64 = 0
-        while at < piece.len() {
-            let got: i64 = try { Sys.pread(fd, mut piece[at..], (i * PIECE + at).to_i64())? } catch { std.os.Errno { code } => if code == 4 { -1 } else { 0 } }
-            if got == 0 { short.store(true, .Relaxed); break }
-            if got > 0 { at += got.to_u64() }
-        }
-    }
-    t.len = size
-    !short.load(.Relaxed)
+fn is_mapped(f: Input) -> bool {
+    let .Some(st) = f.stat else { return false }
+    !f.standard && st.kind() == .Regular && st.size() >= MAPPED
 }
 
-pub fn load(f: Input, mut t: Text) needs { Sys, std.tasks.Tasks } fails { std.os.Errno } {
+/// Maps a file, or gives an empty map for one that is read instead.
+pub fn map(f: Input) -> std.ReadMap needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    let .Some(st) = f.stat else { return std.ReadMap.empty() }
+    if !is_mapped(f) { return std.ReadMap.empty() }
+    let fd = std.os.from_raw(Sys.open(zero_ended(f.path), 0)?)
+    defer std.os.close_quiet(move fd)
+    std.os.mmap_ro_fd(fd.borrow(), st.size())?
+}
+
+/// Reads a file that isn't mapped.
+pub fn load(f: Input, mut t: Text) needs { Sys } fails { std.os.Errno } {
     t.len = 0
-    let .Some(st) = f.stat else {
-        t.reserve(0)
-        t.pad()
+    let .Some(st) = f.stat else { return }
+    if f.standard {
+        read_all(0, 0, mut t)?
         return
     }
-    let size = if st.kind() == .Regular { st.size() } else { 0 }
-    if size > 4294967000 { fail std.os.Errno { code: 27 } }
-    if f.standard { read_all(0, 0, mut t)? } else {
-        let fd = Sys.open(zero_ended(f.path), 0)?
-        let failed: Option<i32> = if size >= LARGE && read_pieces(fd, size, mut t) { .None } else {
-            try { read_all(fd, size, mut t)?; .None } catch { std.os.Errno { code } => .Some(code) }
-        }
-        Sys.close(fd)
-        if failed is .Some(code) { fail std.os.Errno { code } }
-    }
-    t.pad()
+    let fd = Sys.open(zero_ended(f.path), 0)?
+    let failed: Option<i32> = try { read_all(fd, if st.kind() == .Regular { st.size() } else { 0 }, mut t)?; .None } catch { std.os.Errno { code } => .Some(code) }
+    Sys.close(fd)
+    if failed is .Some(code) { fail std.os.Errno { code } }
 }
 
 /// Everything printed. It goes out in large pieces.
@@ -119,6 +105,7 @@ pub struct Out {
 pub fn Out.flush(mut out: Out) needs { Sys } {
     let at: u64 = 0
     let n = out.bytes.len()
+    if n > 0 { Sys.wrote() }
     while at < n && out.broken == 0 {
         try { at += Sys.write(1, out.bytes.view_range(at, n))?.to_u64() } catch {
             std.os.Errno { code } => { if code != 4 { out.broken = code } }
