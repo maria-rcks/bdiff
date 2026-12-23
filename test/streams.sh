@@ -32,7 +32,43 @@ mkdir n1 n2; mkfifo pipe; for i in 1 2; do ln -s /dev/null n$i/f; ln -s ../pipe 
 mkdir -p e/na e/v; for f in "e na" "na e" "e shut" "--label L e na" "-N e na"; do check "diff $f"; done; check 'printf "a\nb\n" | diff -y /dev/stdin -'
 # whoever writes opens both pipes before writing to either
 mkfifo w1 w2; check '(exec 5> w1 6> w2; echo 1 >&5; echo 2 >&6) & timeout 5 diff w1 w2'; check '(exec 6> w1 5> w2; echo 1 >&5; echo 2 >&6) & timeout 5 diff -q w1 w2'
-# a mapped file is cut off while the program waits for the other one: never "the same"
-mkfifo late; cp big1 cut; "$ours" cut late > o1 2> e1 & p=$!; exec 9> late; sleep 0.3; : > cut; cat big1 >&9; exec 9>&-; wait $p; s=$?
-n=$((n+1)); [ $s = 2 ] && [ -s e1 ] && [ ! -s o1 ] || { bad=$((bad+1)); echo "DIFFERENT: a file cut off next to a pipe, exit $s"; }
+# with -q the sizes can be enough, and of standard input only what is left counts
+printf 'x\nb\n' > so; printf 'b\n' > sf; printf 'b\n' > sg; chmod 0 sg; for f in sf sg so; do check "diff -q - $f < so"; check "(read x; diff -q - $f) < so"; check "(read x; diff $f -) < so"; done
+# one folder or file under two names, and a name in both that is a folder in one
+mkdir -p i d3 d4 h1/s h2/s; echo 1 > i/f; ln -s ../i d3/x; ln -s ../i d4/x; ln -s .. h1/s/up; ln -s ../../h1 h2/s/up
+for o in "" -r -rs -rq -y -ry; do check "diff $o d3 d4"; check "diff $o h1 h2"; done
+# output of more than one piece, where it isn't certain at once who answers
+seq -f 'line %g' 20000 | head -c -1 > o1a; sed 's/0$/x/' o1a > o2a; for o in "-u -b" "-c -w" "-up" "-y -b"; do check "diff $o o1a o2a"; check "LC_ALL=en_US.UTF-8 diff $o o1a o2a"; done
+check 'diff -y -W0 a b'; check 'diff -y -W 100 -W 120 a b'
+# what stands in the original's place: never this program again, and everything else as it is
+want=$("$theirs" --version); stands() { # WHAT RIGHT: 1 when the original has to answer
+  s=0; got=$(BDIFF_ORIGINAL=$PWD/stand timeout 5 "$ours" --version 2> e1) || s=$?; n=$((n+1))
+  if [ "$2" = 1 ]; then [ "$got" = "$want" ] && [ $s = 0 ] && return; else [ $s = 127 ] || { [ $s = 0 ] && [ "$got" = "$(/usr/bin/diff --version)" ]; } && return; fi
+  bad=$((bad+1)); echo "DIFFERENT: $1 as the original, exit $s: $(head -c 100 e1)"; }
+cp "$ours" stand; stands "a copy" 0; chmod 111 stand; stands "a copy that can't be read" 0; rm -f stand; ln -s "$ours" stand; stands "a link" 0; rm stand
+for body in "exec $ours \"\$@\"" "$ours \"\$@\"" "exec bdiff \"\$@\""; do printf '#!/bin/sh\n%s\n' "$body" > stand; chmod 755 stand; stands "$body" 0; done
+for body in "exec $theirs \"\$@\"" "$theirs \"\$@\"" "# bdiff is mentioned
+exec $theirs \"\$@\""; do printf '#!/bin/sh\n%s\n' "$body" > stand; stands "$body" 1; done
+printf '#!/bin/sh\n# blood-tool\0\nexit 5\n' > stand; stands "something with the mark of our tools" 0
+cp "$theirs" stand; stands "the original" 1; chmod 111 stand; stands "the original, unreadable" 1; rm -f stand
+printf '#!/bin/sh\nenv | sort | grep -v "^_=\\|^PWD\\|^SHLVL"\n' > stand; chmod 755 stand; env -i A=b BDIFF_ORIGINAL=$PWD/stand "$ours" --version > o1; n=$((n+1)); [ "$(cat o1)" = "A=b
+BDIFF_ORIGINAL=$PWD/stand" ] || { bad=$((bad+1)); echo "DIFFERENT: the environment: $(cat o1)"; }
+# a system with nothing but this program
+mkdir -p alone/usr/bin; cp "$ours" alone/usr/bin/diff; cp a b alone/
+if unshare -r chroot alone /usr/bin/diff a a 2> /dev/null; then
+  only() { s=0; want=$1; shift; got=$(unshare -r chroot alone /usr/bin/diff "$@" 2>&1) || s=$?; n=$((n+1)); [ $s = $want ] || { bad=$((bad+1)); echo "DIFFERENT: alone, diff $*: exit $s, $got"; }; }
+  only 1 a b; only 1 -u a b; only 127 --version; only 127 -Ix a b; only 2 a nope
+else echo "no chroot here, so the program wasn't tried alone"; fi
+check 'printf "a\nb\n" | diff -y - /dev/stdin'; check 'diff -y - - < a'; check 'diff -y /dev/fd/3 /dev/fd/3 3< <(echo a)'
+# files that are written to all the time. The answer may be any but "the same", a crash or an error
+timeout 60 python3 -c '
+import random
+r = random.Random(3); rows = [b"%d " % i + b"w" * r.randrange(40) for i in range(40000)]
+def text(k): return b"\n".join(x + b" changed" if i % 50 == k else x for i, x in enumerate(rows)) + b"\n"
+open("w3", "wb").write(text(99)); n = len(text(1)); a = text(1); b = text(7)[::-1][:n].ljust(n, b"\n")
+f = open("w4", "wb", buffering=0); f.write(a); open("ready", "w").close()
+while True:
+    for d in (b, a): f.seek(0); f.write(d)' & writer=$!; until [ -e ready ]; do sleep 0.05; done
+for o in -q "" -u -y "-u -w" "-c -i" "-u -B" -n; do for i in 1 2 3 4 5 6 7 8; do timeout 10 "$ours" $o w3 w4 > /dev/null 2> e1; s=$?; n=$((n+1)); [ $s = 1 ] && [ ! -s e1 ] || { bad=$((bad+1)); echo "DIFFERENT: files being written, diff $o, exit $s: $(head -c 200 e1)"; }; done; done
+kill $writer; wait $writer 2> /dev/null
 chmod 700 shutdir; cd /; rm -rf "$t"; echo "$n calls, $bad different"; [ $bad = 0 ]

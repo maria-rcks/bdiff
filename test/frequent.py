@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""The probes behind the rule for frequent lines in docs/choices.md. They ask only the original.
+"""The probes behind the rule for frequent lines in docs/choices.md, and whether this diff follows it.
 
 Each pattern is one file: U a line the other file doesn't have, F a line that is there often, M a line
 that is there once. The answer shows which F were left out. usage: frequent.py [SEED]"""
 import itertools, os, random, re, shutil, subprocess, sys, tempfile
 
 THEIRS = os.environ.get("ORIGINAL", "/usr/bin/diff")
+OURS = os.path.abspath(os.environ.get("DIFF", "out/diff"))
+other = 0
 
 
 def left_out(patterns, often):
@@ -19,6 +21,8 @@ def left_out(patterns, often):
         for side, rows in (("a", x + ["E", "1"]), ("b", y + ["E", "2"])):
             with open(f"{top}/{side}/{n:07d}", "w") as f: f.write("".join(l + "\n" for l in rows))
     out = subprocess.run([THEIRS, "-r", "a", "b"], cwd=top, capture_output=True, text=True).stdout
+    global other
+    other += subprocess.run(["diff", "-r", "a", "b"], executable=OURS, cwd=top, capture_output=True, text=True).stdout != out
     shutil.rmtree(top)
     changed = {s: set() for s in patterns}; now = None
     for l in out.split("\n"):
@@ -67,8 +71,9 @@ bad = 0
 for name, group in (("every pattern up to 13 lines", short), ("random patterns up to 1,000", wide)):
     wrong = 0
     # a line is frequent from 6, 11 or 21 occurrences on, by the length of its file
-    for low, high, often in ((0, 250, 6), (250, 1018, 11)):
+    for low, high, often in ((0, 250, 5), (0, 250, 6), (256, 1018, 10), (256, 1018, 11)):
         g = [s for s in group if low <= len(s) < high]
-        if g: answer = left_out(g, often); wrong += sum(answer[s] != rule(s) for s in g)
+        if g: answer = left_out(g, often); wrong += sum(answer[s] != (rule(s) if often in (6, 11) else set()) for s in g)
     print(f"{name}: {len(group)}, {wrong} against the rule"); bad += wrong
-sys.exit(bad > 0)
+print("this diff prints", "something else" if other else "the same")
+sys.exit(bad > 0 or other > 0)

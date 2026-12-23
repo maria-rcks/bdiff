@@ -19,18 +19,27 @@ with open(aside + "/handed", "w") as f:
 os.chmod(aside + "/handed", 0o755)
 
 LINES = [b"a", b"b", b"c", b"", b"", b" ", b"a ", b" a", b"A", b"a  b", b"a b", b"A\tB", b"ab", b"\t", b"x\r", b"\r", b".", b"}",
-         b"int f(void)", b"  return 0;", b"_y", b"$z = 1;", b"\xc3\xa9", b"\xff", b"caf\xc3\xa9 x", b"long " * 12, b"foo\vbar", b"\f"]
+         b"int f(void)", b"  return 0;", b"_y", b"$z = 1;", b"\xc3\xa9", b"\xff", b"caf\xc3\xa9 x", b"long " * 12, b"foo\vbar", b"\f", b"\x01", b"x" * 61 + b"\f", b"x\t\x01\b", b"a\x7f\t\v", b"static_function_with_a_name_of_more_than_forty_letters(int x)"]
+# the same but for white space or case
+TWINS = [[b"x", b"x ", b"X"], [b"a b", b"a  b", b"a\tb"], [b"", b" ", b"\t"], [b"A", b"a", b"a "]]
 
 
 def text(base=None):
     n = rnd.choice([0, 1, 2, 5, 12, 30])
     few = rnd.sample(LINES, rnd.randint(1, len(LINES)))
+    if rnd.random() < 0.25:
+        few = list(rnd.choice(TWINS)) + few[:rnd.choice([0, 0, 1])]
     if base is None:
         rows = [rnd.choice(few) for _ in range(n)]
+        # long enough for more than one piece of output
+        if rnd.random() < 0.02:
+            rows = [b"%d %s" % (i, rnd.choice(few)) for i in range(4000)]
     else:
         rows = base.split(b"\n")
         if rows and rows[-1] == b"":
             rows.pop()
+        if len(rows) > 1000:
+            rows = [r + b" changed" if i % 9 == 0 else r for i, r in enumerate(rows)]
         for _ in range(rnd.randint(0, 5)):
             k = rnd.randint(0, len(rows))
             what = rnd.random()
@@ -55,31 +64,40 @@ def text(base=None):
 
 FLAGS = ["-w", "-b", "-i", "-B", "-Z", "-a", "-d", "-q", "-s", "-N", "-p", "-r", "--strip-trailing-cr", "--color=always",
          "--color=never", "--color", "--minimal", "--text", "-P", "--label=L1", "-iw", "--left-column", "--suppress-common-lines"]
+# answered by the original, or refused by it
+RARE = ["-E", "-t", "-T", "-Ia", "-Fa", "-DX", "--zork", "--uni", "--color=x", "-W0", "-W-3", "-W5x", "-U-1", "-Ux", "--tabsize=4", "--horizon-lines=2", "-H", "--no-dereference",
+        "--ignore-file-name-case", "-S", "--speed-large-files", "--unified=", "--label", "-L", "--brief=1", "--line-format=%l", "--suppress-blank-empty"]
 FORMS = [[], ["-u"], ["-u"], ["-c"], ["-U0"], ["-U", "1"], ["-U2"], ["-C1"], ["-C", "0"], ["-n"], ["--unified=5"], ["--context"], ["--normal"], ["-e"], ["-y"],
-         ["-y", "-W", "40"], ["-y", "-W41"], ["--side-by-side", "--width=20"], ["-W", "60"], ["-y", "--width=200"]]
+         ["-y", "-W", "40"], ["-y", "-W41"], ["--side-by-side", "--width=20"], ["-W", "60"], ["-y", "--width=200"], ["-B", "-e"], ["-n", "-B"], ["-y", "-B"], ["-up"]]
 
 
 def options():
     o = list(rnd.choice(FORMS))
     for _ in range(rnd.choice([0, 0, 1, 1, 2, 3])):
         o.insert(rnd.randint(0, 0 if o else 0), rnd.choice(FLAGS))
+    if rnd.random() < 0.06:
+        o.insert(rnd.randint(0, len(o)), rnd.choice(RARE))
+    if rnd.random() < 0.03:
+        o += ["-W", rnd.choice(["40", "130", "0"]), "-W41"]
     if rnd.random() < 0.1:
         o += ["--label", rnd.choice(["one", "a b", "x\ty"])]
     if mode == "folders":
         o += rnd.choice([["-r"], ["-r"], ["-rN"], ["-rq"], []])
         if rnd.random() < 0.2:
-            o += ["-x", rnd.choice(["*.o", "a*", "?", "*", "sub", ".*", "*b*"])]
+            o += ["-x", rnd.choice(["*.o", "a*", "?", "??", "???", "a?", "*", "sub", ".*", "*b*", "[ab]*", "s*/f"])]
     return o
 
 
 def write(path, d):
     with open(path, "wb") as f:
         f.write(d)
-    t = rnd.choice([1704164645678901234, 0, 1719975845000000000, 951782400000000001])
+    t = rnd.choice([1704164645678901234, 0, 1719975845000000000, 951782400000000001, -296827200000000000, -1000000001, 2392588800000000000])
     os.utime(path, ns=(t, t))
+    if rnd.random() < 0.03:
+        os.chmod(path, rnd.choice([0, 0, 0o200, 0o1000]))
 
 
-NAMES = ["a", "b", "Ab", "aB", "z.o", ".h", "sub", "x y", "q\"", "n\nl", "é", "_b", "a-b", "a_c", "10", "9", "back\\", "README", "Makefile", "src", "lib", "a.c", "a_b.c", "ab.c", "Z", "zz", "$x", "1a"]
+NAMES = ["9 A", "9a", "9.a", "日", "a", "b", "Ab", "aB", "z.o", ".h", "sub", "x y", "q\"", "n\nl", "é", "_b", "a-b", "a_c", "10", "9", "back\\", "README", "Makefile", "src", "lib", "a.c", "a_b.c", "ab.c", "Z", "zz", "$x", "1a"]
 
 
 def folder(path, depth, like=None):
@@ -90,12 +108,13 @@ def folder(path, depth, like=None):
         kind = rnd.random()
         if old and os.path.isdir(old) and rnd.random() < 0.8 or kind < 0.2 and depth:
             folder(p, max(depth - 1, 0), old if old and os.path.isdir(old) else None)
-        elif kind < 0.24:
-            os.symlink(rnd.choice(["nowhere", "a", ".", "..", "/dev/null", top + "/pipe", top + "/shared", top + "/shared/s"]), p)
-        elif kind < 0.255:
+        elif kind < 0.25:
+            os.symlink(rnd.choice(["nowhere", "a", ".", "..", "/dev/null", top + "/pipe", top + "/shared", top + "/shared/s", "../a", "../../d1", "../../d2"]), p)
+        elif kind < 0.265:
             os.mkfifo(p)
         elif old and os.path.isfile(old):
-            write(p, rnd.choice([open(old, "rb").read(), text(open(old, "rb").read())]))
+            d = b"" if os.stat(old).st_mode & 0o400 == 0 else open(old, "rb").read()
+            write(p, rnd.choice([d, text(d)]))
         else:
             write(p, text())
 
@@ -118,18 +137,22 @@ def call(program, args, env, streams):
             if os.path.lexists(name): os.remove(name)
             os.mkfifo(name)
             # open for reading too, so that a program that never opens it does no harm
-            fd = os.open(name, os.O_RDWR); keep = os.open(name, os.O_RDONLY | os.O_NONBLOCK)
-            os.write(fd, d); open_fds.append(keep)
-            w = os.open(name, os.O_WRONLY | os.O_NONBLOCK); os.close(fd)
-            # the writer has to stay until the reader is there
-            threading.Timer(0.15, os.close, [w]).start()
+            keep = os.open(name, os.O_RDONLY | os.O_NONBLOCK); open_fds.append(keep)
+            w = os.open(name, os.O_WRONLY)
+            if len(d) < 60000:
+                os.write(w, d)
+                # the writer has to stay until the reader is there
+                threading.Timer(0.15, os.close, [w]).start()
+            else: threading.Thread(target=feed, args=(w, d), daemon=True).start()
             continue
         if regular:
             with open("stdin", "wb") as f: f.write(d)
             r = os.open("stdin", os.O_RDONLY)
         else:
             r, w = os.pipe()
-            threading.Thread(target=feed, args=(w, d)).start()
+            # what fits is there before the program starts, or its answer would depend on the moment
+            if len(d) < 60000: feed(w, d)
+            else: threading.Thread(target=feed, args=(w, d), daemon=True).start()
         if name.startswith("/dev/fd/"):
             fd = int(name[8:]); os.dup2(r, fd, inheritable=True); os.close(r); r = fd; pass_fds.append(fd)
         else: stdin = r
@@ -140,7 +163,7 @@ def call(program, args, env, streams):
         # a pipe has the time of its making
         if streams: out = re.sub(rb"(?m)^((?:\x1b\[1m)?(?:---|\+\+\+|\*\*\*) (?:-|/dev/stdin|/dev/fd/6[23]|fifo[12])\t)[^\x1b\n]*", rb"\1NOW", out)
         # the stand-in is a shell script, and bash has its own word about a missing locale
-        return r.returncode, out, re.sub(rb"(?m)^/bin/bash: warning: setlocale: .*\n", b"", r.stderr)
+        return r.returncode, out, re.sub(rb"(?m)^/bin/bash: warning: .*locale.*\n", b"", r.stderr)
     except subprocess.TimeoutExpired:
         return "too slow", b"", b""
     finally:
@@ -169,15 +192,21 @@ for i in range(count):
         if rnd.random() < 0.35:
             names = rnd.sample(STREAMS, 2)
             for k in rnd.choice([[0], [1], [0, 1]]):
-                if os.path.isfile(files[k]):
+                if os.path.isfile(files[k]) and os.access(files[k], os.R_OK):
                     with open(files[k], "rb") as f: d = f.read()
                     files[k] = names[k]
                     streams[names[k]] = (d, names[k] == "-" and rnd.random() < 0.3)
             if rnd.random() < 0.05: files = [names[0], names[0]]; streams = {names[0]: (x, False)}
             # both are standard input
-            if "-" in files and "/dev/stdin" in files: streams = {files[0]: streams[files[0]]}
+            # one pipe under two names: the original itself answers now one way and now another
+            if "-" in files and "/dev/stdin" in files: files, streams = ["f1", "f2"], {}
     o = options()
-    env = {"PATH": "/usr/bin:/bin", "LC_ALL": rnd.choice(["C", "C.UTF-8", "en_US.UTF-8", "en_US.UTF-8", "en_GB.UTF-8"]), "TZ": rnd.choice(["UTC", "Europe/Berlin", "America/St_Johns"])}
+    env = {"PATH": "/usr/bin:/bin", "LC_ALL": rnd.choice(["C", "C.UTF-8", "en_US.UTF-8", "en_US.UTF-8", "en_GB.UTF-8"]), "TZ": rnd.choice(["UTC", "Europe/Berlin", "America/St_Johns", "CET-1CEST,M3.5.0,M10.5.0/3", "EST5EDT", "XYZ3", "<+03>-3"])}
+    # every category by itself
+    if rnd.random() < 0.2:
+        del env["LC_ALL"]
+        for v in rnd.sample(["LANG", "LC_COLLATE", "LC_CTYPE", "LC_TIME", "LC_MESSAGES", "LANGUAGE"], rnd.randint(0, 4)):
+            env[v] = rnd.choice(["C", "C.UTF-8", "en_US.UTF-8", "POSIX", "", "en_US.utf8", "xx_YY"])
     want = call(THEIRS, o + files, env, streams)
     if os.path.exists(aside + "/log"): os.remove(aside + "/log")
     got = call(OURS, o + files, dict(env, BDIFF_ORIGINAL=aside + "/handed"), streams)
@@ -185,13 +214,14 @@ for i in range(count):
     if got != want:
         wrong += 1
         if wrong <= int(os.environ.get("SHOW", 3)):
-            print("DIFFERENT", env["LC_ALL"], env["TZ"], o, files, "(handed over)" if os.path.exists(aside + "/log") else "", {k: v[1] for k, v in streams.items()} or "")
+            print("DIFFERENT", {k: v for k, v in env.items() if k != "PATH"}, o, files, "(handed over)" if os.path.exists(aside + "/log") else "", {k: v[1] for k, v in streams.items()} or "")
             if mode == "files":
-                print("  f1", open("f1", "rb").read()[:300], "\n  f2", open("f2", "rb").read()[:300])
+                for p in ("f1", "f2"): os.chmod(p, 0o600); print(" ", p, open(p, "rb").read()[:300])
             for name, a, b in zip(("exit", "output", "errors"), want, got):
                 if a != b:
-                    print("  original", name, a[:500] if isinstance(a, bytes) else a)
-                    print("  this    ", name, b[:500] if isinstance(b, bytes) else b)
+                    k = max(0, len(os.path.commonprefix([a, b])) - 150) if isinstance(a, bytes) and isinstance(b, bytes) else 0
+                    print("  original", name, a[k:k + 450] if isinstance(a, bytes) else a)
+                    print("  this    ", name, b[k:k + 450] if isinstance(b, bytes) else b)
 print(f"seed {seed}: {count} calls, {wrong} different, {handed} of them handed over")
 os.chdir("/")
 shutil.rmtree(top)

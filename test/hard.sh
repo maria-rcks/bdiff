@@ -1,13 +1,38 @@
-#!/bin/sh
-# test/hard.py with the program as it is, and with builds that keep only 1 and 3 lines around a change.
+#!/bin/bash
+# test/hard.py with the program as it is and with builds in which a weakness would show:
+#   1, 3    keep only that many lines around a change
+#   weak    has hashes that are often the same for different lines, so only the checks at the end
+#           keep it from printing wrong edits
+#   bites   gets no more than 4 KB from the system at once, as on some network file systems
+#   slow    waits after mapping large files, so that they can be cut off at that moment
 # usage: test/hard.sh [SEEDS]     ORIGINAL names GNU diff
 set -eu
 cd "$(dirname "$0")/.."
+export ORIGINAL=${ORIGINAL:-/usr/bin/diff}
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
-for kept in 1 3; do
-  mkdir "$t/$kept"; cp -r src package.blood build.sh "$t/$kept"
-  sed -i "s/^const KEPT: u64 = .*/const KEPT: u64 = $kept/" "$t/$kept/src/brief.blood"
-  "$t/$kept/build.sh" >/dev/null
+build() { # NAME (CHANGE FILE)...
+  local d=$t/$1; shift; mkdir "$d"; cp -r src package.blood build.sh "$d"
+  while [ $# -gt 0 ]; do sed -i "$1" "$d/src/$2"; ! cmp -s "$d/src/$2" "src/$2"; shift 2; done
+  "$d/build.sh" > /dev/null
+}
+build 1 's/^const KEPT: u64 = .*/const KEPT: u64 = 1/' brief.blood &
+build 3 's/^const KEPT: u64 = .*/const KEPT: u64 = 3/' brief.blood &
+build weak 's/^fn hash(text: \[u8\], from: u64, to: u64) -> u64 {$/fn hash(text: [u8], from: u64, to: u64) -> u64 { full_hash(text, from, to) \& 0x300000003 }\n@inline(always)\n@overflow(wrap)\nfn full_hash(text: [u8], from: u64, to: u64) -> u64 {/' edit.blood 's/^const KEPT: u64 = .*/const KEPT: u64 = 1/' brief.blood &
+build bites '$ a ssize_t read(int fd, void *to, size_t n) { return syscall(SYS_read, fd, to, n > 4096 ? 4096 : n); }' start.c 's/SYS_pread64, fd, to, want, at/SYS_pread64, fd, to, want > 4096 ? 4096 : want, at/' start.c &
+build slow 's/^    let same: Option<bool> = if ma.len/    { let t = std.perf.now_ns(); while std.perf.now_ns() - t < 1000000000 {} }\n&/' files.blood &
+for j in $(jobs -p); do wait $j; done
+bad=0; seeds=${1:-1 2 3 4}
+# cut off at the end of a page, so that the system steps in: the original starts afresh, but not once something was printed
+mkdir "$t/x" "$t/y"; ln -s nowhere "$t/x/1"; ln -s nowhere "$t/y/1"
+for case in "1 $t/x/2 $t/y/2" "2 -r $t/x $t/y"; do
+  set -- $case; want=$1; shift
+  seq 1000000 > "$t/x/2"; cp "$t/x/2" "$t/y/2"
+  BDIFF_ORIGINAL=$ORIGINAL "$t/slow/out/diff" "$@" > "$t/out" 2> "$t/err" & p=$!
+  sleep 0.5; truncate -s 4915200 "$t/y/2"; s=0; wait $p || s=$?
+  # afresh would say everything twice
+  [ $want = 1 ] || [ "$(grep -c "No such file" "$t/err")" = 2 ] || s="$s, and complaints: $(wc -l < "$t/err")"
+  if [ "$s" = $want ]; then echo "a file cut off: exit $s"; else echo "DIFFERENT: a file cut off, diff $*: exit $s"; bad=1; fi
 done
-for s in ${1:-1 2 3 4}; do for d in out/diff "$t/1/out/diff" "$t/3/out/diff"; do echo "$d $s"; done; done |
-  xargs -P 8 -L 1 sh -c 'DIFF=$0 python3 test/hard.py $1'
+for s in $seeds; do for d in out/diff "$t/1/out/diff" "$t/3/out/diff" "$t/weak/out/diff" "$t/bites/out/diff"; do echo "$d $s"; done; done |
+  xargs -P 8 -L 1 sh -c 'case $0 in */weak/*) export VALID=1;; esac; DIFF=$0 python3 test/hard.py $1 || exit 1' || bad=1
+exit $bad
