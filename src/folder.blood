@@ -105,17 +105,73 @@ fn english(a: [u8], b: [u8]) -> i32 {
     }
 }
 
-/// Whether an English locale has these names in the order they are in. `.None` when it isn't certain.
-pub fn Names.is_english(n: Names) -> Option<bool> {
-    let i: u64 = 1
-    let same = true
-    while i < n.spans.len() {
-        let k = english(n.name(i - 1), n.name(i))
-        if k == 0 { return .None }
-        if k > 0 { same = false }
-        i += 1
+/// How the names of folders are ordered.
+@derive(Copy, Eq)
+pub enum Order { Bytes, English }
+
+/// Puts names in English order. `.None` when it isn't certain for two of them.
+fn Pair.sort_english(p: Pair) -> Option<Pair> {
+    let n = p.place.len()
+    let by: Vec<u32> = [i.to_u32() for i in 0..n]
+    let sure = true
+    by.sort_by() { (a: u32, b: u32) -> std.Ordering =>
+        let k = english(p.names.name(a.to_u64()), p.names.name(b.to_u64()))
+        if k == 0 && a != b { sure = false }
+        if k < 0 { .Less } else if k > 0 { .Greater } else { a.cmp(b) }
     }
-    .Some(same)
+    // sorting may not have compared every pair, but neighbours decide
+    for i in 1..n { if english(p.names.name(by[i - 1].to_u64()), p.names.name(by[i].to_u64())) >= 0 { sure = false } }
+    if !sure { return .None }
+    let q = Pair.empty()
+    q.names.text = p.names.text.clone()
+    for k in by {
+        let at = k.to_u64()
+        q.names.spans.push(p.names.spans[at])
+        q.place.push(p.place[at])
+        q.same.push(p.same[at])
+        q.inner.push(p.inner[at])
+    }
+    .Some(move q)
+}
+
+/// Whether the C library has a locale like `en_US.UTF-8`.
+fn is_installed(locale: [u8]) -> bool needs { Sys } {
+    // the name as the library stores it: the character set in small letters, without dashes
+    let name = std.bytes.Bytes.new()
+    let set = false
+    for c in locale {
+        if c == '.' { set = true }
+        if set && c == '-' { continue }
+        name.push_byte(if set && c >= 'A' && c <= 'Z' { c + 32 } else { c })
+    }
+    for folder in ["/usr/lib/locale", "/usr/lib/x86_64-linux-gnu/locale"] {
+        let p = join(join(std.bytes.of_str(folder), name), "LC_COLLATE")
+        try { stat(p)?; return true } catch { std.os.Errno { .. } => {} }
+    }
+    // the archive has the names of its locales near its beginning
+    let head: Vec<u8> = Vec.zeroed_u8(ARCHIVE)
+    let n = peek("/usr/lib/locale/locale-archive\0", mut head) ?? 0
+    name.push_byte(0)
+    std.bytes.find(head, 0, n, name) < n
+}
+
+/// How much of the locale archive is searched for a name.
+const ARCHIVE: u64 = 524288
+
+/// Whether the C library would refuse the locale that the environment asks for. It then uses the C
+/// locale for everything, even if only one category is missing.
+pub fn locale_fails() -> bool needs { Sys, std.sys.Env } {
+    let known: Vec<std.bytes.Bytes> = []
+    for category in ["LC_CTYPE", "LC_COLLATE", "LC_TIME", "LC_MESSAGES", "LC_NUMERIC", "LC_MONETARY", "LC_PAPER", "LC_NAME", "LC_ADDRESS", "LC_TELEPHONE", "LC_MEASUREMENT", "LC_IDENTIFICATION"] {
+        let l = locale(category)
+        if is_plain(l) { continue }
+        let seen = false
+        for k in known { if k.view_of().eq(l) { seen = true } }
+        if seen { continue }
+        if !is_installed(l) { return true }
+        known.push(move l)
+    }
+    false
 }
 
 /// Two folders side by side: every name once, in order.

@@ -72,12 +72,12 @@ def write(path, d):
     os.utime(path, ns=(t, t))
 
 
-NAMES = ["a", "b", "Ab", "aB", "z.o", ".h", "sub", "x y", "q\"", "n\nl", "é", "_b", "a-b", "a_c", "10", "9", "back\\"]
+NAMES = ["a", "b", "Ab", "aB", "z.o", ".h", "sub", "x y", "q\"", "n\nl", "é", "_b", "a-b", "a_c", "10", "9", "back\\", "README", "Makefile", "src", "lib", "a.c", "a_b.c", "ab.c", "Z", "zz", "$x", "1a"]
 
 
 def folder(path, depth, like=None):
     os.makedirs(path)
-    for n in rnd.sample(NAMES, rnd.randint(0, 6)):
+    for n in rnd.sample(NAMES if rnd.random() < 0.5 else NAMES[-11:], rnd.randint(0, 7)):
         p = os.path.join(path, n)
         old = os.path.join(like, n) if like else None
         kind = rnd.random()
@@ -119,7 +119,7 @@ for i in range(count):
         write("f2", text(x))
         files = rnd.choice([["f1", "f2"]] * 12 + [["f1", "f1"], ["f1", "nope"], ["nope", "f2"], ["nope", "no2"], ["./f1", "f2"], ["f1", "/dev/null"], ["/dev/null", "f2"]])
     o = options()
-    env = {"PATH": "/usr/bin:/bin", "LC_ALL": rnd.choice(["C", "C.UTF-8", "en_US.UTF-8"]), "TZ": rnd.choice(["UTC", "Europe/Berlin", "America/St_Johns"])}
+    env = {"PATH": "/usr/bin:/bin", "LC_ALL": rnd.choice(["C", "C.UTF-8", "en_US.UTF-8", "en_US.UTF-8", "en_GB.UTF-8"]), "TZ": rnd.choice(["UTC", "Europe/Berlin", "America/St_Johns"])}
     want = call(THEIRS, o + files, env, stdin)
     got = call(OURS, o + files, dict(env, BDIFF_ORIGINAL=top + "/handed"), stdin)
     if b"handed over\n" in got[1]:

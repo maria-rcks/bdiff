@@ -7,7 +7,9 @@ struct Folders { a: Option<Stat>, b: Option<Stat> }
 struct Run {
     o: Options
     program: std.bytes.Bytes
-    english: bool
+    order: Order
+    /// Whether it is known that the C library has the locale asked for.
+    settled: bool
     old_dates: bool
     /// Only ASCII letters are letters.
     c_letters: bool
@@ -35,6 +37,17 @@ fn locale(category: str) -> std.bytes.Bytes needs { std.sys.Env } {
 }
 
 fn is_plain(l: [u8]) -> bool { l.len() == 0 || l.eq("C") || l.eq("POSIX") || begins(l, "C.") }
+
+/// Goes back to the C locale if the one asked for isn't there. Looks at the system's files, so only
+/// when the answer matters.
+fn Run.settle_locale(mut r: Run) needs { Sys, std.sys.Env } {
+    if r.settled { return }
+    r.settled = true
+    if !locale_fails() { return }
+    r.order = .Bytes
+    r.old_dates = true
+    r.c_letters = true
+}
 
 fn is_c(l: [u8]) -> bool { l.len() == 0 || l.eq("C") || l.eq("POSIX") }
 
@@ -121,7 +134,7 @@ fn is_blank(text: [u8], from: u32, to: u32, g: bdiff.edit.Ignore) -> bool {
     let k: Vec<u8> = []
     let ended = text[t - 1] == '\n'
     bdiff.edit.push_key(mut k, text[f..if ended { t - 1 } else { t }], ended, g)
-    k.len() == 1
+    k.len() == 0 || (k.len() == 1 && k[0] == '\n')
 }
 
 /// Whether files without a difference are printed too.
@@ -392,8 +405,8 @@ fn compare_folders(mut r: Run, a: Input, b: Input, at: u64) -> u8 needs { Sys, s
             pair = std.mem.replace(mut r.tree[0], Pair.empty())
         }
     }
-    if r.english && r.original is .Some(_) {
-        if pair.names.is_english() is .Some(true) {} else { return ask_original(mut r, a, b) }
+    if r.order == .English {
+        if pair.sort_english() is .Some(sorted) { pair = sorted.clone() } else if r.original is .Some(_) { return ask_original(mut r, a, b) }
     }
     r.inside.push(Folders { a: a.stat, b: b.stat })
     let status: u8 = 0
@@ -485,10 +498,12 @@ fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std
     if a.is_folder() || b.is_folder() {
         if (a.is_folder() || empty_a) && (b.is_folder() || empty_b) {
             if a.stat is .Some(x) { if b.stat is .Some(y) { if x.same(y) && !prints_all(r.o) { return 0 } } }
-            if r.english { r.original = find_original() }
+            r.settle_locale()
+            if r.order == .English { r.original = find_original() }
             return compare_folders(mut r, a, b, UNREAD)
         }
         r.original = find_original()
+        if r.original is .None { complain(r.program, a.path, "can't compare a directory with something else") }
         return ask_original(mut r, a, b)
     }
     compare_files(mut r, a, b, false)
@@ -515,10 +530,11 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, 
     }
     let english = !is_plain(order)
     let auto = o.color_auto && Sys.isatty(1) == 1
-    if !sure || auto || (english && !begins(order, "en")) {
+    if !sure || auto || (english && !(order.view_of().eq("en_US.UTF-8") || order.view_of().eq("en_US.utf8") || order.view_of().eq("en_GB.UTF-8"))) {
         if find_original() is .Some(path) { become(path, whole) }
     }
-    let r = Run { o: move o, program: move program, english, old_dates: is_c(locale("LC_TIME")), c_letters: is_c(locale("LC_CTYPE")), inside: [], tree: [], whole: move whole, guarded: false, text_a: Text { data: [], len: 0 }, text_b: Text { data: [], len: 0 }, original: .None, out: Out { bytes: std.bytes.Bytes.new(), broken: 0 } }
+    let r = Run { o: move o, program: move program, order: if english { .English } else { .Bytes }, settled: false, old_dates: is_c(locale("LC_TIME")), c_letters: is_c(locale("LC_CTYPE")), inside: [], tree: [], whole: move whole, guarded: false, text_a: Text { data: [], len: 0 }, text_b: Text { data: [], len: 0 }, original: .None, out: Out { bytes: std.bytes.Bytes.new(), broken: 0 } }
+    if r.o.functions || r.o.form == .Side || (r.o.form == .Context && r.o.labels.len() < 2) { r.settle_locale() }
     let status = compare_operands(mut r)
     r.out.flush()
     if r.out.broken != 0 {
