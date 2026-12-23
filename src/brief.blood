@@ -90,16 +90,20 @@ fn Short.add_same(mut s: Short, a: [u8], from: u64, to: u64, b_from: u64, kept: 
 }
 
 /// How far the lines from `p` and `q` on are the same, in whole lines.
-fn same_lines_from(a: [u8], p: u64, a_end: u64, b: [u8], q: u64, b_end: u64) -> u64 needs { std.tasks.Tasks } {
+fn same_lines_from(a: [u8], p: u64, a_end: u64, b: [u8], q: u64, b_end: u64) -> u64 needs { std.tasks.Tasks, Memory } {
     let k = same_start(a[p..a_end], b[q..b_end])
     if p + k == a_end && q + k == b_end { return k }
     while k > 0 && a[p + k - 1] != '\n' { k -= 1 }
     k
 }
 
-/// The short lists for `a[head..a_end]` and `b[head..b_end]`.
-fn shorten(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, kept: u64, g: Ignore) -> Option<Short> needs { std.tasks.Tasks } {
-    let s = Short { a_starts: [], a: [], b_starts: [], b: [], alone: Alone { a: [], b: [] }, gaps: [] }
+/// A piece of both texts, the same or not.
+@derive(Copy)
+struct Segment { a_from: u64, a_to: u64, b_from: u64, b_to: u64, same: bool }
+
+/// Cuts `a[head..a_end]` and `b[head..b_end]` into pieces that are the same and pieces that aren't.
+fn cut(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, g: Ignore) -> Option<Vec<Segment>> needs { std.tasks.Tasks, Memory } {
+    let out: Vec<Segment> = []
     let key: Vec<u8> = []
     let p = head
     let q = head
@@ -113,7 +117,7 @@ fn shorten(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, kept: u64, g: Ig
     while p < a_end && q < b_end {
         let same = same_lines_from(a, p, a_end, b, q, b_end)
         if same > 0 {
-            s.add_same(a, p, p + same, q, kept, g, mut key)
+            out.push(Segment { a_from: p, a_to: p + same, b_from: q, b_to: q + same, same: true })
             p += same
             q += same
             if p == a_end || q == b_end { break }
@@ -141,40 +145,53 @@ fn shorten(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, kept: u64, g: Ig
             if xe[xe.len() - 1].to_u64() != a_end || ye[ye.len() - 1].to_u64() != b_end { return .None }
             break
         }
-        for k in 0..found.0 {
-            s.alone.a.push(s.a.len().to_u32())
-            s.a_starts.push(xe[k])
-            s.a.push(xs[k])
-        }
-        for k in 0..found.1 {
-            s.alone.b.push(s.b.len().to_u32())
-            s.b_starts.push(ye[k])
-            s.b.push(ys[k])
-        }
-        p = xe[found.0].to_u64()
-        q = ye[found.1].to_u64()
-        // equal but for what is ignored: pair them here, the bytes differ
+        let x_to = xe[found.0].to_u64()
+        let y_to = ye[found.1].to_u64()
+        out.push(Segment { a_from: p, a_to: x_to, b_from: q, b_to: y_to, same: false })
+        p = x_to
+        q = y_to
+        if g.nothing() { continue }
+        // equal but for what is ignored: pairs of single lines, whose bytes differ
         while p < a_end && q < b_end {
             let e = line_end(a, p, a_end)
             let f = line_end(b, q, b_end)
-            if g.nothing() || (e - p == f - q && std.bytes.eq(a[p..e], b[q..f])) { break }
-            let h = hash_line(a, p, e, g, mut key)
-            if h != hash_line(b, q, f, g, mut key) { break }
-            s.a_starts.push(p.to_u32())
-            s.a.push(h)
-            s.b_starts.push(q.to_u32())
-            s.b.push(h)
+            if e - p == f - q && std.bytes.eq(a[p..e], b[q..f]) { break }
+            if hash_line(a, p, e, g, mut key) != hash_line(b, q, f, g, mut key) { break }
+            out.push(Segment { a_from: p, a_to: e, b_from: q, b_to: f, same: true })
             p = e
             q = f
         }
     }
-    // what is left of one file, if it isn't much
-    let i = s.a.len()
-    if add_lines(a, p, a_end, 4000, g, mut key, mut s.a_starts, mut s.a) != a_end { return .None }
-    for k in i..s.a.len() { s.alone.a.push(k.to_u32()) }
-    let j = s.b.len()
-    if add_lines(b, q, b_end, 4000, g, mut key, mut s.b_starts, mut s.b) != b_end { return .None }
-    for k in j..s.b.len() { s.alone.b.push(k.to_u32()) }
+    if p < a_end || q < b_end { out.push(Segment { a_from: p, a_to: a_end, b_from: q, b_to: b_end, same: false }) }
+    .Some(move out)
+}
+
+/// The short lists for `a[head..a_end]` and `b[head..b_end]`.
+fn shorten(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, usual: u64, g: Ignore) -> Option<Short> needs { std.tasks.Tasks, Memory } {
+    let .Some(segments) = cut(a, a_end, b, b_end, head, g) else { return .None }
+    // Many places need a deep search, which stand-ins don't allow. Then nothing is left out, as long as
+    // one thread can read it all.
+    let kept = usual
+    if segments.len() > 300 {
+        if (a_end - head) + (b_end - head) > LARGE { return .None }
+        kept = std.u64.MAX
+    }
+    let s = Short { a_starts: [], a: [], b_starts: [], b: [], alone: Alone { a: [], b: [] }, gaps: [] }
+    let key: Vec<u8> = []
+    for c in segments {
+        if c.same {
+            // with white space or case ignored a single pair of lines can have other bytes
+            s.add_same(a, c.a_from, c.a_to, c.b_from, kept, g, mut key)
+            continue
+        }
+        let i = s.a.len()
+        let j = s.b.len()
+        // a long piece without any partner is work for the other way
+        if add_lines(a, c.a_from, c.a_to, 4000, g, mut key, mut s.a_starts, mut s.a) != c.a_to { return .None }
+        if add_lines(b, c.b_from, c.b_to, 4000, g, mut key, mut s.b_starts, mut s.b) != c.b_to { return .None }
+        for k in i..s.a.len() { s.alone.a.push(k.to_u32()) }
+        for k in j..s.b.len() { s.alone.b.push(k.to_u32()) }
+    }
     s.a_starts.push(a_end.to_u32())
     s.b_starts.push(b_end.to_u32())
     .Some(move s)
@@ -251,7 +268,7 @@ fn Counts.bump(c: Counts, n: [std.sync.Atomic<u32>], at: u64, shared: bool) {
 }
 
 /// Compares the short way. `.None` when that isn't certain to give the same answer.
-fn compare_short(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, shortest: bool, g: Ignore, keep: u64) -> Option<Script> needs { std.tasks.Tasks } {
+fn compare_short(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, shortest: bool, g: Ignore, keep: u64) -> Option<Script> needs { std.tasks.Tasks, Memory } {
     let .Some(s) = shorten(a, a_end, b, b_end, head, KEPT + keep, g) else { return .None }
     let parts: Vec<Part> = []
     for i in 0..s.gaps.len() {
@@ -268,28 +285,38 @@ fn compare_short(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, shortest: 
     }
     // a stand-in is no line: left uncounted, it ends the short way when a decision reaches it
     wanted.retain() { h => !is_stand_in(h) }
-    // the limit for frequent lines depends on how many there are, which this count tells: count far enough
-    let c = Counts.of(wanted, often((a_end - head) + (b_end - head)))
-    c.scan_part(s.a, false, false)
-    c.scan_part(s.b, true, false)
     let lines: Vec<u64> = Vec.filled(s.gaps.len(), 0u64)
-    if hidden < LARGE {
-        for p in parts { lines[p.gap] += count_part(c, a[..s.gaps[p.gap].to], p, p.from == s.gaps[p.gap].from, g, false) }
-    } else {
-        let gaps: [Gap] = s.gaps
-        let counts = std.tasks.par_map_dynamic(parts, 1) { p => count_part(c, a[..gaps[p.gap].to], p, p.from == gaps[p.gap].from, g, true) }
-        for i in 0..parts.len() { lines[parts[i].gap] += counts[i] }
-    }
     let more: u64 = 0
-    for n in lines { more += n - 1 }
     let x_out: Vec<u32> = []
     let y_out: Vec<u32> = []
-    if !shortest {
-        let rounds: Vec<Counts> = [move c]
-        let missing: Vec<u64> = []
-        x_out = left_out(s.a, s.a.len() + more, s.alone.a, rounds, false, mut missing, 1)
-        y_out = left_out(s.b, s.b.len() + more, s.alone.b, rounds, true, mut missing, 1)
-        if missing.len() > 0 { return .None }
+    let rounds: Vec<Counts> = []
+    loop () {
+        // the limit for frequent lines depends on how many there are, which the first count tells:
+        // count far enough
+        let c = Counts.of(wanted, often((a_end - head) + (b_end - head)))
+        c.scan_part(s.a, false, false)
+        c.scan_part(s.b, true, false)
+        let counts: Vec<u64> = []
+        let gaps: [Gap] = s.gaps
+        if hidden < LARGE {
+            for p in parts { counts.push(count_part(c, a[..gaps[p.gap].to], p, p.from == gaps[p.gap].from, g, false)) }
+        } else {
+            counts = std.tasks.par_map_dynamic(parts, 1) { p => count_part(c, a[..gaps[p.gap].to], p, p.from == gaps[p.gap].from, g, true) }
+        }
+        if rounds.len() == 0 {
+            for i in 0..parts.len() { lines[parts[i].gap] += counts[i] }
+            for n in lines { more += n - 1 }
+        }
+        if shortest { break }
+        rounds.push(move c)
+        wanted.clear()
+        reach *= 4
+        x_out = left_out(s.a, s.a.len() + more, s.alone.a, rounds, false, mut wanted, reach)
+        y_out = left_out(s.b, s.b.len() + more, s.alone.b, rounds, true, mut wanted, reach)
+        // a decision that needs the lines behind a stand-in
+        for h in wanted { if is_stand_in(h) { return .None } }
+        if wanted.len() == 0 { break }
+        continue()
     }
     let fa: Vec<u8> = Vec.zeroed_u8(s.a.len())
     let fb: Vec<u8> = Vec.zeroed_u8(s.b.len())
@@ -299,8 +326,9 @@ fn compare_short(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, shortest: 
     let ys = s.b.clone()
     take_out(mut xs, x_out)
     take_out(mut ys, y_out)
-    let work = Search { ahead: [], back: [], found: [], touched: false, short: true }
-    search(xs, ys, Box { al: 0, ah: xs.len().to_i64(), bl: 0, bh: ys.len().to_i64() }, mut work, shortest, false)
+    let work = Search { ahead: [], back: [], found: [], touched: false, short: s.gaps.len() > 0 }
+    // without a stand-in these are the whole files, and any depth will do
+    search(xs, ys, Box { al: 0, ah: xs.len().to_i64(), bl: 0, bh: ys.len().to_i64() }, mut work, shortest, s.gaps.len() == 0)
     if work.touched { return .None }
     for k in work.found {
         if k.second { mark(mut fb, y_out, k.from, k.to) } else { mark(mut fa, x_out, k.from, k.to) }

@@ -1,6 +1,7 @@
 /* What needs C: calling the original with a list of words, and noticing that a mapped file became shorter. */
 #include <signal.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <unistd.h>
 
 static const char *saved_path, *saved_words;
@@ -38,3 +39,6 @@ void bdiff_guard(const char *path, const char *words, size_t len) {
 }
 
 void bdiff_wrote(void) { wrote = 1; }
+
+/* Has the memory at d[at] brought closer. Only a hint: any address will do. */
+void bdiff_fetch(const uint64_t *d, uint64_t at) { __builtin_prefetch((const void *)((uintptr_t)d + at * 8)); }

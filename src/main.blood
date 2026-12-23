@@ -139,7 +139,7 @@ fn name_pair(mut r: Run, a: [u8], b: [u8]) {
 }
 
 /// Compares two files. `deep` when they were found in folders. 0 same, 1 different, 2 trouble.
-fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks } {
+fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
     let g = bdiff.edit.Ignore { space: r.o.space, any_case: r.o.any_case }
     let exact = g.nothing() && r.o.blank_lines && !r.o.strip_cr
     let all = prints_all(r.o) && !r.o.brief
@@ -196,7 +196,7 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
 /// The text of a file that is mapped or was read. A changed copy goes before the map.
 fn text_of(m: std.ReadMap, t: Text) -> [u8] { if t.len > 0 || m.len() == 0 { t.view() } else { m.view_of() } }
 
-fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g: bdiff.edit.Ignore, unended: bool) -> u8 needs { Sys, std.sys.Env, std.tasks.Tasks } {
+fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g: bdiff.edit.Ignore, unended: bool) -> u8 needs { Sys, std.sys.Env, std.tasks.Tasks, bdiff.edit.Memory } {
     let exact = g.nothing() && r.o.blank_lines && !r.o.strip_cr
     let all = prints_all(r.o) && !r.o.brief
     let binary = !r.o.text && (has_zero(x) || has_zero(y))
@@ -301,7 +301,7 @@ fn kind_name(s: Stat) -> str {
 }
 
 /// One name that is in either folder or in both.
-fn compare_entry(mut r: Run, a: Input, b: Input, name: [u8], in_a: bool, in_b: bool, at: u64) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks } {
+fn compare_entry(mut r: Run, a: Input, b: Input, name: [u8], in_a: bool, in_b: bool, at: u64) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
     let p = Input { path: join(a.path, name), stat: .None, standard: false }
     let q = Input { path: join(b.path, name), stat: .None, standard: false }
     let trouble = false
@@ -363,7 +363,7 @@ fn ask_original(mut r: Run, a: Input, b: Input) -> u8 needs { Sys } {
 }
 
 /// Compares two folders. `at` is their place in the tree that was read ahead, or `UNREAD`.
-fn compare_folders(mut r: Run, a: Input, b: Input, at: u64) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks } {
+fn compare_folders(mut r: Run, a: Input, b: Input, at: u64) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
     // a link that leads back into a folder being compared ends here, unless the other side is new
     let back_a = a.stat is .None
     let back_b = b.stat is .None
@@ -451,7 +451,7 @@ fn base_name(path: [u8]) -> [u8] {
     path[start..end]
 }
 
-fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks } {
+fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
     let no_a = false
     let no_b = false
     let trouble = false
@@ -490,7 +490,7 @@ fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std
     compare_files(mut r, a, b, false)
 }
 
-fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks } {
+fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
     let messages = locale("LC_MESSAGES")
     let order = locale("LC_COLLATE")
     let sure = std.os.env_bytes("POSIXLY_CORRECT") is .None
@@ -525,7 +525,7 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, 
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.os.Libc, Sys, std.tasks.PoolTasks } {
+    provide { std.sys.SystemEnv, std.os.Libc, Sys, std.tasks.PoolTasks, bdiff.edit.Memory } {
         run(std.os.args_bytes())
     }
 }

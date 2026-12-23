@@ -38,10 +38,15 @@ const PIECE: u64 = 262144
 const MANY: u64 = 131072
 const PORTION: u64 = 16384
 
+pub shareable extern service Memory {
+    /// Brings `d[at]` closer to the processor. `at` may lie outside.
+    fn fetch(@ptr d: [u64], at: u64) = "bdiff_fetch";
+}
+
 fn pieces(len: u64, size: u64) -> Vec<u64> { [i * size for i in 0..(len + size - 1) / size] }
 
 /// How many bytes `a` and `b` begin with that are the same.
-pub fn same_start(a: [u8], b: [u8]) -> u64 needs { std.tasks.Tasks } {
+pub fn same_start(a: [u8], b: [u8]) -> u64 needs { std.tasks.Tasks, Memory } {
     let n = std.num.min(a.len(), b.len())
     let done: u64 = 0
     // the first piece alone, then more and more at once
@@ -66,7 +71,7 @@ pub fn same_start(a: [u8], b: [u8]) -> u64 needs { std.tasks.Tasks } {
 }
 
 /// How many bytes at the end of `a` and `b` are the same, at most `most`.
-fn same_end(a: [u8], b: [u8], most: u64) -> u64 needs { std.tasks.Tasks } {
+fn same_end(a: [u8], b: [u8], most: u64) -> u64 needs { std.tasks.Tasks, Memory } {
     let n = same_end_near(a, b, std.num.min(most, PIECE))
     let next = PIECE * 8
     // whole pieces from the end on, several at once
@@ -99,7 +104,7 @@ fn same_end_near(a: [u8], b: [u8], most: u64) -> u64 {
     n
 }
 
-fn count_lines(text: [u8]) -> u64 needs { std.tasks.Tasks } {
+fn count_lines(text: [u8]) -> u64 needs { std.tasks.Tasks, Memory } {
     if text.len() < LARGE { return std.bytes.count_byte(text, '\n') }
     let n: u64 = 0
     let counts = std.tasks.par_map_dynamic(pieces(text.len(), PIECE), 1) { p => std.bytes.count_byte(text[p..std.num.min(p + PIECE, text.len())], '\n') }
@@ -155,7 +160,7 @@ fn feeds(text: [u8], at: u64, to: u64) -> u32 {
 }
 
 /// Splits `text[from..to]` into lines and hashes them.
-fn lines_of(text: [u8], from: u64, to: u64) -> Hashed needs { std.tasks.Tasks } {
+fn lines_of(text: [u8], from: u64, to: u64) -> Hashed needs { std.tasks.Tasks, Memory } {
     if to - from >= LARGE { return lines_of_large(text, from, to) }
     let guess = (to - from) / 24 + 16
     let starts: Vec<u32> = Vec.with_capacity(guess)
@@ -183,7 +188,7 @@ fn lines_of(text: [u8], from: u64, to: u64) -> Hashed needs { std.tasks.Tasks } 
 
 /// The same on several threads: count the line feeds of each piece, then every thread knows which
 /// lines are its own.
-fn lines_of_large(text: [u8], from: u64, to: u64) -> Hashed needs { std.tasks.Tasks } {
+fn lines_of_large(text: [u8], from: u64, to: u64) -> Hashed needs { std.tasks.Tasks, Memory } {
     let counts = std.tasks.par_map_dynamic(pieces(to - from, PIECE), 1) { p => std.bytes.count_byte(text[from + p..std.num.min(from + p + PIECE, to)], '\n') }
     // how many line feeds come before each piece
     let sums: Vec<u64> = [0]
@@ -227,7 +232,7 @@ fn lines_of_large(text: [u8], from: u64, to: u64) -> Hashed needs { std.tasks.Ta
     Hashed { starts: move starts, hashes: move hashes }
 }
 
-fn hash_lines(text: [u8], starts: [u32]) -> Vec<u64> needs { std.tasks.Tasks } {
+fn hash_lines(text: [u8], starts: [u32]) -> Vec<u64> needs { std.tasks.Tasks, Memory } {
     let n = starts.len() - 1
     let out: Vec<u64> = Vec.filled(n, 0u64)
     if n < MANY {
@@ -474,7 +479,7 @@ fn Counts.slot(c: Counts, h: u64) -> u64 {
     if c.used[at] == 1 { at } else { std.u64.MAX }
 }
 
-fn Counts.scan(c: Counts, d: [u64], second: bool) needs { std.tasks.Tasks } {
+fn Counts.scan(c: Counts, d: [u64], second: bool) needs { std.tasks.Tasks, Memory } {
     if d.len() < MANY {
         c.scan_part(d, second, false)
         return
@@ -696,7 +701,7 @@ const DEEP: i64 = 512
 
 /// A point on the way from one corner to the other, found from both ends at once.
 @overflow(wrap)
-fn middle(xs: [u64], ys: [u64], c: Box, mut s: Search, shortest: bool, threads: bool) -> Split needs { std.tasks.Tasks } {
+fn middle(xs: [u64], ys: [u64], c: Box, mut s: Search, shortest: bool, threads: bool) -> Split needs { std.tasks.Tasks, Memory } {
     let least = c.al - c.bh
     let most = c.ah - c.bl
     let f_mid = c.al - c.bl
@@ -844,55 +849,131 @@ fn have_met(ahead: [i32], back: [i32], zero: i64, lo: i64, hi: i64) -> bool {
     met != 0
 }
 
+/// So many diagonals are looked at together.
+const TOGETHER: u64 = 64
+
+/// One step on `n` diagonals: `k`, `k - 2`, ... are every second place of `window`, from its end.
+@overflow(wrap)
+@inline
+fn step_ahead(xs: [u64], ys: [u64], far: bool, mut window: [i32], y_less: u64, n: u64) needs { Memory } {
+    // 0 where the next lines are equal
+    let apart: [u64; 64] = [1; 64]
+    for t in 0..n {
+        let at = n * 2 - 1 - t * 2
+        let p = window[at - 1] + 1
+        let q = window[at + 1]
+        let x = (if p > q { p } else { q }).to_i64().to_u64()
+        let y = x - y_less + t * 2
+        window[at] = x.to_i32()
+        apart[t] = if x < xs.len() && y < ys.len() { xs[x] ^ ys[y] } else { 1 }
+        if far {
+            Memory.fetch(ys, y + 8)
+            Memory.fetch(ys, y - 8)
+        }
+    }
+    for t in 0..n {
+        if apart[t] != 0 { continue }
+        let at = n * 2 - 1 - t * 2
+        let x = window[at].to_u64() + 1
+        let y = x - y_less + t * 2
+        // most runs of equal lines are short
+        let short = x + 8
+        while x < xs.len() && y < ys.len() && xs[x] == ys[y] {
+            x += 1
+            y += 1
+            if x == short {
+                x += equal_lines(xs, ys, x, y)
+                break
+            }
+        }
+        window[at] = x.to_i32()
+    }
+}
+
+/// The same from the lower corner. `al` is the rectangle's first line.
+@overflow(wrap)
+@inline
+fn step_back(xs: [u64], ys: [u64], far: bool, mut window: [i32], y_less: u64, al: u64, n: u64) needs { Memory } {
+    let apart: [u64; 64] = [1; 64]
+    for t in 0..n {
+        let at = n * 2 - 1 - t * 2
+        let p = window[at - 1]
+        let q = window[at + 1] - 1
+        let x = if p < q { p } else { q }
+        // the line before the point
+        let i = x.to_i64().to_u64() - al - 1
+        let j = i - y_less + t * 2
+        window[at] = x
+        apart[t] = if i < xs.len() && j < ys.len() { xs[i] ^ ys[j] } else { 1 }
+        if far {
+            Memory.fetch(ys, j + 8)
+            Memory.fetch(ys, j - 8)
+        }
+    }
+    for t in 0..n {
+        if apart[t] != 0 { continue }
+        let at = n * 2 - 1 - t * 2
+        let i = window[at].to_i64().to_u64() - al - 2
+        let j = i - y_less + t * 2
+        let m: u64 = 1
+        while i < xs.len() && j < ys.len() && xs[i] == ys[j] {
+            i -= 1
+            j -= 1
+            m += 1
+            if m == 8 {
+                if i < xs.len() && j < ys.len() { i -= equal_before(xs, ys, i + 1, j + 1) }
+                break
+            }
+        }
+        window[at] = (i + al + 1).to_i32()
+    }
+}
+
 /// A block of steps from the upper corner.
+///
+/// The lines of many diagonals are compared first, without any decision in between, and then those
+/// that are equal are followed. The diagonals of one step don't depend on each other.
+///
+/// In long files the places the diagonals have reached lie far apart. From step to step a place goes
+/// from one diagonal to the next, which moves it by one line in the second file. No processor sees
+/// that coming for thousands of places, so the memory next to each is asked for ahead of time.
 ///
 /// The slices end where the rectangle does, so one comparison both ends a run of equal lines and
 /// keeps the access in bounds.
 @overflow(wrap)
-fn run_ahead(all_xs: [u64], all_ys: [u64], c: Box, mut ahead: [i32], zero: i64, from: Band) {
+fn run_ahead(all_xs: [u64], all_ys: [u64], c: Box, mut ahead: [i32], zero: i64, from: Band) needs { Memory } {
     let xs = all_xs[..c.ah.to_u64()]
     let ys = all_ys[..c.bh.to_u64()]
+    let far = ys.len() > MANY
     let f = from
     for i in 0..BLOCK {
         f.step(mut ahead, zero, c.al - c.bh, c.ah - c.bl, -1)
         let k = f.hi
         while k >= f.lo {
-            let at = (k + zero).to_u64()
-            let near = ahead[at - 1..at + 2]
-            let p = near[0] + 1
-            let q = near[2]
-            let x = (if p > q { p } else { q }).to_i64().to_u64()
-            let y = x - k.to_u64()
-            if x < xs.len() && y < ys.len() && xs[x] == ys[y] { x += equal_lines(xs, ys, x, y) }
-            ahead[at] = x.to_i32()
-            k -= 2
+            let n = std.num.min(TOGETHER, ((k - f.lo) / 2 + 1).to_u64())
+            step_ahead(xs, ys, far, mut ahead[(k + zero).to_u64() + 1 - n * 2..(k + zero).to_u64() + 2], k.to_u64(), n)
+            k -= n.to_i64() * 2
         }
     }
 }
 
 /// The same from the lower corner.
 @overflow(wrap)
-fn run_back(all_xs: [u64], all_ys: [u64], c: Box, mut back: [i32], zero: i64, from: Band) {
+fn run_back(all_xs: [u64], all_ys: [u64], c: Box, mut back: [i32], zero: i64, from: Band) needs { Memory } {
     let xs = all_xs[c.al.to_u64()..]
     let ys = all_ys[c.bl.to_u64()..]
     let al = c.al.to_u64()
     let bl = c.bl.to_u64()
+    let far = ys.len() > MANY
     let b = from
     for i in 0..BLOCK {
         b.step(mut back, zero, c.al - c.bh, c.ah - c.bl, FAR)
         let k = b.hi
         while k >= b.lo {
-            let at = (k + zero).to_u64()
-            let near = back[at - 1..at + 2]
-            let p = near[0]
-            let q = near[2] - 1
-            let x = (if p < q { p } else { q }).to_i64().to_u64()
-            // the lines before the point, counted from the rectangle's corner
-            let i = x - al - 1
-            let j = x - k.to_u64() - bl - 1
-            if i < xs.len() && j < ys.len() && xs[i] == ys[j] { i -= equal_before(xs, ys, i + 1, j + 1) }
-            back[at] = (i + al + 1).to_i32()
-            k -= 2
+            let n = std.num.min(TOGETHER, ((k - b.lo) / 2 + 1).to_u64())
+            // how much further the second file's line is than the first one's, from the rectangle's corner
+            step_back(xs, ys, far, mut back[(k + zero).to_u64() + 1 - n * 2..(k + zero).to_u64() + 2], k.to_u64() + bl - al, al, n)
+            k -= n.to_i64() * 2
         }
     }
 }
@@ -936,7 +1017,7 @@ fn backward(xs: [u64], ys: [u64], ahead: [i32], mut back: [i32], zero: i64, band
 
 /// Finds the changed lines of a rectangle.
 @overflow(wrap)
-fn search(xs: [u64], ys: [u64], whole: Box, mut s: Search, shortest: bool, threads: bool) needs { std.tasks.Tasks } {
+fn search(xs: [u64], ys: [u64], whole: Box, mut s: Search, shortest: bool, threads: bool) needs { std.tasks.Tasks, Memory } {
     let c = whole
     loop () {
         let head = equal_lines(xs[..c.ah.to_u64()], ys[..c.bh.to_u64()], c.al.to_u64(), c.bl.to_u64()).to_i64()
@@ -976,7 +1057,7 @@ fn search(xs: [u64], ys: [u64], whole: Box, mut s: Search, shortest: bool, threa
     }
 }
 
-fn search_apart(xs: [u64], ys: [u64], c: Box, shortest: bool) -> Vec<Found> needs { std.tasks.Tasks } {
+fn search_apart(xs: [u64], ys: [u64], c: Box, shortest: bool) -> Vec<Found> needs { std.tasks.Tasks, Memory } {
     let s = Search { ahead: [], back: [], found: [], short: false, touched: false }
     search(xs, ys, c, mut s, shortest, true)
     let Search { found, .. } = move s
@@ -1058,7 +1139,7 @@ fn slide(mut flags: Vec<u8>, other: [u8], same: |u64, u64| -> bool) {
 struct Stretch { p: u64, q: u64, len: u64 }
 
 /// Whether the lines a script leaves unchanged really are the same text.
-fn holds(a: Keys, x: [u8], b: Keys, y: [u8]) -> bool needs { std.tasks.Tasks } {
+fn holds(a: Keys, x: [u8], b: Keys, y: [u8]) -> bool needs { std.tasks.Tasks, Memory } {
     let n = x.len()
     let m = y.len()
     let i: u64 = 0
@@ -1093,7 +1174,7 @@ fn holds(a: Keys, x: [u8], b: Keys, y: [u8]) -> bool needs { std.tasks.Tasks } {
 struct Flags { a: Vec<u8>, b: Vec<u8> }
 
 /// Finds what changed, going by the hashes alone.
-fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) -> Flags needs { std.tasks.Tasks } {
+fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) -> Flags needs { std.tasks.Tasks, Memory } {
     let f = Flags { a: Vec.zeroed_u8(x.len()), b: Vec.zeroed_u8(y.len()) }
     // the lines that are left out of each file
     let x_out: Vec<u32> = []
@@ -1132,7 +1213,7 @@ fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) 
 }
 
 /// Decides with hashes, and once more with numbers if the hashes were wrong.
-fn decide_surely(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) -> Flags needs { std.tasks.Tasks } {
+fn decide_surely(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) -> Flags needs { std.tasks.Tasks, Memory } {
     let f = decide(a, move x, b, move y, shortest)
     if holds(a, f.a, b, f.b) { return f }
     // equal numbers mean equal lines without any doubt
@@ -1150,7 +1231,7 @@ fn decide_surely(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest:
 /// Compares two texts that differ. `same` is how many bytes both begin with. `shortest` is
 /// `--minimal`. Of the lines both begin and end with, `keep` on each side take part in the
 /// comparison, so that changes can slide into the context shown.
-pub fn compare(a: [u8], b: [u8], same: u64, shortest: bool, g: Ignore, keep: u64) -> Script needs { std.tasks.Tasks } {
+pub fn compare(a: [u8], b: [u8], same: u64, shortest: bool, g: Ignore, keep: u64) -> Script needs { std.tasks.Tasks, Memory } {
     let head = same
     while head > 0 && a[head - 1] != '\n' { head -= 1 }
     let most = std.num.min(a.len(), b.len()) - head
