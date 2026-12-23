@@ -37,6 +37,7 @@ A call goes there as a whole or not at all, and before anything is printed or re
 - languages other than English, locales with another order than bytes or English, and with `-u` or `-c` time zones written out with summer time, such as `CET-1CEST,M3.5.0,M10.5.0/3`
 - in a UTF-8 locale `-y` and `-p` with folders and pipes, and with files where a letter outside of ASCII matters
 - in an English locale folders with names that have letters outside of ASCII, or that differ only in case and punctuation and have a letter after a digit or `$`
+- when memory runs out, because the original needs less in some cases
 
 Without an original on the system, bdiff answers these with a right edit if it knows the options, and ends with 127 if it doesn't.
 
