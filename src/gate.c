@@ -39,6 +39,8 @@ static const char *self = "";
 
 static int letter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
 
+enum { HEAD = 1024 };
+
 static int holds(const char *h, long n, const char *text, long size) {
   for (long i = 0; i + size <= n; i++) {
     long k = 0;
@@ -48,21 +50,86 @@ static int holds(const char *h, long n, const char *text, long size) {
   return 0;
 }
 
-/* The first bytes of a file, or why not. */
-static long head_of(const char *path, char *h, long size) {
-  long fd = call3(2, path, (void *)0x80000, 0), n;
+struct file { ul device, number; int regular; };
+static int look(const char *path, struct file *f) {
+  ul st[18];
+  if (call3(4, path, st, 0) != 0) return 0;
+  f->device = st[0];
+  f->number = st[1];
+  f->regular = (st[3] & 0170000) == 0100000;
+  return 1;
+}
+
+/* The first bytes of a file, or why not. Only of a regular one: reading takes something out of a pipe. */
+static long head_of(const char *path, char *h, long size, long *file) {
+  struct file f;
+  if (!look(path, &f) || !f.regular) return -1;
+  long fd = call3(2, path, (void *)0x80800, 0), n = 0, got;
   if (fd < 0) return fd;
-  n = call3(0, (void *)fd, h, (void *)size);
-  call3(3, (void *)fd, 0, 0);
+  while (n < size && (got = call3(0, (void *)fd, h + n, (void *)(size - n))) > 0) n += got;
+  if (file) *file = fd; else call3(3, (void *)fd, 0, 0);
   return n;
 }
 
-static int ours(const char *h, long n) { return n > 0 && holds(h, n, "blood-tool", sizeof "blood-tool"); }
+static int ours(const char *h, long n) { return n > 0 && holds(h, n < HEAD ? n : HEAD, "blood-tool", sizeof "blood-tool"); }
 
-/* Whether a script leads to a Blood tool: by the program in its first line, by a path to one, or by the word `bdiff`,
-   all outside of comments. */
-static int script_for_us(const char *h, long n) {
-  static char other[1024];
+/* Whether a program is one of ours, or a script that leads to one: by the program in its first line, by a path, or by
+   the word `bdiff`, all outside of comments.
+
+   A path can hang on something that only the shell knows, as in `$(dirname "$0")/x`, `${P}/x` or `cd /opt; exec ./x`.
+   Then it is looked for in the folder of the script, in those above it, and in every folder the script names. */
+enum { DEEP = 4, WHOLE = 65536, FOLDERS = 32, PATH = 512 };
+static int tries;
+
+static const char *variable(const char *name, long n) {
+  for (char **v = vars; v && *v; v++) {
+    long k = 0;
+    while (k < n && (*v)[k] == name[k]) k++;
+    if (k == n && (*v)[k] == '=') return *v + k + 1;
+  }
+  return 0;
+}
+
+static int leads_to_us(const char *path, int depth);
+
+/* The same for `folder` with `rest` behind it. */
+static int joined(const char *folder, long f, const char *rest, long r, int depth) {
+  char p[PATH];
+  long n = 0;
+  if (f + r + 2 > PATH) return 0;
+  for (long i = 0; i < f; i++) p[n++] = folder[i];
+  if (*rest != '/' && f) p[n++] = '/';
+  for (long i = 0; i < r; i++) p[n++] = rest[i];
+  p[n] = 0;
+  return leads_to_us(p, depth);
+}
+
+static long length(const char *s) { long n = 0; while (s[n]) n++; return n; }
+
+static int leads_to_us(const char *path, int depth) {
+  static char texts[DEEP][WHOLE], real[DEEP][PATH];
+  static const char link[] = "/proc/self/fd/";
+  const char *folder[FOLDERS];
+  long size[FOLDERS], n, fd;
+  int folders = 0;
+  if (depth == DEEP || ++tries > 5000) return 0;
+  char *h = texts[depth];
+  if ((n = head_of(path, h, HEAD, 0)) <= 2) return 0;
+  if (ours(h, n)) return 1;
+  if (h[0] != '#' || h[1] != '!') return 0;
+  if ((n = head_of(path, h, WHOLE, &fd)) < 0) return 0;
+  /* the folders of the script, under the path it is called by and under its own */
+  char at_fd[32];
+  long k = 0, digits = 1, r;
+  for (; link[k]; k++) at_fd[k] = link[k];
+  while (fd / digits >= 10) digits *= 10;
+  for (; digits; digits /= 10) at_fd[k++] = '0' + fd / digits % 10;
+  at_fd[k] = 0;
+  r = call3(89, at_fd, real[depth], (void *)PATH);
+  call3(3, (void *)fd, 0, 0);
+  for (long i = length(path); i-- > 0;) if (path[i] == '/' && folders < FOLDERS / 4) { folder[folders] = path; size[folders++] = i; }
+  for (long i = r; i-- > 0;) if (real[depth][i] == '/' && folders < FOLDERS / 2) { folder[folders] = real[depth]; size[folders++] = i; }
+
   long at = 2;
   while (at < n) {
     if (h[at] == '\n') {
@@ -71,25 +138,36 @@ static int script_for_us(const char *h, long n) {
       if (at < n && h[at] == '#') while (at < n && h[at] != '\n') at++;
       continue;
     }
-    char word[256];
-    long k = 0;
-    while (at + k < n && k < 255 && (letter(h[at + k]) || holds("/.-+@%:,", 8, h + at + k, 1))) { word[k] = h[at + k]; k++; }
-    word[k] = 0;
-    if (k == 5 && holds(word, 5, "bdiff", 5)) return 1;
-    if (word[0] == '/' && ours(other, head_of(word, other, sizeof other))) return 1;
-    at += k ? k : 1;
+    const char *w = h + at;
+    long slash = -1;
+    for (k = 0; at + k < n && (letter(w[k]) || holds("/.-+@%:,", 8, w + k, 1)); k++) if (w[k] == '/' && slash < 0) slash = k;
+    if (!k) { at++; continue; }
+    if (k == 5 && holds(w, 5, "bdiff", 5)) return 1;
+    /* ${X:-bdiff} */
+    if (k > 7 && holds(w + k - 7, 7, ":-bdiff", 7)) return 1;
+    if (slash >= 0) {
+      /* what stands right before the path: the end of a variable, of a command or of a quote */
+      long e = at + slash, q;
+      if (!slash && (h[e - 1] == '"' || h[e - 1] == '\'') && e > 3 && (letter(h[e - 2]) || holds(")}`", 3, h + e - 2, 1))) e--;
+      if (!slash && h[e - 1] == '}') e--;
+      for (q = e; q > 2 && letter(h[q - 1]);) q--;
+      int named = q < e && (h[q - 1] == '$' || (h[q - 1] == '{' && h[q - 2] == '$'));
+      int home = !slash && h[e - 1] == '~';
+      const char *value = named ? variable(h + q, e - q) : home ? variable("HOME", 4) : 0;
+      if (value && joined(value, length(value), w + slash, k - slash, depth + 1)) return 1;
+      if (!slash && !named && !home && !holds(")`", 2, h + e - 1, 1) && h[e] == '/') {
+        if (joined("", 0, w, k, depth + 1)) return 1;
+        if (folders < FOLDERS) { folder[folders] = w; size[folders++] = k; }
+      } else for (int i = 0; i < folders; i++) {
+        long skip = named ? slash : 0;
+        if (joined(folder[i], size[i], w + skip, k - skip, depth + 1)) return 1;
+      }
+    }
+    at += k;
   }
   return 0;
 }
 
-struct file { ul device, number; };
-static int look(const char *path, struct file *f) {
-  ul st[18];
-  if (call3(4, path, st, 0) != 0) return 0;
-  f->device = st[0];
-  f->number = st[1];
-  return 1;
-}
 static int same(const struct file *a, const struct file *b) { return a->device == b->device && a->number == b->number; }
 
 /* BDIFF_ORIGINAL, if it is an absolute path, and the usual places. */
@@ -114,8 +192,8 @@ static const char *place(int i) {
 
    A script that calls diff by its name calls itself, with or without us. That is its own affair. */
 static int find(int from) {
-  static char h[1024];
-  struct file me = {0, 0}, at[PLACES];
+  static char h[HEAD];
+  struct file me = {0, 0, 0}, at[PLACES];
   int mine = PLACES, known = *self && look(self, &me);
   for (int i = 0; i < PLACES; i++) {
     if (!look(place(i), &at[i])) at[i].device = at[i].number = 0;
@@ -126,10 +204,11 @@ static int find(int from) {
     int skip = !at[i].number || (known && same(&at[i], &me));
     for (int j = 0; j < i; j++) skip |= same(&at[i], &at[j]);
     if (skip) continue;
-    long n = head_of(place(i), h, sizeof h);
+    long n = head_of(place(i), h, HEAD, 0);
     if (ours(h, n)) continue;
     if (n >= 64 && h[0] == 127 && h[1] == 'E' && *(ul *)(h + 24) == (ul)kit_start) continue;
-    if (n > 2 && h[0] == '#' && h[1] == '!' && script_for_us(h, n)) continue;
+    tries = 0;
+    if (n > 2 && h[0] == '#' && h[1] == '!' && leads_to_us(place(i), 0)) continue;
     /* Two hidden copies could start each other: from the second there is no way back to the first. */
     if (mine < PLACES && i < mine && (n < 0 || holds(h, n, "UPX!", 4))) continue;
     if (call3(21, place(i), (void *)1, 0) == 0) return i;
