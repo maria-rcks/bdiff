@@ -22,14 +22,17 @@ os.chmod(aside + "/handed", 0o755)
 LINES = [b"a", b"b", b"c", b"", b"", b" ", b"a ", b" a", b"A", b"a  b", b"a b", b"A\tB", b"ab", b"\t", b"x\r", b"\r", b".", b"}",
          b"int f(void)", b"  return 0;", b"_y", b"$z = 1;", b"\xc3\xa9", b"\xff", b"caf\xc3\xa9 x", b"long " * 12, b"foo\vbar", b"\f", b"\x01", b"x" * 61 + b"\f", b"x\t\x01\b", b"a\x7f\t\v", b"static_function_with_a_name_of_more_than_forty_letters(int x)"]
 # the same but for white space or case
-TWINS = [[b"x", b"x ", b"X"], [b"a b", b"a  b", b"a\tb"], [b"", b" ", b"\t"], [b"A", b"a", b"a "]]
+TWINS = [[b"x", b"x ", b"X"], [b"a b", b"a  b", b"a\tb"], [b"", b" ", b"\t"], [b"A", b"a", b"a "], [b"ab", b"a b", b"a  b", b"AB"], [b"ab", b" ab", b"ab ", b"Ab"]]
+twins = False
 
 
 def text(base=None):
+    global twins
     n = rnd.choice([0, 1, 2, 5, 12, 30])
     few = rnd.sample(LINES, rnd.randint(1, len(LINES)))
     if rnd.random() < 0.25:
         few = list(rnd.choice(TWINS)) + few[:rnd.choice([0, 0, 1])]
+        twins = True
     if base is None:
         rows = [rnd.choice(few) for _ in range(n)]
         # long enough for more than one piece of output
@@ -78,6 +81,7 @@ def options():
         o = ["-y", "-W", str(rnd.randint(1, 300))]
     for _ in range(rnd.choice([0, 0, 1, 1, 2, 3])):
         o.insert(rnd.randint(0, 0 if o else 0), rnd.choice(FLAGS))
+    if twins and rnd.random() < 0.6: o.insert(0, rnd.choice(["-b", "-b", "-w", "-Z", "-i", "-bi"]))
     if rnd.random() < 0.06:
         o.insert(rnd.randint(0, len(o)), rnd.choice(RARE))
     if rnd.random() < 0.03:
@@ -211,6 +215,7 @@ for i in range(count):
         elif os.path.lexists(p):
             os.remove(p)
     streams = {}
+    twins = False
     if mode == "folders":
         wide = rnd.random() < 0.06
         folder("d1", 3 if wide else 2)

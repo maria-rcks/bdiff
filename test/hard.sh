@@ -4,6 +4,8 @@
 #   weak    has hashes that are often the same for different lines, so only the checks at the end
 #           keep it from printing wrong edits
 #   bites   gets no more than 4 KB from the system at once, as on some network file systems
+#   long    never takes the short way, also with made-up calls of test/fuzz.py
+#   gaps    has threads that each read only half of their part of a large file
 #   slow    waits after mapping large files, so that they can be cut off at that moment
 # usage: test/hard.sh [SEEDS]     ORIGINAL names GNU diff
 set -eu
@@ -19,9 +21,13 @@ build 1 's/^const KEPT: u64 = .*/const KEPT: u64 = 1/' brief.blood &
 build 3 's/^const KEPT: u64 = .*/const KEPT: u64 = 3/' brief.blood &
 build weak 's/^fn hash(text: \[u8\], from: u64, to: u64) -> u64 {$/fn hash(text: [u8], from: u64, to: u64) -> u64 { full_hash(text, from, to) \& 0x300000003 }\n@inline(always)\n@overflow(wrap)\nfn full_hash(text: [u8], from: u64, to: u64) -> u64 {/' edit.blood 's/^const KEPT: u64 = .*/const KEPT: u64 = 1/' brief.blood &
 build bites '$ a ssize_t read(int fd, void *to, size_t n) { return syscall(SYS_read, fd, to, n > 4096 ? 4096 : n); }' start.c 's/SYS_pread64, fd, to, want, at/SYS_pread64, fd, to, want > 4096 ? 4096 : want, at/' start.c &
+build long 's/^    if compare_short(.*//' edit.blood &
+build gaps 's/t->want - t->got, t->at/t->got ? 0 : t->want \/ 2, t->at/' start.c &
 build slow 's/^    let same: Option<bool> = if ma.len/    { let t = std.perf.now_ns(); while std.perf.now_ns() - t < 1000000000 {} }\n&/' files.blood &
 for j in $(jobs -p); do wait $j; done
 bad=0; seeds=${1:-1 2 3 4}
+seq -f 'line %.0f' 4000000 > "$t/g1"; sed 's/77777$/x/' "$t/g1" > "$t/g2"
+if cmp -s <("$ORIGINAL" "$t/g1" "$t/g2") <("$t/gaps/out/diff" "$t/g1" "$t/g2"); then echo "gaps between the threads: the same"; else echo "DIFFERENT: gaps between the threads"; bad=1; fi
 # cut off at the end of a page, so that the system steps in: the original starts afresh, but not once something was printed
 mkdir "$t/x" "$t/y"; ln -s nowhere "$t/x/1"; ln -s nowhere "$t/y/1"
 for case in "1 $t/x/2 $t/y/2" "2 -r $t/x $t/y"; do
@@ -33,6 +39,6 @@ for case in "1 $t/x/2 $t/y/2" "2 -r $t/x $t/y"; do
   [ $want = 1 ] || [ "$(grep -c "No such file" "$t/err")" = 2 ] || s="$s, and complaints: $(wc -l < "$t/err")"
   if [ "$s" = $want ]; then echo "a file cut off: exit $s"; else echo "DIFFERENT: a file cut off, diff $*: exit $s"; bad=1; fi
 done
-for s in $seeds; do for d in out/diff "$t/1/out/diff" "$t/3/out/diff" "$t/weak/out/diff" "$t/bites/out/diff"; do echo "$d $s"; done; done |
-  xargs -P 8 -L 1 sh -c 'case $0 in */weak/*) export VALID=1;; esac; DIFF=$0 python3 test/hard.py $1 || exit 1' || bad=1
+for s in $seeds; do for d in out/diff "$t/1/out/diff" "$t/3/out/diff" "$t/weak/out/diff" "$t/bites/out/diff" "$t/long/out/diff"; do echo "$d $s"; done; echo "fuzz $s"; done |
+  t=$t xargs -P 8 -L 1 sh -c '[ $0 != fuzz ] || { DIFF=$t/long/out/diff exec python3 test/fuzz.py $1 1500 files; }; case $0 in */weak/*) export VALID=1;; esac; DIFF=$0 python3 test/hard.py $1 || exit 1' || bad=1
 exit $bad

@@ -84,6 +84,17 @@ if unshare -r chroot alone /usr/bin/diff a a 2> /dev/null; then
   only 1 a b; only 1 -u a b; only 127 --version; only 127 -Ix a b; only 2 a nope
 else echo "no chroot here, so the program wasn't tried alone"; fi
 check 'printf "a\nb\n" | diff -y - /dev/stdin'; check 'diff -y - - < a'; check 'diff -y /dev/fd/3 /dev/fd/3 3< <(echo a)'
+# the block that decides whether a file is binary is another one in /proc: here the first zero is behind it
+env -i A=$(printf 'x%.0s' {1..2000}) B=1 sleep 60 & sleeper=$!; until [ "$(cat /proc/$sleeper/comm)" = sleep ]; do sleep 0.01; done
+for o in "" -q -s; do check "diff $o /proc/$sleeper/environ a"; done; kill $sleeper; wait $sleeper 2> /dev/null
+# a large file that is the beginning of another
+seq 1500000 > long1; (cat long1; echo more) > long2; for o in "" -q -s -u -a; do check "diff $o long1 long2"; check "diff $o long2 long1"; done
+# little memory: the right answer, or the original's under the same limit, or its words for that
+for o in "" -w -e -y; do "$theirs" $o big1 big2 > right 2>&1; for m in 1500 3000 5000 7000 9000 12000 16000 20000 25000 30000 40000 60000; do
+  s=0; (ulimit -v $m; PATH=$t/bin2 exec diff $o big1 big2) > o2 2>&1 || s=$?; n=$((n+1)); cmp -s right o2 && [ $s = 1 ] && continue
+  [ $s = 2 ] && [ "$(cat o2)" = "diff: memory exhausted" ] && continue; z=0; (ulimit -v $m; PATH=$t/bin1 exec diff $o big1 big2) > o1 2>&1 || z=$?
+  [ $s = $z ] && cmp -s o1 o2 && continue; bad=$((bad+1)); echo "DIFFERENT: diff $o with $m KB: exit $s, $(head -c 200 o2)"; done; done
+s=0; seq 300000 | (ulimit -v 6000; PATH=$t/bin2 exec diff big2 -) > o2 2>&1 || s=$?; n=$((n+1)); [ $s = 2 ] && [ "$(cat o2)" = "diff: memory exhausted" ] || { bad=$((bad+1)); echo "DIFFERENT: little memory and a pipe: exit $s, $(head -c 200 o2)"; }
 # files that are written to all the time. The answer may be any but "the same", a crash or an error
 timeout 60 python3 -c '
 import random
