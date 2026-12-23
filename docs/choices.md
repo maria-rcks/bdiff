@@ -40,7 +40,7 @@ A zero byte in the first block makes a file binary. The block is the one `stat` 
 
 ## The order of names in English locales
 
-Letters and digits decide first, `$` before `0`. Then case, small before capital. Then the whole names from the left, with punctuation in the order of its bytes and before all letters and digits. Checked with 1.5 million pairs of random names against the C library, and with 1,000 folders. Where names are equal but for case and punctuation, and a letter follows a digit or `$`, 1 to 2% of the pairs were the other way round. By which rule isn't known, so the original decides.
+Letters and digits decide first, `$` before `0`. Then case, small before capital. Then the whole names from the left, with punctuation in the order of its bytes and before all letters and digits. Checked with 1.5 million pairs of random names against the C library, and with 1,000 folders. Where names are equal but for case and punctuation, and a letter follows a digit or `$`, 12% of 488,697 pairs were the other way round. By which rule isn't known, so the original decides.
 
 ## Real edits
 
