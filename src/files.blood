@@ -28,18 +28,25 @@ pub fn reason(code: i32) -> str {
     else { "Unknown error ${code}" }
 }
 
-/// Appends all of an open file to `data`. `size` is what `stat` said.
-fn read_all(fd: i32, size: u64, mut data: Vec<u8>) needs { Sys } fails { std.os.Errno } {
-    let room = size + 1
-    loop () {
-        let more = std.num.max(room, 65536)
-        data.reserve(more)
-        let got = data.write_zeroed_u8(more) { mut spot => read_some(fd, mut spot)? }
-        if got == 0 { return }
-        room = if data.len() > size { data.len() } else { size + 1 - data.len() }
-        continue()
+/// A file's text, `data[..len]`. At least `bdiff.edit.PADDING` zeros follow it.
+pub struct Text { data: Vec<u8>, len: u64 }
+
+pub fn Text.view(t: Text) -> [u8] { t.data[..t.len] }
+
+/// Makes room for `len` bytes and the padding.
+fn Text.reserve(mut t: Text, len: u64) {
+    let want = len + bdiff.edit.PADDING
+    if t.data.len() < want {
+        // fresh memory from the system is zero already, and what was in the old one isn't needed
+        if t.len == 0 { t.data = Vec.zeroed_u8(want) } else { t.data.resize_u8(std.num.max(want, t.data.len() * 2), 0) }
     }
 }
+
+fn Text.pad(mut t: Text) { for i in t.len..t.len + bdiff.edit.PADDING { t.data[i] = 0 } }
+
+/// Files from this size on are read and compared by several threads.
+pub const LARGE: u64 = 4194304
+const PIECE: u64 = 1048576
 
 fn read_some(fd: i32, mut spot: [u8]) -> u64 needs { Sys } fails { std.os.Errno } {
     loop () {
@@ -49,18 +56,57 @@ fn read_some(fd: i32, mut spot: [u8]) -> u64 needs { Sys } fails { std.os.Errno 
     }
 }
 
-pub fn load(f: Input) -> Vec<u8> needs { Sys } fails { std.os.Errno } {
-    let data: Vec<u8> = []
-    let .Some(st) = f.stat else { return data }
-    if f.standard {
-        read_all(0, st.size(), mut data)?
-        return data
+/// Reads an open file from where it stands. `size` is what `stat` said, 0 when that says nothing.
+fn read_all(fd: i32, size: u64, mut t: Text) needs { Sys } fails { std.os.Errno } {
+    t.len = 0
+    t.reserve(std.num.max(size, 1))
+    loop () {
+        if t.len + bdiff.edit.PADDING >= t.data.len() { t.reserve(t.data.len() + 65536) }
+        let end = t.data.len() - bdiff.edit.PADDING
+        let got = read_some(fd, mut t.data.slice_mut(t.len, end))?
+        if got == 0 { return }
+        t.len += got
+        // a regular file ends where `stat` said
+        if t.len == size { return }
+        continue()
     }
-    let fd = Sys.open(zero_ended(f.path), 0x80000)?
-    let failed: Option<i32> = try { read_all(fd, st.size(), mut data)?; .None } catch { std.os.Errno { code } => .Some(code) }
-    Sys.close(fd)
-    if failed is .Some(code) { fail std.os.Errno { code } }
-    data
+}
+
+/// Reads `size` bytes of a large file in pieces, each on some thread. Whether that worked.
+fn read_pieces(fd: i32, size: u64, mut t: Text) -> bool needs { Sys, std.tasks.Tasks } {
+    t.len = 0
+    t.reserve(size)
+    let short = std.sync.Atomic.new(false)
+    std.tasks.par_for_chunks_mut(mut t.data.slice_mut(0, size), PIECE) { i, mut piece =>
+        let at: u64 = 0
+        while at < piece.len() {
+            let got: i64 = try { Sys.pread(fd, mut piece[at..], (i * PIECE + at).to_i64())? } catch { std.os.Errno { code } => if code == 4 { -1 } else { 0 } }
+            if got == 0 { short.store(true, .Relaxed); break }
+            if got > 0 { at += got.to_u64() }
+        }
+    }
+    t.len = size
+    !short.load(.Relaxed)
+}
+
+pub fn load(f: Input, mut t: Text) needs { Sys, std.tasks.Tasks } fails { std.os.Errno } {
+    t.len = 0
+    let .Some(st) = f.stat else {
+        t.reserve(0)
+        t.pad()
+        return
+    }
+    let size = if st.kind() == .Regular { st.size() } else { 0 }
+    if size > 4294967000 { fail std.os.Errno { code: 27 } }
+    if f.standard { read_all(0, 0, mut t)? } else {
+        let fd = Sys.open(zero_ended(f.path), 0)?
+        let failed: Option<i32> = if size >= LARGE && read_pieces(fd, size, mut t) { .None } else {
+            try { read_all(fd, size, mut t)?; .None } catch { std.os.Errno { code } => .Some(code) }
+        }
+        Sys.close(fd)
+        if failed is .Some(code) { fail std.os.Errno { code } }
+    }
+    t.pad()
 }
 
 /// Everything printed. It goes out in large pieces.

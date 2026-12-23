@@ -51,13 +51,13 @@ def inputs():
     s = lines(rnd, 30000 // k); put("mb1", s); put("mb2", edit(rnd, s, 20)); put("mbmany2", edit(rnd, s, 1500))
     x = s[:]; rnd.shuffle(x); put("shuffled2", x)
     r = [rnd.choice(["a", "b", "}", "", "x = 1;"]) for _ in range(20000 // k)]; put("repeat1", r); put("repeat2", [rnd.choice(["a", "b", "}", "", "x = 1;"]) if rnd.random() < .2 else l for l in r])
-    s = lines(rnd, 3000000 // k); put("big1", s); put("bigsame", s); put("bigfew2", edit(rnd, s, 30)); put("bigmany2", edit(rnd, s, 30000 // k)); put("bigend2", s[:-1] + ["the end"])
+    s = lines(rnd, 3400000 // k); put("big1", s); put("bigsame", s); put("bigfew2", edit(rnd, s, 30)); put("bigmany2", edit(rnd, s, 30000 // k)); put("bigend2", s[:-1] + ["the end"])
     for i in range(10000 // k):
         s = lines(rnd, rnd.randint(5, 200)); n = f"{i % 97:02d}/{i % 7}/f{i}.c"; put("tree1/" + n, s); put("tree2/" + n, edit(rnd, s, 3) if i % 100 == 3 else s)
     open(work + "/done", "w").close()
 
 
-ROWS = [("start: --version", 400, ["--version"], None), ("two small files, same", 400, [], ("small1", "small3")), ("two small files", 400, [], ("small1", "small2")), ("two small files, -u", 400, ["-u"], ("small1", "small2")),
+ROWS = [("two small files, same", 400, [], ("small1", "small3")), ("two small files", 400, [], ("small1", "small2")), ("two small files, -u", 400, ["-u"], ("small1", "small2")),
         ("100 KB, 12 changes, -u", 200, ["-u"], ("source1", "source2")), ("1 MB, 20 changes, -u", 100, ["-u"], ("mb1", "mb2")), ("1 MB, 20 changes, -uw", 60, ["-uw"], ("mb1", "mb2")), ("1 MB, 1500 changes, -u", 60, ["-u"], ("mb1", "mbmany2")),
         ("1 MB, shuffled lines", 5, ["-u"], ("mb1", "shuffled2")), ("20,000 lines of 5 kinds", 7, ["-u"], ("repeat1", "repeat2")),
         ("100 MB, same", 11, [], ("big1", "bigsame")), ("100 MB, last line, -q", 11, ["-q"], ("big1", "bigend2")), ("100 MB, 30 changes, -u", 9, ["-u"], ("big1", "bigfew2")), ("100 MB, 30,000 changes, -u", 5, ["-u"], ("big1", "bigmany2")),
@@ -83,6 +83,6 @@ for name, rounds, opts, files in ROWS:
         a, b, m, c = l.split(); row[n] = {"us": float(a), "best": float(b), "kib": int(m), "exit": int(c)}
     result["rows"][name] = row
     show = lambda u: f"{u / 1e3:.2f} ms" if u < 1e6 else f"{u / 1e6:.2f} s"
-    print(f"{name:32}" + "".join(f"{show(v['us']) if v['exit'] < 3 else 'exit ' + str(v['exit']):>15}" for v in row.values()), flush=True)
+    print(f"{name:32}" + "".join(f"{show(v['us']) if v['exit'] < 2 else 'over 10 s' if v['exit'] == 137 else 'no answer':>15}" for v in row.values()), flush=True)
     print(f"{'  memory':32}" + "".join(f"{v['kib'] / 1024:>12.1f} MB" for v in row.values()), flush=True)
 if o.save: json.dump(result, open(o.save, "w"), indent=1)

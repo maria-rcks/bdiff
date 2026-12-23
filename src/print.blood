@@ -17,11 +17,11 @@ pub fn changes(s: bdiff.edit.Script) -> Vec<Change> {
     let i: u64 = 0
     let j: u64 = 0
     while i < x.len() || j < y.len() {
-        if i < x.len() && j < y.len() && x[i] == 0 && y[j] == 0 {
-            i += 1
-            j += 1
-            continue
-        }
+        // on to the next change
+        let same = std.num.min(std.bytes.find_byte(x, i, x.len(), 1) - i, std.bytes.find_byte(y, j, y.len(), 1) - j)
+        i += same
+        j += same
+        if i == x.len() && j == y.len() { break }
         let a_from = i
         let b_from = j
         while i < x.len() && x[i] == 1 { i += 1 }
@@ -31,45 +31,41 @@ pub fn changes(s: bdiff.edit.Script) -> Vec<Change> {
     out
 }
 
-/// Where the lines of a file start, from a few before the compared part to a few after it.
-pub struct Lines {
-    starts: Vec<u32>
-    /// How many lines before the compared part are listed, and how many there are.
-    lead: u64
-    before: u64
+/// Where lines of a file start, and how many come before the first one listed.
+pub struct Lines { pub starts: Vec<u32>, pub before: u64 }
+
+/// Lists up to `count` more lines at the end.
+pub fn Lines.add_after(mut l: Lines, text: [u8], count: u64) {
+    let end = l.starts[l.starts.len() - 1].to_u64()
+    let k: u64 = 0
+    while k < count && end < text.len() {
+        end = std.num.min(std.bytes.find_byte(text, end, text.len(), '\n') + 1, text.len())
+        l.starts.push(end.to_u32())
+        k += 1
+    }
 }
 
-/// Lists the lines around the compared part of `text` too, up to `context` on each side.
-pub fn Lines.around(text: [u8], move starts: Vec<u32>, before: u64, context: u64) -> Lines {
-    if context == 0 { return Lines { starts: move starts, lead: 0, before } }
-    let first = starts[0].to_u64()
+/// Lists up to `count` more lines before the first one. How many there were.
+pub fn Lines.add_before(mut l: Lines, text: [u8], count: u64) -> u64 {
     let early: Vec<u32> = []
-    let at = first
-    while at > 0 && early.len() < context {
+    let at = l.starts[0].to_u64()
+    while at > 0 && early.len() < count {
         at -= 1
         while at > 0 && text[at - 1] != '\n' { at -= 1 }
         early.push(at.to_u32())
     }
-    let lead = early.len()
+    let n = early.len()
     early.reverse()
-    let all: Vec<u32> = Vec.with_capacity(early.len() + starts.len() + context)
-    all.append_copy(early)
-    all.append_copy(starts)
-    let end = all[all.len() - 1].to_u64()
-    let k: u64 = 0
-    while k < context && end < text.len() {
-        let nl = std.bytes.find_byte(text, end, text.len(), '\n')
-        end = if nl < text.len() { nl + 1 } else { nl }
-        all.push(end.to_u32())
-        k += 1
-    }
-    Lines { starts: move all, lead, before }
+    early.append_copy(l.starts)
+    l.starts = move early
+    l.before -= n
+    n
 }
 
-/// Listed lines after line `i` of the compared part, `i` included.
-fn Lines.left(l: Lines, i: u64) -> u64 { l.starts.len() - 1 - l.lead - i }
+/// How many lines are listed from line `i` on.
+fn Lines.left(l: Lines, i: u64) -> u64 { l.starts.len() - 1 - i }
 
-/// Prints one line behind `mark`. `at` counts from the first listed line.
+/// Prints line `at` behind `mark`.
 fn line(mut out: std.bytes.Bytes, text: [u8], l: Lines, at: u64, mark: [u8], paint: [u8]) {
     let start = l.starts[at].to_u64()
     let end = l.starts[at + 1].to_u64()
@@ -109,9 +105,9 @@ pub fn normal(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, li
         range(mut out, y.before + c.b_from, y.before + c.b_to)
         colored(mut out, color, PLAIN)
         out.push_byte('\n')
-        for i in c.a_from..c.a_to { line(mut out, a, x, x.lead + i, "< ", old) }
+        for i in c.a_from..c.a_to { line(mut out, a, x, i, "< ", old) }
         if c.a_from < c.a_to && c.b_from < c.b_to { out.push_str("---\n") }
-        for i in c.b_from..c.b_to { line(mut out, b, y, y.lead + i, "> ", new) }
+        for i in c.b_from..c.b_to { line(mut out, b, y, i, "> ", new) }
     }
 }
 
@@ -131,7 +127,7 @@ pub fn rcs(mut out: std.bytes.Bytes, x: Lines, b: [u8], y: Lines, list: [Change]
             out.push_byte(' ')
             out.push_u64(c.b_to - c.b_from)
             out.push_byte('\n')
-            for i in c.b_from..c.b_to { out.push_bytes(b[y.starts[y.lead + i].to_u64()..y.starts[y.lead + i + 1].to_u64()]) }
+            for i in c.b_from..c.b_to { out.push_bytes(b[y.starts[i].to_u64()..y.starts[i + 1].to_u64()]) }
         }
     }
 }
@@ -147,13 +143,13 @@ fn blocks(x: Lines, y: Lines, list: [Change], context: u64) -> Vec<Block> {
     while i < list.len() {
         let j = i + 1
         while j < list.len() && list[j].a_from - list[j - 1].a_to <= context * 2 { j += 1 }
-        let head = std.num.min(context, x.lead + list[i].a_from)
+        let head = std.num.min(context, list[i].a_from)
         let last = list[j - 1]
         let tail = std.num.min(context, x.left(last.a_to))
         out.push(Block {
             from: i, to: j,
-            a_from: x.lead + list[i].a_from - head, a_to: x.lead + last.a_to + tail,
-            b_from: y.lead + list[i].b_from - head, b_to: y.lead + last.b_to + tail
+            a_from: list[i].a_from - head, a_to: last.a_to + tail,
+            b_from: list[i].b_from - head, b_to: last.b_to + tail
         })
         i = j
     }
@@ -203,19 +199,19 @@ pub fn unified(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, l
     for k in blocks(x, y, list, context) {
         colored(mut out, color, CYAN)
         out.push_str("@@ -")
-        span(mut out, x.before - x.lead + k.a_from, k.a_to - k.a_from)
+        span(mut out, x.before + k.a_from, k.a_to - k.a_from)
         out.push_str(" +")
-        span(mut out, y.before - y.lead + k.b_from, k.b_to - k.b_from)
+        span(mut out, y.before + k.b_from, k.b_to - k.b_from)
         out.push_str(" @@")
         colored(mut out, color, PLAIN)
         if functions { function_line(mut out, a, x.starts[k.a_from].to_u64(), mut f) }
         out.push_byte('\n')
         let i = k.a_from
         for c in list[k.from..k.to] {
-            same_lines(mut out, a, x, i, x.lead + c.a_from)
-            for z in c.a_from..c.a_to { line(mut out, a, x, x.lead + z, "-", old) }
-            for z in c.b_from..c.b_to { line(mut out, b, y, y.lead + z, "+", new) }
-            i = x.lead + c.a_to
+            same_lines(mut out, a, x, i, c.a_from)
+            for z in c.a_from..c.a_to { line(mut out, a, x, z, "-", old) }
+            for z in c.b_from..c.b_to { line(mut out, b, y, z, "+", new) }
+            i = c.a_to
         }
         same_lines(mut out, a, x, i, k.a_to)
     }
@@ -239,7 +235,7 @@ pub fn context(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, l
         out.push_str("***************")
         if functions { function_line(mut out, a, x.starts[k.a_from].to_u64(), mut f) }
         out.push_str("\n*** ")
-        context_range(mut out, x.before - x.lead + k.a_from, x.before - x.lead + k.a_to)
+        context_range(mut out, x.before + k.a_from, x.before + k.a_to)
         out.push_str(" ****\n")
         let goes = false
         let comes = false
@@ -250,23 +246,23 @@ pub fn context(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, l
         if goes {
             let i = k.a_from
             for c in list[k.from..k.to] {
-                for z in i..x.lead + c.a_from { line(mut out, a, x, z, "  ", "") }
+                for z in i..c.a_from { line(mut out, a, x, z, "  ", "") }
                 let mark: [u8] = if c.b_from < c.b_to { "! " } else { "- " }
-                for z in c.a_from..c.a_to { line(mut out, a, x, x.lead + z, mark, "") }
-                i = x.lead + c.a_to
+                for z in c.a_from..c.a_to { line(mut out, a, x, z, mark, "") }
+                i = c.a_to
             }
             for z in i..k.a_to { line(mut out, a, x, z, "  ", "") }
         }
         out.push_str("--- ")
-        context_range(mut out, y.before - y.lead + k.b_from, y.before - y.lead + k.b_to)
+        context_range(mut out, y.before + k.b_from, y.before + k.b_to)
         out.push_str(" ----\n")
         if comes {
             let i = k.b_from
             for c in list[k.from..k.to] {
-                for z in i..y.lead + c.b_from { line(mut out, b, y, z, "  ", "") }
+                for z in i..c.b_from { line(mut out, b, y, z, "  ", "") }
                 let mark: [u8] = if c.a_from < c.a_to { "! " } else { "+ " }
-                for z in c.b_from..c.b_to { line(mut out, b, y, y.lead + z, mark, "") }
-                i = y.lead + c.b_to
+                for z in c.b_from..c.b_to { line(mut out, b, y, z, mark, "") }
+                i = c.b_to
             }
             for z in i..k.b_to { line(mut out, b, y, z, "  ", "") }
         }
@@ -311,7 +307,7 @@ pub fn ed(mut out: std.bytes.Bytes, x: Lines, b: [u8], y: Lines, list: [Change])
         out.push_str(if c.a_from == c.a_to { "a\n" } else if c.b_from == c.b_to { "d\n" } else { "c\n" })
         let open = c.b_from < c.b_to
         for i in c.b_from..c.b_to {
-            let text = b[y.starts[y.lead + i].to_u64()..y.starts[y.lead + i + 1].to_u64()]
+            let text = b[y.starts[i].to_u64()..y.starts[i + 1].to_u64()]
             if !open {
                 out.push_str("a\n")
                 open = true

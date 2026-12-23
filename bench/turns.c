@@ -19,13 +19,15 @@ int main(int argc, char **argv) {
     for (char *w = strtok(lines[n], "\t"); w && k < 63; w = strtok(0, "\t")) cmd[n][k++] = w;
     if (k) n++;
   }
+  /* nobody may take the machine down */
+  struct rlimit cpu = {10, 10}, room = {8ul << 30, 8ul << 30}; setrlimit(RLIMIT_CPU, &cpu); setrlimit(RLIMIT_AS, &room);
   double *t = malloc(sizeof *t * rounds * n); int done[64] = {0};
   posix_spawn_file_actions_t f; posix_spawn_file_actions_init(&f);
   posix_spawn_file_actions_addopen(&f, 1, argv[2], O_WRONLY | O_CREAT | O_TRUNC, 0600);
   posix_spawn_file_actions_addopen(&f, 2, "/dev/null", O_WRONLY, 0);
   for (int r = 0; r < rounds; r++) for (int i = 0; i < n; i++) {
     /* who needs seconds gets fewer rounds */
-    if (slow[i] > 4e6 && r >= 3) continue;
+    if ((slow[i] > 2e6 && r >= 3) || (r && code[i] > 1)) continue;
     pid_t p; int s; struct rusage u; double a = now();
     if (posix_spawnp(&p, cmd[i][0], &f, 0, cmd[i], environ)) { code[i] = 127; continue; }
     wait4(p, &s, 0, &u); double d = now() - a; t[i * rounds + done[i]++] = d; slow[i] += d;

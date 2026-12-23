@@ -13,6 +13,8 @@ struct Run {
     c_letters: bool
     /// The folders being compared, to notice a link that leads back into one of them.
     inside: Vec<Folders>
+    text_a: Text
+    text_b: Text
     original: Option<Vec<u8>>
     out: Out
 }
@@ -69,23 +71,26 @@ fn say(mut r: Run, before: str, a: [u8], between: str, b: [u8], after: str) {
 }
 
 /// Drops the carriage return before each line feed.
-fn strip_cr(mut d: Vec<u8>) {
+fn strip_cr(mut t: Text) {
     let to: u64 = 0
-    let n = d.len()
-    for at in 0..n {
-        let c = d[at]
-        if c == '\r' && at + 1 < n && d[at + 1] == '\n' { continue }
-        d[to] = c
+    for at in 0..t.len {
+        let c = t.data[at]
+        if c == '\r' && at + 1 < t.len && t.data[at + 1] == '\n' { continue }
+        t.data[to] = c
         to += 1
     }
-    d.truncate(to)
+    t.len = to
+    t.pad()
 }
 
 /// An ed script can't leave out the last line feed. Says so and adds it. Whether it was missing.
-fn end_line(program: [u8], path: [u8], mut d: Vec<u8>) -> bool needs { Sys } {
-    if d.len() == 0 || d[d.len() - 1] == '\n' { return false }
+fn end_line(program: [u8], path: [u8], mut t: Text) -> bool needs { Sys } {
+    if t.len == 0 || t.data[t.len - 1] == '\n' { return false }
     complain(program, path, "No newline at end of file\n")
-    d.push('\n')
+    t.reserve(t.len + 1)
+    t.data[t.len] = '\n'
+    t.len += 1
+    t.pad()
     true
 }
 
@@ -120,14 +125,24 @@ fn name_pair(mut r: Run, a: [u8], b: [u8]) {
 }
 
 /// Loads a file, or says why not.
-fn load_or_say(r: Run, f: Input, mut trouble: bool) -> Vec<u8> needs { Sys } {
-    let d: Vec<u8> = try { load(f)? } catch { std.os.Errno { code } => { complain(r.program, f.path, reason(code)); trouble = true; [] } }
-    if r.o.strip_cr { strip_cr(mut d) }
-    d
+fn load_or_say(program: [u8], o: Options, f: Input, mut t: Text) -> bool needs { Sys, std.tasks.Tasks } {
+    try { load(f, mut t)? } catch { std.os.Errno { code } => { complain(program, f.path, reason(code)); return false } }
+    if o.strip_cr { strip_cr(mut t) }
+    true
 }
 
 /// Compares two files. `deep` when they were found in folders. 0 same, 1 different, 2 trouble.
-fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, std.sys.Env } {
+fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, std.sys.Env, std.tasks.Tasks } {
+    // the buffers of the last pair are used again
+    let ta = std.mem.replace(mut r.text_a, Text { data: [], len: 0 })
+    let tb = std.mem.replace(mut r.text_b, Text { data: [], len: 0 })
+    let status = compare_texts(mut r, a, b, deep, mut ta, mut tb)
+    r.text_a = move ta
+    r.text_b = move tb
+    status
+}
+
+fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, mut ta: Text, mut tb: Text) -> u8 needs { Sys, std.sys.Env, std.tasks.Tasks } {
     let g = bdiff.edit.Ignore { space: r.o.space, any_case: r.o.any_case }
     let exact = g.nothing() && r.o.blank_lines && !r.o.strip_cr
     let all = prints_all(r.o) && !r.o.brief
@@ -145,16 +160,16 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
         if r.o.say_same { say(mut r, "Files ", a.path, " and ", b.path, " are identical\n") }
         return 0
     }
-    let trouble = false
-    let x = load_or_say(r, a, mut trouble)
-    let y = if one_file { x.clone() } else { load_or_say(r, b, mut trouble) }
-    if trouble { return 2 }
-    let binary = !r.o.text && (has_zero(x) || has_zero(y))
+    let loaded = load_or_say(r.program, r.o, a, mut ta)
+    if !load_or_say(r.program, r.o, b, mut tb) || !loaded { return 2 }
+    let binary = !r.o.text && (has_zero(ta.view()) || has_zero(tb.view()))
     let unended = false
     if r.o.form == .Ed && !(r.o.brief && exact) && !binary {
-        unended = end_line(r.program, shown(r, 0, a.path), mut x)
-        if end_line(r.program, shown(r, 1, b.path), mut y) { unended = true }
+        unended = end_line(r.program, shown(r, 0, a.path), mut ta)
+        if end_line(r.program, shown(r, 1, b.path), mut tb) { unended = true }
     }
+    let x = ta.view()
+    let y = tb.view()
     let same = std.bytes.eq(x, y)
     if !same && (binary || (r.o.brief && exact)) {
         say(mut r, if r.o.brief { "Files " } else { "Binary files " }, a.path, " and ", b.path, " differ\n")
@@ -166,13 +181,7 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
     let starts_a: Vec<u32> = [0]
     let starts_b: Vec<u32> = [0]
     if !same {
-        let a_len = x.len()
-        let b_len = y.len()
-        x.resize_u8(a_len + bdiff.edit.PADDING, 0)
-        y.resize_u8(b_len + bdiff.edit.PADDING, 0)
-        let s = bdiff.edit.compare(x, a_len, y, b_len, r.o.minimal, g, context)
-        x.truncate(a_len)
-        y.truncate(b_len)
+        let s = bdiff.edit.compare(ta.data, ta.len, tb.data, tb.len, r.o.minimal, g, context)
         list = bdiff.print.changes(s)
         let bdiff.edit.Script { a: side_a, b: side_b, before: lines_before } = move s
         let bdiff.edit.Side { starts: sa, .. } = move side_a
@@ -195,8 +204,17 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
         return status
     }
     if list.len() > 0 || (all && !binary) {
-        let p = bdiff.print.Lines.around(x, move starts_a, before, context)
-        let q = bdiff.print.Lines.around(y, move starts_b, before, context)
+        let p = bdiff.print.Lines { starts: move starts_a, before }
+        let q = bdiff.print.Lines { starts: move starts_b, before }
+        if context > 0 {
+            p.add_after(x, context)
+            q.add_after(y, context)
+            if list.len() > 0 && std.num.min(list[0].a_from, list[0].b_from) < context && p.before > 0 {
+                let more = p.add_before(x, context)
+                q.add_before(y, context)
+                for c in mut list { c.a_from += more; c.a_to += more; c.b_from += more; c.b_to += more }
+            }
+        }
         if deep { name_pair(mut r, a.path, b.path) }
         let start = r.out.bytes.len()
         let f = bdiff.print.Function.new(r.c_letters)
@@ -256,7 +274,7 @@ fn kind_name(s: Stat) -> str {
 }
 
 /// One name that is in either folder or in both.
-fn compare_entry(mut r: Run, a: Input, b: Input, name: [u8], in_a: bool, in_b: bool) -> u8 needs { Sys, std.sys.Env } {
+fn compare_entry(mut r: Run, a: Input, b: Input, name: [u8], in_a: bool, in_b: bool) -> u8 needs { Sys, std.sys.Env, std.tasks.Tasks } {
     let p = Input { path: join(a.path, name), stat: .None, standard: false }
     let q = Input { path: join(b.path, name), stat: .None, standard: false }
     let trouble = false
@@ -311,7 +329,7 @@ fn ask_original(mut r: Run, a: Input, b: Input) -> u8 needs { Sys } {
     if r.original is .Some(path) { run_original(path, args) } else { 2 }
 }
 
-fn compare_folders(mut r: Run, a: Input, b: Input) -> u8 needs { Sys, std.sys.Env } {
+fn compare_folders(mut r: Run, a: Input, b: Input) -> u8 needs { Sys, std.sys.Env, std.tasks.Tasks } {
     let trouble = false
     // a link that leads back into a folder being compared ends here, unless the other side is new
     let back_a = a.stat is .None
@@ -387,7 +405,7 @@ fn base_name(path: [u8]) -> [u8] {
     path[start..end]
 }
 
-fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env } {
+fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env, std.tasks.Tasks } {
     let no_a = false
     let no_b = false
     let trouble = false
@@ -426,7 +444,7 @@ fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env } {
     compare_files(mut r, a, b, false)
 }
 
-fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env } {
+fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.tasks.Tasks } {
     let messages = locale("LC_MESSAGES")
     let order = locale("LC_COLLATE")
     let sure = std.os.env_bytes("POSIXLY_CORRECT") is .None
@@ -449,7 +467,7 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env } {
     if !sure || auto || (english && !begins(order, "en")) {
         if find_original() is .Some(path) { become(path, whole) }
     }
-    let r = Run { o: move o, program: move program, english, old_dates: is_c(locale("LC_TIME")), c_letters: is_c(locale("LC_CTYPE")), inside: [], original: .None, out: Out { bytes: std.bytes.Bytes.new(), broken: 0 } }
+    let r = Run { o: move o, program: move program, english, old_dates: is_c(locale("LC_TIME")), c_letters: is_c(locale("LC_CTYPE")), inside: [], text_a: Text { data: [], len: 0 }, text_b: Text { data: [], len: 0 }, original: .None, out: Out { bytes: std.bytes.Bytes.new(), broken: 0 } }
     let status = compare_operands(mut r)
     r.out.flush()
     if r.out.broken != 0 {
@@ -460,7 +478,7 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, Sys } {
+    provide { std.sys.SystemEnv, Sys, std.tasks.PoolTasks } {
         run(std.os.args_bytes())
     }
 }
