@@ -226,12 +226,16 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
         skips_b = move kb
     }
     if !r.o.blank_lines {
-        list.retain() { c =>
+        for c in mut list {
             let keep = false
             for i in c.a_from..c.a_to { if !is_blank(x, starts_a[i], starts_a[i + 1], g) { keep = true } }
             for i in c.b_from..c.b_to { if !is_blank(y, starts_b[i], starts_b[i + 1], g) { keep = true } }
-            keep
+            c.ignored = !keep
         }
+        // with context, blank lines near other changes are shown after all
+        let any = false
+        for c in list { if !c.ignored { any = true } }
+        if !any { list.clear() } else if context == 0 { list.retain() { c => !c.ignored } }
     }
     let status: u8 = if unended { 2 } else if list.len() == 0 { 0 } else { 1 }
     if list.len() > 0 && r.o.brief {

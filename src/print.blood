@@ -3,7 +3,14 @@ namespace bdiff.print
 
 /// A stretch of changed lines: `a_from..a_to` became `b_from..b_to`, counted within the compared part.
 @derive(Copy)
-pub struct Change { pub a_from: u64, pub a_to: u64, pub b_from: u64, pub b_to: u64 }
+pub struct Change {
+    pub a_from: u64
+    pub a_to: u64
+    pub b_from: u64
+    pub b_to: u64
+    /// Only blank lines, and those don't count.
+    pub ignored: bool
+}
 
 const RED: [u8; 5] = b"\x1b[31m"
 const GREEN: [u8; 5] = b"\x1b[32m"
@@ -26,7 +33,7 @@ pub fn changes(s: bdiff.edit.Script) -> Vec<Change> {
         let b_from = j
         while i < x.len() && x[i] == 1 { i += 1 }
         while j < y.len() && y[j] == 1 { j += 1 }
-        out.push(Change { a_from, a_to: i, b_from, b_to: j })
+        out.push(Change { a_from, a_to: i, b_from, b_to: j, ignored: false })
     }
     out
 }
@@ -152,7 +159,18 @@ fn blocks(x: Lines, y: Lines, list: [Change], context: u64) -> Vec<Block> {
     let i: u64 = 0
     while i < list.len() {
         let j = i + 1
-        while j < list.len() && list[j].a_from - list[j - 1].a_to <= context * 2 { j += 1 }
+        while j < list.len() {
+            let between = list[j].a_from - list[j - 1].a_to
+            // blank lines that don't count only join a block when their change is close
+            if between > context * 2 || (list[j].ignored && between >= context) { break }
+            j += 1
+        }
+        let shown = false
+        for c in list[i..j] { if !c.ignored { shown = true } }
+        if !shown {
+            i = j
+            continue
+        }
         let head = std.num.min(context, list[i].a_from)
         let last = list[j - 1]
         let tail = std.num.min(context, x.left(last.a_to))

@@ -30,6 +30,10 @@ The manual describes the last point under `--horizon-lines`. With `-u` and `-c`,
   Checked with all 16,382 patterns up to 13 lines and 16,206 random ones up to 1,100: 0 differ.
 - **Very different files.** A search that has taken 4,096 steps from each side stops and splits at the furthest point reached, the first one in search order when several are equally far. Found with shuffled files, checked with 50 of them and with the 10 real edits that reach it: 0 differ. The limit was the same for files of 4,000 and of 24,000 lines. It was not checked for files with more than 16 million lines.
 
+## Blank lines with `-B`
+
+A change of nothing but blank lines is left out by itself. With `-u` and `-c` it is shown when it shares a block with another change. It joins the change before it when fewer lines lie between them than there are lines of context; other changes join up to twice the context. Four rules were tried on 12,000 real edits in five forms: this one has no difference, the others had 6 to 62.
+
 ## Real edits
 
 See the README for the current count. Data: every n-th modified file in the histories of curl, Django, Go, PostgreSQL, Rails and React. The rules were tuned on one sample and then checked on a second one that shares no edit with it by position in the history.
