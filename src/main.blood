@@ -13,6 +13,8 @@ struct Run {
     c_letters: bool
     /// The folders being compared, to notice a link that leads back into one of them.
     inside: Vec<Folders>
+    /// Folders and small files looked at ahead, see folder.blood.
+    tree: Vec<Pair>
     /// The whole call, for the original.
     whole: std.bytes.Bytes
     guarded: bool
@@ -285,14 +287,6 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
     status
 }
 
-fn join(folder: [u8], name: [u8]) -> std.bytes.Bytes {
-    let p = std.bytes.Bytes.with_capacity(folder.len() + name.len() + 2)
-    p.push_bytes(folder)
-    if folder.len() == 0 || folder[folder.len() - 1] != '/' { p.push_byte('/') }
-    p.push_bytes(name)
-    p
-}
-
 fn kind_name(s: Stat) -> str {
     match s.kind() {
         .Regular => if s.size() == 0 { "regular empty file" } else { "regular file" },
@@ -307,7 +301,7 @@ fn kind_name(s: Stat) -> str {
 }
 
 /// One name that is in either folder or in both.
-fn compare_entry(mut r: Run, a: Input, b: Input, name: [u8], in_a: bool, in_b: bool) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks } {
+fn compare_entry(mut r: Run, a: Input, b: Input, name: [u8], in_a: bool, in_b: bool, at: u64) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks } {
     let p = Input { path: join(a.path, name), stat: .None, standard: false }
     let q = Input { path: join(b.path, name), stat: .None, standard: false }
     let trouble = false
@@ -338,7 +332,7 @@ fn compare_entry(mut r: Run, a: Input, b: Input, name: [u8], in_a: bool, in_b: b
             r.out.bytes.push_byte('\n')
             return 0
         }
-        return compare_folders(mut r, p, q)
+        return compare_folders(mut r, p, q, at)
     }
     if p.stat is .Some(x) {
         if q.stat is .Some(y) {
@@ -368,8 +362,8 @@ fn ask_original(mut r: Run, a: Input, b: Input) -> u8 needs { Sys } {
     if r.original is .Some(path) { run_original(path, words) } else { 2 }
 }
 
-fn compare_folders(mut r: Run, a: Input, b: Input) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks } {
-    let trouble = false
+/// Compares two folders. `at` is their place in the tree that was read ahead, or `UNREAD`.
+fn compare_folders(mut r: Run, a: Input, b: Input, at: u64) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks } {
     // a link that leads back into a folder being compared ends here, unless the other side is new
     let back_a = a.stat is .None
     let back_b = b.stat is .None
@@ -381,37 +375,50 @@ fn compare_folders(mut r: Run, a: Input, b: Input) -> u8 needs { Sys, std.sys.En
         complain(r.program, if a.stat is .None { b.path } else { a.path }, "recursive directory loop")
         return 2
     }
-    let empty = Names { text: [], spans: [] }
-    let x = if a.stat is .None { empty.clone() } else { try { list(a.path, r.o.excludes, !r.c_letters)? } catch { std.os.Errno { code } => { complain(r.program, a.path, reason(code)); trouble = true; empty.clone() } } }
-    let y = if b.stat is .None { empty.clone() } else { try { list(b.path, r.o.excludes, !r.c_letters)? } catch { std.os.Errno { code } => { complain(r.program, b.path, reason(code)); trouble = true; empty.clone() } } }
-    if trouble { return 2 }
-    x.sort_bytes()
-    y.sort_bytes()
-    // every name once, in order, with 1 for the first folder and 2 for the second
-    let all = Names { text: [], spans: [] }
-    let place: Vec<u8> = []
-    let i: u64 = 0
-    let j: u64 = 0
-    while i < x.spans.len() || j < y.spans.len() {
-        let c: std.Ordering = if i == x.spans.len() { .Greater } else if j == y.spans.len() { .Less } else { std.bytes.cmp(x.name(i), y.name(j)) }
-        let from = all.text.len().to_u32()
-        all.text.push_bytes(if c == .Greater { y.name(j) } else { x.name(i) })
-        all.spans.push(Span { from, to: all.text.len().to_u32() })
-        place.push(if c == .Less { 1 } else if c == .Greater { 2 } else { 3 })
-        if c != .Greater { i += 1 }
-        if c != .Less { j += 1 }
+    let pair = Pair.empty()
+    if at != UNREAD { pair = std.mem.replace(mut r.tree[at], Pair.empty()) } else {
+        let trouble = false
+        let x = names_in(r, a, mut trouble)
+        let y = names_in(r, b, mut trouble)
+        if trouble { return 2 }
+        pair = Pair.of(move x, move y)
+        // only the outermost folders decide whether the whole tree is read ahead
+        if r.o.recursive && r.inside.len() == 0 && a.stat is .Some(_) && b.stat is .Some(_) && !prints_all(r.o) && r.o.form != .Ed {
+            r.tree = read_tree(a.path, b.path, move pair, r.o.excludes, !r.c_letters)
+            pair = std.mem.replace(mut r.tree[0], Pair.empty())
+        }
     }
     if r.english && r.original is .Some(_) {
-        if all.is_english() is .Some(true) {} else { return ask_original(mut r, a, b) }
+        if pair.names.is_english() is .Some(true) {} else { return ask_original(mut r, a, b) }
     }
     r.inside.push(Folders { a: a.stat, b: b.stat })
     let status: u8 = 0
-    for k in 0..all.spans.len() {
-        let got = compare_entry(mut r, a, b, all.name(k), place[k] & 1 != 0, place[k] & 2 != 0)
+    for k in 0..pair.place.len() {
+        let name = pair.names.name(k)
+        if pair.same[k] == 1 {
+            if r.o.say_same { say(mut r, "Files ", join(a.path, name), " and ", join(b.path, name), " are identical\n") }
+            continue
+        }
+        let inner = if pair.inner[k] == 0 { UNREAD } else { pair.inner[k].to_u64() }
+        let got = compare_entry(mut r, a, b, name, pair.place[k] & 1 != 0, pair.place[k] & 2 != 0, inner)
         status = std.num.max(status, got)
     }
     r.inside.truncate(r.inside.len() - 1)
     status
+}
+
+const UNREAD: u64 = 18446744073709551615
+
+/// The names in one of the two folders, none if it isn't there.
+fn names_in(r: Run, f: Input, mut trouble: bool) -> Names needs { Sys } {
+    if f.stat is .None { return Names.empty() }
+    try { list(f.path, r.o.excludes, !r.c_letters)? } catch {
+        std.os.Errno { code } => {
+            complain(r.program, f.path, reason(code))
+            trouble = true
+            Names.empty()
+        }
+    }
 }
 
 fn operand(path: std.bytes.Bytes) -> Input needs { Sys } fails { std.os.Errno } {
@@ -475,7 +482,7 @@ fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std
         if (a.is_folder() || empty_a) && (b.is_folder() || empty_b) {
             if a.stat is .Some(x) { if b.stat is .Some(y) { if x.same(y) && !prints_all(r.o) { return 0 } } }
             if r.english { r.original = find_original() }
-            return compare_folders(mut r, a, b)
+            return compare_folders(mut r, a, b, UNREAD)
         }
         r.original = find_original()
         return ask_original(mut r, a, b)
@@ -507,7 +514,7 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, 
     if !sure || auto || (english && !begins(order, "en")) {
         if find_original() is .Some(path) { become(path, whole) }
     }
-    let r = Run { o: move o, program: move program, english, old_dates: is_c(locale("LC_TIME")), c_letters: is_c(locale("LC_CTYPE")), inside: [], whole: move whole, guarded: false, text_a: Text { data: [], len: 0 }, text_b: Text { data: [], len: 0 }, original: .None, out: Out { bytes: std.bytes.Bytes.new(), broken: 0 } }
+    let r = Run { o: move o, program: move program, english, old_dates: is_c(locale("LC_TIME")), c_letters: is_c(locale("LC_CTYPE")), inside: [], tree: [], whole: move whole, guarded: false, text_a: Text { data: [], len: 0 }, text_b: Text { data: [], len: 0 }, original: .None, out: Out { bytes: std.bytes.Bytes.new(), broken: 0 } }
     let status = compare_operands(mut r)
     r.out.flush()
     if r.out.broken != 0 {
