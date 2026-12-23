@@ -6,10 +6,10 @@ cd "$(dirname "$0")"
 musl=${MUSL:-/usr/lib/x86_64-linux-musl}
 rm -rf out/ir; mkdir -p out
 blood build bdiff.main --target x86_64-linux-musl --emit ir -o out/ir
-flags="--target=x86_64-linux-musl -O3 -march=x86-64-v3 -ffunction-sections -fdata-sections -Wno-override-module"
+flags="--target=x86_64-linux-musl -O2 -march=x86-64-v3 -ffunction-sections -fdata-sections -Wno-override-module"
 printf '%s\n' out/ir/*.ll | xargs -P 8 -I{} clang $flags -flto -c {} -o {}.o
 clang $flags -flto -c src/start.c -o out/ir/start.o
 clang $flags -fno-builtin -c src/memory.c -o out/ir/memory.o
-clang --target=x86_64-linux-musl -O3 -march=x86-64-v3 -flto -fuse-ld=lld -static -nostdlib -Wl,--gc-sections,--icf=all,-s,-z,norelro,-z,noseparate-code,--build-id=none \
+clang --target=x86_64-linux-musl -O2 -march=x86-64-v3 -flto -fuse-ld=lld -static -nostdlib -Wl,--gc-sections,--icf=all,-s,-z,norelro,-z,noseparate-code,--build-id=none \
   "$musl/crt1.o" "$musl/crti.o" out/ir/*.o "$musl/libc.a" "$musl/crtn.o" -o out/diff
 rm -rf out/ir
