@@ -22,7 +22,6 @@ struct Run {
     guarded: bool
     text_a: Text
     text_b: Text
-    original: Option<Vec<u8>>
     out: Out
 }
 
@@ -89,8 +88,7 @@ fn say(mut r: Run, before: str, a: [u8], between: str, b: [u8], after: str) {
 }
 
 /// Drops the carriage return before each line feed.
-fn strip_cr(m: std.ReadMap, mut t: Text) {
-    copy_map(m, mut t)
+fn strip_cr(mut t: Text) {
     let to: u64 = 0
     for at in 0..t.len {
         let c = t.data[at]
@@ -101,27 +99,15 @@ fn strip_cr(m: std.ReadMap, mut t: Text) {
     t.len = to
 }
 
-/// Copies a mapped file, so that it can be changed.
-fn copy_map(m: std.ReadMap, mut t: Text) {
-    if m.len() > 0 && t.len == 0 {
-        t.data = m.view_of().to_vec()
-        t.len = t.data.len()
-    }
-}
-
 /// An ed script can't leave out the last line feed. Says so and adds it. Whether it was missing.
-fn end_line(program: [u8], path: [u8], m: std.ReadMap, mut t: Text) -> bool needs { Sys } {
-    let d = text_of(m, t)
-    if d.len() == 0 || d[d.len() - 1] == '\n' { return false }
+fn end_line(program: [u8], path: [u8], mut t: Text) -> bool needs { Sys } {
+    if t.len == 0 || t.data[t.len - 1] == '\n' { return false }
     complain(program, path, "No newline at end of file\n")
-    copy_map(m, mut t)
     t.reserve(t.len + 1)
     t.data[t.len] = '\n'
     t.len += 1
     true
 }
-
-fn is_open(d: [u8]) -> bool { d.len() > 0 && d[d.len() - 1] != '\n' }
 
 fn is_blank(text: [u8], from: u32, to: u32, g: bdiff.edit.Ignore) -> bool {
     let f = from.to_u64()
@@ -148,19 +134,18 @@ fn name_pair(mut r: Run, a: [u8], b: [u8]) {
     r.out.bytes.push_byte('\n')
 }
 
-/// Places in a text and numbers of lines have 32 bits, with room to spare. Longer files that differ go
-/// to the original.
-const LONGEST: u64 = 2000000000
+/// Places in a text have 32 bits. Longer files that differ go to the original.
+const LONGEST: u64 = 4000000000
 
 /// Whether the text of two files can show that their answer isn't certain here.
 fn Run.may_ask(r: Run) -> bool {
-    if r.o.brief { return false }
-    let context = r.o.form == .Unified || r.o.form == .Context
-    (context && r.o.context > 0 && r.o.space != .All) || (!r.c_letters && (r.o.functions || r.o.form == .Side))
+    !r.o.brief && !r.c_letters && (r.o.functions || r.o.form == .Side)
 }
 
-/// Gives the whole call to the original, if there is one. Only while nothing was printed or read.
-fn Run.hand_over(r: Run) needs { Sys, std.sys.Env } { if find_original() is .Some(path) { become(path, r.whole) } }
+/// Gives the whole call to the original, if there is one. Only while nothing was printed, and nothing was
+/// read that can't be read again: after that there is no original any more. Goes on if there is none, with
+/// an answer that is right, if maybe not the original's.
+fn Run.hand_over(r: Run) needs { Sys } { Sys.become(r.whole) }
 
 /// Compares two files. `deep` when they were found in folders. 0 same, 1 different, 2 trouble.
 fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
@@ -171,58 +156,74 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
     if a.stat is .Some(x) {
         if b.stat is .Some(y) {
             // `-` can also have another name, but not once some of it was read
-            one_file = x.same(y) && (a.standard == b.standard || at_start())
-            if !one_file && exact && r.o.brief && !a.standard && !b.standard && x.kind() == .Regular && y.kind() == .Regular && x.size() != y.size() && x.size() > 0 && y.size() > 0 {
+            one_file = x.same(y) && (a.standard == b.standard || standard_at() == 0)
+            if !one_file && exact && r.o.brief && x.kind() == .Regular && y.kind() == .Regular && x.size() != y.size() && x.size() > 0 && y.size() > 0 {
                 say(mut r, "Files ", a.path, " and ", b.path, " differ\n")
                 return 1
             }
         }
     }
-    if one_file && !all {
+    // two that are missing are the same, and there is nothing to print
+    if a.stat is .None && b.stat is .None { one_file = true }
+    if one_file && (!prints_all(r.o) || a.stat is .None) {
         if r.o.say_same { say(mut r, "Files ", a.path, " and ", b.path, " are identical\n") }
         return 0
+    }
+    // one pipe under two names, which the original may read twice
+    if one_file && a.standard != b.standard && a.is_stream() { r.hand_over() }
+    if one_file && r.o.brief {
+        // nothing to say, but the original opens it
+        let trouble = false
+        close_input(a, open_or_say(r.program, a, mut trouble))
+        if !trouble && r.o.say_same { say(mut r, "Files ", a.path, " and ", b.path, " are identical\n") }
+        return if trouble { 2 } else { 0 }
     }
     let stream = a.is_stream() || b.is_stream()
     // what can be read only once can't be handed over later
     if stream && r.may_ask() { r.hand_over() }
-    // one pipe under two names, which the original may read twice
-    if stream && one_file && a.standard != b.standard { r.hand_over() }
-    if !r.guarded && (is_mapped(a) || is_mapped(b)) {
-        r.guarded = true
-        if r.original is .None { r.original = find_original() }
-        if !stream && r.original is .Some(path) { Sys.guard(path, r.whole) } else { Sys.guard("\0", r.whole) }
+    let trouble = false
+    let fa = open_or_say(r.program, a, mut trouble)
+    let fb = if one_file { -1 } else { open_or_say(r.program, b, mut trouble) }
+    // an ed script has something to say about files that are the same, too
+    if !trouble && !all && (r.o.form != .Ed || (r.o.brief && exact)) && is_large(a) && is_large(b) {
+        if !r.guarded {
+            // the system stops a program that looks at a part of a map that is gone from the file
+            r.guarded = true
+            Sys.guard(r.whole)
+        }
+        if are_same(a, fa, b, fb) is .Some(same) {
+            if same || (r.o.brief && exact) {
+                close_input(a, fa)
+                close_input(b, fb)
+                if !same || r.o.say_same { say(mut r, "Files ", a.path, " and ", b.path, if same { " are identical\n" } else { " differ\n" }) }
+                return if same { 0 } else { 1 }
+            }
+        }
     }
     // the buffers of the last pair are used again
     let ta = std.mem.replace(mut r.text_a, Text { data: [], len: 0 })
     let tb = std.mem.replace(mut r.text_b, Text { data: [], len: 0 })
     ta.len = 0
     tb.len = 0
-    let trouble = false
-    let fa = open_or_say(r.program, a, mut trouble)
-    let fb = if one_file { -1 } else { open_or_say(r.program, b, mut trouble) }
-    let ma = map(a, fa)
-    let mb = map(b, fb)
-    if !trouble && ma.len() == 0 { load_or_say(r.program, a, fa, mut ta, mut trouble) }
-    if !trouble && mb.len() == 0 { load_or_say(r.program, b, fb, mut tb, mut trouble) }
+    if !trouble { load_or_say(r.program, a, fa, mut ta, mut trouble) }
+    if !trouble { load_or_say(r.program, b, fb, mut tb, mut trouble) }
     close_input(a, fa)
     close_input(b, fb)
     let status: u8 = 2
     if !trouble {
         let unended = false
         // decided by the files as they are, before anything is dropped from them
-        let binary = !r.o.text && (has_zero(a, text_of(ma, ta)) || (!one_file && has_zero(b, text_of(mb, tb))))
+        let binary = !r.o.text && (has_zero(a, ta.view()) || (!one_file && has_zero(b, tb.view())))
         if r.o.strip_cr && !binary {
-            strip_cr(ma, mut ta)
-            strip_cr(mb, mut tb)
+            strip_cr(mut ta)
+            strip_cr(mut tb)
         }
         if r.o.form == .Ed && !(r.o.brief && exact) && !binary {
-            unended = end_line(r.program, shown(r, 0, a.path), ma, mut ta)
-            if end_line(r.program, shown(r, 1, b.path), mb, mut tb) { unended = true }
+            unended = end_line(r.program, shown(r, 0, a.path), mut ta)
+            if end_line(r.program, shown(r, 1, b.path), mut tb) { unended = true }
         }
-        status = compare_texts(mut r, a, b, deep, text_of(ma, ta), if one_file { text_of(ma, ta) } else { text_of(mb, tb) }, g, unended, binary)
+        status = compare_texts(mut r, a, b, deep, ta.view(), if one_file { ta.view() } else { tb.view() }, g, unended, binary)
     }
-    try { std.ReadMap.close(move ma)? } catch { std.os.Errno { .. } => {} }
-    try { std.ReadMap.close(move mb)? } catch { std.os.Errno { .. } => {} }
     r.text_a = move ta
     r.text_b = move tb
     status
@@ -238,7 +239,7 @@ fn open_or_say(program: [u8], f: Input, mut trouble: bool) -> i32 needs { Sys } 
     }
 }
 
-fn load_or_say(program: [u8], f: Input, fd: i32, mut t: Text, mut trouble: bool) needs { Sys } {
+fn load_or_say(program: [u8], f: Input, fd: i32, mut t: Text, mut trouble: bool) needs { Sys, std.os.Libc } {
     try { load(f, fd, mut t)? } catch {
         std.os.Errno { code } => {
             complain(program, f.path, reason(code))
@@ -247,12 +248,10 @@ fn load_or_say(program: [u8], f: Input, fd: i32, mut t: Text, mut trouble: bool)
     }
 }
 
-/// The text of a file that is mapped or was read. A changed copy goes before the map.
-fn text_of(m: std.ReadMap, t: Text) -> [u8] { if t.len > 0 || m.len() == 0 { t.view() } else { m.view_of() } }
-
 fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g: bdiff.edit.Ignore, unended: bool, binary: bool) -> u8 needs { Sys, std.sys.Env, std.tasks.Tasks, bdiff.edit.Memory } {
     let exact = g.nothing() && r.o.blank_lines && !r.o.strip_cr
     let all = prints_all(r.o) && !r.o.brief
+    let stream = a.is_stream() || b.is_stream()
     let head = bdiff.edit.same_start(x, y)
     let same = head == x.len() && head == y.len()
     if !same && (binary || (r.o.brief && exact)) {
@@ -260,13 +259,9 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
         return 1
     }
     if !same && (x.len() > LONGEST || y.len() > LONGEST) {
-        r.original = find_original()
-        if r.original is .None || a.is_stream() || b.is_stream() {
-            complain(r.program, if x.len() > LONGEST { a.path } else { b.path }, reason(27))
-            return 2
-        }
-        if deep && !r.o.brief { name_pair(mut r, a.path, b.path) }
-        return ask_original(mut r, a, b)
+        if !deep && !stream { r.hand_over() }
+        complain(r.program, if a.is_stream() || (!b.is_stream() && x.len() > LONGEST) { a.path } else { b.path }, reason(27))
+        return 2
     }
     let context = if r.o.form == .Unified || r.o.form == .Context { r.o.context } else { 0 }
     let list: Vec<bdiff.print.Change> = []
@@ -320,9 +315,9 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
         let start = r.out.bytes.len()
         let f = bdiff.print.Function.new(r.c_letters)
         let color = r.o.color
-        // with white space ignored, GNU sometimes sets a last line without a line feed apart, and by
-        // which rule isn't known
-        if context > 0 && r.o.space != .All && is_open(x) && is_open(y) { f.unsure = true }
+        // how wide a letter outside of ASCII is depends on the locale
+        if r.o.form == .Side && !r.c_letters && !(std.bytes.is_ascii(x) && std.bytes.is_ascii(y)) && !deep && !stream { r.hand_over() }
+        // until this pair is certain nothing of it goes out, see `print.unified`
         match r.o.form {
             .Unified => {
                 header(mut r.out.bytes, r.o, 0, a, "---", false)
@@ -335,21 +330,12 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
                 bdiff.print.context(mut r.out.bytes, x, p, y, q, list, context, mut f, r.o.functions)
             },
             .Ed => bdiff.print.ed(mut r.out.bytes, p, y, q, list),
-            .Side => {
-                // how wide a letter outside of ASCII is depends on the locale
-                if !r.c_letters && !(std.bytes.is_ascii(x) && std.bytes.is_ascii(y)) { f.unsure = true }
-                bdiff.print.side(mut r.out.bytes, x, p, y, q, list, r.o.width, r.o.left_column, r.o.only_changes)
-            },
+            .Side => bdiff.print.side(mut r.out.bytes, x, p, y, q, list, r.o.width, r.o.left_column, r.o.only_changes),
             .Rcs => bdiff.print.rcs(mut r.out.bytes, p, y, q, list),
             .Normal => bdiff.print.normal(mut r.out, x, p, y, q, list, color),
         }
-        if f.unsure && !a.is_stream() && !b.is_stream() {
-            if find_original() is .Some(path) {
-                r.original = .Some(move path)
-                r.out.bytes.truncate(start)
-                return ask_original(mut r, a, b)
-            }
-        }
+        // nothing of this went out yet, see `print.unified`
+        if f.unsure && !deep && !stream { r.hand_over() }
     }
     if status == 0 && r.o.say_same { say(mut r, "Files ", a.path, " and ", b.path, " are identical\n") }
     r.out.settle()
@@ -369,6 +355,12 @@ fn kind_name(s: Stat) -> str {
     }
 }
 
+/// With `-N` and `-P`, an empty file without any permission counts as missing.
+fn Options.drop_absent(o: Options, mut a: Input, mut b: Input) {
+    if a.stat is .Some(s) { if (o.new_file || o.first_new_file) && !a.standard && s.is_absent() { a.stat = .None } }
+    if b.stat is .Some(s) { if o.new_file && !b.standard && s.is_absent() { b.stat = .None } }
+}
+
 fn say_kinds(mut r: Run, a: [u8], x: Stat, b: [u8], y: Stat) {
     say(mut r, "File ", a, " is a ${kind_name(x)} while file ", b, " is a ${kind_name(y)}\n")
 }
@@ -381,6 +373,7 @@ fn compare_entry(mut r: Run, a: Input, b: Input, name: [u8], in_a: bool, in_b: b
     if in_a { try { p.stat = .Some(stat(p.path)?) } catch { std.os.Errno { code } => { if in_b || r.o.new_file { complain(r.program, p.path, reason(code)); trouble = true } } } }
     if in_b { try { q.stat = .Some(stat(q.path)?) } catch { std.os.Errno { code } => { if in_a || r.o.new_file || r.o.first_new_file { complain(r.program, q.path, reason(code)); trouble = true } } } }
     if trouble { return 2 }
+    r.o.drop_absent(mut p, mut q)
     // only files and folders can stand against nothing
     let special = false
     if !in_a || !in_b {
@@ -394,6 +387,10 @@ fn compare_entry(mut r: Run, a: Input, b: Input, name: [u8], in_a: bool, in_b: b
         r.out.bytes.push_byte('\n')
         r.out.settle()
         return 1
+    }
+    if p.is_folder() && q.is_folder() && !prints_all(r.o) {
+        // one folder under both names
+        if p.stat is .Some(x) { if q.stat is .Some(y) { if x.same(y) { return 0 } } }
     }
     let folders = p.is_folder() || q.is_folder()
     if folders && (p.is_folder() || p.stat is .None) && (q.is_folder() || q.stat is .None) {
@@ -424,18 +421,6 @@ fn push_arg(mut words: std.bytes.Bytes, w: [u8]) {
     words.push_byte(0)
 }
 
-/// Lets the original compare a pair whose answer isn't certain here. If the call had a `--`, it is the
-/// last of the options given.
-fn ask_original(mut r: Run, a: Input, b: Input) -> u8 needs { Sys } {
-    let words = std.bytes.Bytes.new()
-    push_arg(mut words, r.program)
-    for g in r.o.given { push_arg(mut words, g) }
-    push_arg(mut words, a.path)
-    push_arg(mut words, b.path)
-    r.out.flush()
-    if r.original is .Some(path) { run_original(path, words) } else { 2 }
-}
-
 /// Compares two folders. `at` is their place in the tree that was read ahead, or `UNREAD`.
 fn compare_folders(mut r: Run, a: Input, b: Input, at: u64) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
     // a link that leads back into a folder being compared ends here, unless the other side is new
@@ -462,18 +447,9 @@ fn compare_folders(mut r: Run, a: Input, b: Input, at: u64) -> u8 needs { Sys, s
             pair = std.mem.replace(mut r.tree[0], Pair.empty())
         }
     }
-    // A link can lead back to a folder further up. A call for a part of the tree wouldn't notice, so when
-    // there are links and the order isn't certain everywhere, the whole tree goes to the original.
-    if r.order == .English && r.o.recursive && r.inside.len() == 0 && r.original is .Some(_) {
-        let links = if r.tree.len() > 1 && !r.o.new_file && !r.o.first_new_file { pair.has_link() || any_link(r.tree) } else { has_link(a.path) || has_link(b.path) }
-        let budget: u64 = 20000
-        if links && in_doubt(a.path, b.path, r.o.excludes, r.o.new_file || r.o.first_new_file, mut budget) { r.hand_over() }
-    }
-    if r.order == .English {
-        if pair.sort_english() is .Some(sorted) { pair = sorted.clone() } else if r.original is .Some(_) {
-            return ask_original(mut r, a, b)
-        }
-    }
+    // The names of the whole tree decide, before anything is printed.
+    if r.order == .English && r.inside.len() == 0 && Sys.has_original() == 1 && r.order_in_doubt(a, b, pair) { r.hand_over() }
+    if r.order == .English { if pair.sort_english() is .Some(sorted) { pair = sorted.clone() } }
     r.inside.push(Folders { a: a.stat, b: b.stat })
     let status: u8 = 0
     for k in 0..pair.place.len() {
@@ -488,6 +464,16 @@ fn compare_folders(mut r: Run, a: Input, b: Input, at: u64) -> u8 needs { Sys, s
     }
     r.inside.truncate(r.inside.len() - 1)
     status
+}
+
+/// Whether the order of the names isn't certain in one of the folders that will be compared.
+fn Run.order_in_doubt(r: Run, a: Input, b: Input, first: Pair) -> bool needs { Sys } {
+    if !r.o.recursive { return first.sort_english() is .None }
+    let one_sided = r.o.new_file || r.o.first_new_file
+    // a tree that was read ahead has them all, but for what is behind links and in one of the two only
+    if !one_sided && r.tree.len() > 1 && r.tree.len() < MOST_AHEAD && !first.has_link() && !any_link(r.tree) { return first.sort_english() is .None || any_doubt(r.tree) }
+    let budget: u64 = 20000
+    in_doubt(a.path, b.path, r.o.excludes, !r.c_letters, one_sided, mut budget)
 }
 
 const UNREAD: u64 = 18446744073709551615
@@ -508,6 +494,8 @@ fn operand(path: std.bytes.Bytes) -> Input needs { Sys } fails { std.os.Errno } 
     if path.view_of().eq("-") {
         let st = Stat.empty()
         Sys.fstat(0, mut st.words)?
+        // of a file only what is left counts
+        if st.kind() == .Regular { st.words[6] = std.num.max(0, st.words[6] - standard_at()) }
         return Input { path: path.clone(), stat: .Some(st), standard: true }
     }
     Input { path: path.clone(), stat: .Some(stat(path)?), standard: false }
@@ -557,8 +545,12 @@ fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std
         let path = join(folder.path, base_name(file.path))
         if a.is_folder() { a = find(r, path, mut no_a, mut trouble) } else { b = find(r, path, mut no_b, mut trouble) }
     }
+    // two missing ones are an error, and so is a second file that is missing next to a first one that
+    // only counts as missing
+    let gone_a = no_a
+    if a.stat is .Some(s) { if !a.standard && s.is_absent() { gone_a = true } }
     let empty_a = no_a && !no_b && !derived && (r.o.new_file || r.o.first_new_file)
-    let empty_b = no_b && !no_a && !derived && r.o.new_file
+    let empty_b = no_b && !gone_a && !derived && r.o.new_file
     if no_a && !empty_a { complain(r.program, a.path, reason(2)); trouble = true }
     if no_b && !empty_b { complain(r.program, b.path, reason(2)); trouble = true }
     if trouble { return 2 }
@@ -566,14 +558,26 @@ fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std
         if (a.is_folder() || empty_a) && (b.is_folder() || empty_b) {
             if a.stat is .Some(x) { if b.stat is .Some(y) { if x.same(y) && !prints_all(r.o) { return 0 } } }
             r.settle_locale()
-            if r.order == .English { r.original = find_original() }
+            // what a file in there holds is seen too late
+            if r.may_ask() { r.hand_over() }
             return compare_folders(mut r, a, b, UNREAD)
         }
         // a folder has a folder of the file's name in it
         if a.stat is .Some(x) { if b.stat is .Some(y) { say_kinds(mut r, a.path, x, b.path, y) } }
         return 1
     }
+    r.o.drop_absent(mut a, mut b)
     compare_files(mut r, a, b, false)
+}
+
+/// Whether a time zone is written out with summer time, as in `CET-1CEST,M3.5.0,M10.5.0/3`.
+fn has_summer_rule(zone: [u8]) -> bool {
+    let digit = false
+    for c in zone {
+        if c == '/' && !digit { return false }
+        if c >= '0' && c <= '9' { digit = true } else if digit && (c == ',' || c == '<' || (c | 32 >= 'a' && c | 32 <= 'z')) { return true }
+    }
+    false
 }
 
 fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
@@ -590,17 +594,23 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, 
     for a in args { push_arg(mut whole, a) }
     let o = try { read_options(args)? } catch {
         Unsure { .. } => {
-            if find_original() is .Some(path) { become(path, whole) }
-            complain(program, "this call", "not supported here, and there is no original diff to ask")
-            return 2
+            Sys.become(whole)
+            let text = std.bytes.Bytes.new()
+            text.push_bytes(program)
+            text.push_str(": cannot start the original diff, which this call needs: there is no other diff here\n")
+            try { Sys.write(2, text)?; () } catch { std.os.Errno { .. } => {} }
+            // 0 and 1 are answers
+            return 127
         }
     }
     let english = !is_plain(order)
+    // two C libraries, two readings of when summer time was
+    if (o.form == .Unified || o.form == .Context) && o.labels.len() < 2 && !o.brief && has_summer_rule(std.os.env_bytes("TZ") ?? std.bytes.Bytes.new()) { sure = false }
     let auto = o.color_auto && Sys.isatty(1) == 1
     if !sure || auto || (english && !(order.view_of().eq("en_US.UTF-8") || order.view_of().eq("en_US.utf8") || order.view_of().eq("en_GB.UTF-8"))) {
-        if find_original() is .Some(path) { become(path, whole) }
+        Sys.become(whole)
     }
-    let r = Run { o: move o, program: move program, order: if english { .English } else { .Bytes }, settled: false, old_dates: is_c(locale("LC_TIME")), c_letters: is_c(locale("LC_CTYPE")), inside: [], tree: [], whole: move whole, guarded: false, text_a: Text { data: [], len: 0 }, text_b: Text { data: [], len: 0 }, original: .None, out: Out { bytes: std.bytes.Bytes.new(), broken: 0 } }
+    let r = Run { o: move o, program: move program, order: if english { .English } else { .Bytes }, settled: false, old_dates: is_c(locale("LC_TIME")), c_letters: is_c(locale("LC_CTYPE")), inside: [], tree: [], whole: move whole, guarded: false, text_a: Text { data: [], len: 0 }, text_b: Text { data: [], len: 0 }, out: Out { bytes: std.bytes.Bytes.new(), broken: 0 } }
     if r.o.functions || r.o.form == .Side || (r.o.form == .Context && r.o.labels.len() < 2) { r.settle_locale() }
     let status = compare_operands(mut r)
     r.out.flush()

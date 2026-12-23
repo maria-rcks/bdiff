@@ -1256,18 +1256,19 @@ fn decide_surely(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest:
 pub fn compare(a: [u8], b: [u8], same: u64, shortest: bool, g: Ignore, keep: u64) -> Script needs { std.tasks.Tasks, Memory } {
     let head = same
     while head > 0 && a[head - 1] != '\n' { head -= 1 }
-    let most = std.num.min(a.len(), b.len()) - head
-    let tail = same_end(a, b, most)
-    // the shared end has to begin with a whole line in both files
-    let whole = (tail == a.len() - head || a[a.len() - tail - 1] == '\n') && (tail == b.len() - head || b[b.len() - tail - 1] == '\n')
-    if !whole {
-        let nl = std.bytes.find_byte(a, a.len() - tail, a.len(), '\n')
-        tail = if nl < a.len() { a.len() - nl - 1 } else { 0 }
-    }
     for i in 0..keep {
         if head == 0 { break }
         head -= 1
         while head > 0 && a[head - 1] != '\n' { head -= 1 }
+    }
+    // The shared end is measured only now. So it can reach into the lines just given back, and then
+    // fewer of its own are kept. That decides how far changes slide.
+    let tail = same_end(a, b, std.num.min(a.len(), b.len()) - head)
+    // it has to begin with a whole line in both files
+    let whole = (tail == a.len() - head || a[a.len() - tail - 1] == '\n') && (tail == b.len() - head || b[b.len() - tail - 1] == '\n')
+    if !whole {
+        let nl = std.bytes.find_byte(a, a.len() - tail, a.len(), '\n')
+        tail = if nl < a.len() { a.len() - nl - 1 } else { 0 }
     }
     for i in 0..keep {
         if tail == 0 { break }

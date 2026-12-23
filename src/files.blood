@@ -16,8 +16,8 @@ pub fn Input.is_stream(f: Input) -> bool {
     f.standard || (s.kind() != .Regular && !s.is_null())
 }
 
-/// Whether standard input stands at its beginning, or has no such thing.
-pub fn at_start() -> bool needs { Sys } { try { Sys.lseek(0, 0, 1)? == 0 } catch { std.os.Errno { .. } => true } }
+/// How far into standard input its reader is. 0 for a pipe, which has no such thing.
+pub fn standard_at() -> i64 needs { Sys } { try { Sys.lseek(0, 0, 1)? } catch { std.os.Errno { .. } => 0 } }
 
 /// Whether a text has a zero byte in its first block. How long that is depends on the file system.
 pub fn has_zero(f: Input, d: [u8]) -> bool {
@@ -56,8 +56,10 @@ fn Text.reserve(mut t: Text, want: u64) {
     }
 }
 
-/// Regular files from this size on are mapped instead of read.
-const MAPPED: u64 = 65536
+/// Two regular files from this size on are mapped to see whether they are the same.
+const LARGE: u64 = 4194304
+/// From this size on a file gets memory of its own, which nobody clears before.
+const OWN: u64 = 65536
 
 fn read_some(fd: i32, mut spot: [u8]) -> u64 needs { Sys } fails { std.os.Errno } {
     loop () {
@@ -83,12 +85,23 @@ fn read_all(fd: i32, size: u64, mut t: Text) needs { Sys } fails { std.os.Errno 
     }
 }
 
-fn is_mapped(f: Input) -> bool {
+fn is_large(f: Input) -> bool {
     let .Some(st) = f.stat else { return false }
-    !f.standard && st.kind() == .Regular && st.size() >= MAPPED
+    !f.standard && st.kind() == .Regular && st.size() >= LARGE
 }
 
-/// Opens a file for `map` and `load`. -1 for one that isn't there. Both files are opened before either
+/// Up to `size` bytes from the beginning of an open file.
+fn read_whole(fd: i32, size: u64) -> Vec<u8> needs { std.os.Libc } fails { std.os.Errno } {
+    let data: Vec<u8> = Vec.with_capacity(size)
+    while data.len() < size {
+        let n = data.len()
+        let got: Option<u64> = try { .Some(data.read_at(fd, n, size - n)?) } catch { std.os.Errno { code } => if code == 4 { .None } else { fail std.os.Errno { code } } }
+        if got is .Some(k) { if k == 0 { break } }
+    }
+    data
+}
+
+/// Opens a file for `are_same` and `load`. -1 for one that isn't there. Both files are opened before either
 /// is read, because whoever writes to two pipes may wait for both.
 pub fn open_input(f: Input) -> i32 needs { Sys } fails { std.os.Errno } {
     if f.stat is .None { return -1 }
@@ -98,23 +111,39 @@ pub fn open_input(f: Input) -> i32 needs { Sys } fails { std.os.Errno } {
 
 pub fn close_input(f: Input, fd: i32) needs { Sys } { if fd > 0 && !f.standard { let _ = Sys.close(fd) } }
 
-/// Maps an open file, or gives an empty map for one that is read instead.
-pub fn map(f: Input, fd: i32) -> std.ReadMap needs { std.os.Libc } {
-    let .Some(st) = f.stat else { return std.ReadMap.empty() }
-    if fd < 0 || !is_mapped(f) { return std.ReadMap.empty() }
-    let handle = std.os.from_raw(fd)
-    // some file systems can't do it, and then the file is read
-    let m = try { std.os.mmap_ro_fd(handle.borrow(), st.size())? } catch { std.os.Errno { .. } => std.ReadMap.empty() }
-    let _ = std.os.into_raw(move handle)
-    m
+/// Whether two large files of the same size are the same, without a copy of them. `.None` when that has
+/// to be found out by reading them. Nothing else is done with a map: someone may be writing to the file,
+/// and then its text isn't the same each time one looks.
+pub fn are_same(a: Input, fa: i32, b: Input, fb: i32) -> Option<bool> needs { std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
+    if !is_large(a) || !is_large(b) { return .None }
+    let .Some(x) = a.stat else { return .None }
+    let .Some(y) = b.stat else { return .None }
+    if x.size() != y.size() { return .None }
+    let ha = std.os.from_raw(fa)
+    let hb = std.os.from_raw(fb)
+    // some file systems can't do it, and a file can be shorter by now
+    let ma = try { std.os.mmap_ro_fd(ha.borrow(), x.size())? } catch { std.os.Errno { .. } => std.ReadMap.empty() }
+    let mb = try { std.os.mmap_ro_fd(hb.borrow(), y.size())? } catch { std.os.Errno { .. } => std.ReadMap.empty() }
+    let _ = std.os.into_raw(move ha)
+    let _ = std.os.into_raw(move hb)
+    let same: Option<bool> = if ma.len() == 0 || mb.len() == 0 { .None } else { .Some(bdiff.edit.same_start(ma.view_of(), mb.view_of()) == x.size()) }
+    try { std.ReadMap.close(move ma)? } catch { std.os.Errno { .. } => {} }
+    try { std.ReadMap.close(move mb)? } catch { std.os.Errno { .. } => {} }
+    same
 }
 
-/// Reads an open file that isn't mapped.
-pub fn load(f: Input, fd: i32, mut t: Text) needs { Sys } fails { std.os.Errno } {
+/// Reads an open file.
+pub fn load(f: Input, fd: i32, mut t: Text) needs { Sys, std.os.Libc } fails { std.os.Errno } {
     t.len = 0
     let .Some(st) = f.stat else { return }
     if fd < 0 { return }
-    read_all(fd, if !f.standard && st.kind() == .Regular { st.size() } else { 0 }, mut t)?
+    let size = if !f.standard && st.kind() == .Regular { st.size() } else { 0 }
+    if size < OWN {
+        read_all(fd, size, mut t)?
+        return
+    }
+    t.data = read_whole(fd, size)?
+    t.len = t.data.len()
 }
 
 /// Everything printed. It goes out in large pieces.

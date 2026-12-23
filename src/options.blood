@@ -70,6 +70,14 @@ fn push_word(mut out: std.bytes.Bytes, w: [u8]) fails { Unsure } {
     }
 }
 
+/// `-W`. The original refuses 0, and two that differ.
+fn set_width(mut o: Options, mut given: bool, v: [u8]) fails { Unsure } {
+    let width = number(v)?
+    if width == 0 || (given && width != o.width) { fail Unsure { why: 14 } }
+    given = true
+    o.width = width
+}
+
 fn set_form(mut o: Options, mut given: bool, form: Form) fails { Unsure } {
     if given && o.form != form { fail Unsure { why: 3 } }
     given = true
@@ -85,6 +93,7 @@ pub fn read_options(args: [std.bytes.Bytes]) -> Options fails { Unsure } {
         words: std.bytes.Bytes.new(), given: [], files: []
     }
     let given = false
+    let width_given = false
     let only_files = false
     let i: u64 = 0
     while i < args.len() {
@@ -115,7 +124,7 @@ pub fn read_options(args: [std.bytes.Bytes]) -> Options fails { Unsure } {
                     push_word(mut o.words, v)?
                     o.given.push(v.clone())
                 }
-                if name.eq("label") { o.labels.push(move v) } else if name.eq("exclude") { o.excludes.push(move v) } else { o.width = number(v)? }
+                if name.eq("label") { o.labels.push(move v) } else if name.eq("exclude") { o.excludes.push(move v) } else { set_width(mut o, mut width_given, v)? }
                 continue
             }
             if name.eq("unified") || name.eq("context") {
@@ -170,7 +179,7 @@ pub fn read_options(args: [std.bytes.Bytes]) -> Options fails { Unsure } {
                 }
                 if c == 'L' { o.labels.push(move v) }
                 else if c == 'x' { o.excludes.push(move v) }
-                else if c == 'W' { o.width = number(v)? }
+                else if c == 'W' { set_width(mut o, mut width_given, v)? }
                 else {
                     set_form(mut o, mut given, if c == 'U' { .Unified } else { .Context })?
                     o.context = std.num.max(o.context, number(v)?)
@@ -204,7 +213,7 @@ pub fn read_options(args: [std.bytes.Bytes]) -> Options fails { Unsure } {
     for x in o.excludes { for c in x.view_of() { if c == '[' || c == '\\' || c == '/' { fail Unsure { why: 13 } } } }
     // `-p` alone means a context diff, and so on: leave the rare mixtures to the original
     if o.functions && o.form != .Unified && o.form != .Context { fail Unsure { why: 10 } }
-    if !o.blank_lines && !o.brief && o.form != .Normal && o.form != .Unified && o.form != .Context { fail Unsure { why: 11 } }
+    if !o.blank_lines && !o.brief && o.form == .Side { fail Unsure { why: 11 } }
     if o.color && o.form != .Normal && o.form != .Unified { fail Unsure { why: 12 } }
     o
 }

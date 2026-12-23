@@ -14,7 +14,8 @@ fn char_len(s: [u8], at: u64) -> u64 {
     if at + n > s.len() || !std.bytes.is_valid_utf8_range(s, at, at + n) { 1 } else { n }
 }
 
-/// Whether `name` matches a pattern with `*` and `?`. In UTF-8, `?` is a whole character.
+/// Whether `name` matches a pattern with `*` and `?`. With `utf8`, `?` is a whole character. In a UTF-8
+/// locale either way will do.
 fn matches(pattern: [u8], name: [u8], utf8: bool) -> bool {
     let p: u64 = 0
     let n: u64 = 0
@@ -56,7 +57,7 @@ pub fn list(path: [u8], excludes: [std.bytes.Bytes], utf8: bool) -> Names needs 
                 at = next
                 if name.eq(".") || name.eq("..") { continue }
                 let out = false
-                for x in excludes { if matches(x, name, utf8) { out = true } }
+                for x in excludes { if matches(x, name, false) || (utf8 && matches(x, name, true)) { out = true } }
                 if out { continue }
                 let from = names.text.len().to_u32()
                 names.text.push_bytes(name)
@@ -257,18 +258,6 @@ fn peek(path: [u8], mut buf: Vec<u8>) -> Option<u64> needs { Sys } {
     n
 }
 
-/// Whether there is a link anywhere below a folder.
-pub fn has_link(path: [u8]) -> bool needs { Sys } {
-    let names = try { list(path, [], false)? } catch { std.os.Errno { .. } => return false }
-    for i in 0..names.spans.len() {
-        let kind = names.spans[i].kind
-        // 10 is a link, and 0 comes from file systems that don't tell
-        if kind == 10 || kind == 0 { return true }
-        if kind == FOLDER && has_link(join(path, names.name(i))) { return true }
-    }
-    false
-}
-
 fn Pair.has_link(p: Pair) -> bool {
     // without a kind the two aren't of the same one, and either may be a link
     for i in 0..p.place.len() { if p.place[i] == 3 && (p.names.spans[i].kind == 10 || p.names.spans[i].kind == 0) { return true } }
@@ -280,20 +269,25 @@ pub fn any_link(tree: [Pair]) -> bool {
     false
 }
 
+pub fn any_doubt(tree: [Pair]) -> bool {
+    for p in tree { if p.sort_english() is .None { return true } }
+    false
+}
+
 /// Whether the order of the names isn't certain in some folder of a tree. Goes through links as the
 /// comparison does. `one_sided` when a folder without a partner is compared too. Links can go in
 /// circles, so with more than `budget` folders the answer is yes.
-pub fn in_doubt(a: [u8], b: [u8], excludes: [std.bytes.Bytes], one_sided: bool, mut budget: u64) -> bool needs { Sys } {
+pub fn in_doubt(a: [u8], b: [u8], excludes: [std.bytes.Bytes], utf8: bool, one_sided: bool, mut budget: u64) -> bool needs { Sys } {
     if budget == 0 { return true }
     budget -= 1
     let missing = false
-    let x = try { list(a, excludes, true)? } catch { std.os.Errno { .. } => { missing = true; Names.empty() } }
-    let y = try { list(b, excludes, true)? } catch { std.os.Errno { .. } => { if missing { return false }; Names.empty() } }
+    let x = try { list(a, excludes, utf8)? } catch { std.os.Errno { .. } => { missing = true; Names.empty() } }
+    let y = try { list(b, excludes, utf8)? } catch { std.os.Errno { .. } => { if missing { return false }; Names.empty() } }
     let p = Pair.of(move x, move y)
     if p.sort_english() is .None { return true }
     for i in 0..p.place.len() {
         if p.names.spans[i].kind == FILE || (p.place[i] != 3 && !one_sided) { continue }
-        if in_doubt(join(a, p.names.name(i)), join(b, p.names.name(i)), excludes, one_sided, mut budget) { return true }
+        if in_doubt(join(a, p.names.name(i)), join(b, p.names.name(i)), excludes, utf8, one_sided, mut budget) { return true }
     }
     false
 }
@@ -314,6 +308,9 @@ fn Pair.look(mut p: Pair, a: [u8], b: [u8]) needs { Sys } {
     }
 }
 
+/// So many pairs of folders are kept in memory.
+const MOST_AHEAD: u64 = 100000
+
 /// A pair of folders on the way to be read, and which entry of which pair it is.
 struct Visit { a: std.bytes.Bytes, b: std.bytes.Bytes, parent: u32, entry: u32 }
 
@@ -330,7 +327,7 @@ pub fn read_tree(a: [u8], b: [u8], move first: Pair, excludes: [std.bytes.Bytes]
     let whole = all[0].clone()
     all[0] = looked(whole, a, b)
     // a tree of any size, but not all of it in memory
-    while level.len() > 0 && all.len() < 100000 {
+    while level.len() > 0 && all.len() < MOST_AHEAD {
         let got = std.tasks.par_map_dynamic(level, 1) { v => look_into(v, excludes, utf8) }
         let next: Vec<Visit> = []
         let i: u64 = 0
