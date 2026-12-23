@@ -37,8 +37,12 @@ struct Short {
 }
 
 /// Hashes the part of a line that counts.
+@inline(always)
 fn hash_line(text: [u8], from: u64, to: u64, g: Ignore, mut key: Vec<u8>) -> u64 {
-    if g.nothing() { return hash(text, from, to) }
+    if g.nothing() { hash(text, from, to) } else { hash_key(text, from, to, g, mut key) }
+}
+
+fn hash_key(text: [u8], from: u64, to: u64, g: Ignore, mut key: Vec<u8>) -> u64 {
     key.clear()
     let ended = text[to - 1] == '\n'
     push_key(mut key, text[from..if ended { to - 1 } else { to }], ended, g)
@@ -362,9 +366,11 @@ fn compare_short(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, shortest: 
         if k.second { mark(mut fb, y_out, k.from, k.to) } else { mark(mut fa, x_out, k.from, k.to) }
     }
     if whole {
-        slide(mut fa, fb) { i, j => same_line(a, s.a_starts, i, j) }
-        slide(mut fb, fa) { i, j => same_line(b, s.b_starts, i, j) }
-        if !holds(Keys { text: a, starts: s.a_starts }, fa, Keys { text: b, starts: s.b_starts }, fb) { return .None }
+        let p = Keys { text: a, starts: s.a_starts, g }
+        let q = Keys { text: b, starts: s.b_starts, g }
+        slide(mut fa, fb) { i, j => same_key(p.line(i), p.line(j), g) }
+        slide(mut fb, fa) { i, j => same_key(q.line(i), q.line(j), g) }
+        if !holds(p, fa, q, fb) { return .None }
     } else {
         if !slide_short(s.a, mut fa, fb) || !slide_short(s.b, mut fb, fa) { return .None }
         // the context of a change is made of real lines
@@ -388,8 +394,6 @@ fn is_quiet(changed: [u8], at: u64, reach: u64) -> bool {
 fn holds_short(s: Short, a: [u8], fa: [u8], b: [u8], fb: [u8], g: Ignore) -> bool {
     let i: u64 = 0
     let j: u64 = 0
-    let p: Vec<u8> = []
-    let q: Vec<u8> = []
     loop () {
         while i < fa.len() && fa[i] == 1 { i += 1 }
         while j < fb.len() && fb[j] == 1 { j += 1 }
@@ -398,14 +402,7 @@ fn holds_short(s: Short, a: [u8], fa: [u8], b: [u8], fb: [u8], g: Ignore) -> boo
         if !is_stand_in(s.a[i]) {
             let x = a[s.a_starts[i].to_u64()..s.a_starts[i + 1].to_u64()]
             let y = b[s.b_starts[j].to_u64()..s.b_starts[j + 1].to_u64()]
-            if !std.bytes.eq(x, y) {
-                if g.nothing() { return false }
-                p.clear()
-                q.clear()
-                hash_line(x, 0, x.len(), g, mut p)
-                hash_line(y, 0, y.len(), g, mut q)
-                if !std.bytes.eq(p, q) { return false }
-            }
+            if !same_key(x, y, g) { return false }
         }
         i += 1
         j += 1

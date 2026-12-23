@@ -159,9 +159,10 @@ fn feeds(text: [u8], at: u64, to: u64) -> u32 {
     if to - at < 32 { found & ((1u32 << (to - at).to_u32()) - 1) } else { found }
 }
 
-/// Splits `text[from..to]` into lines and hashes them.
-fn lines_of(text: [u8], from: u64, to: u64) -> Hashed needs { std.tasks.Tasks, Memory } {
-    if to - from >= LARGE { return lines_of_large(text, from, to) }
+/// Splits `text[from..to]` into lines and hashes what counts of them.
+fn lines_of(text: [u8], from: u64, to: u64, g: Ignore) -> Hashed needs { std.tasks.Tasks, Memory } {
+    if to - from >= LARGE { return lines_of_large(text, from, to, g) }
+    let key: Vec<u8> = []
     let guess = (to - from) / 24 + 16
     let starts: Vec<u32> = Vec.with_capacity(guess)
     let hashes: Vec<u64> = Vec.with_capacity(guess)
@@ -172,7 +173,7 @@ fn lines_of(text: [u8], from: u64, to: u64) -> Hashed needs { std.tasks.Tasks, M
         while found != 0 {
             let end = at + found.trailing_zeros().to_u64() + 1
             starts.push(start.to_u32())
-            hashes.push(hash(text, start, end))
+            hashes.push(hash_line(text, start, end, g, mut key))
             start = end
             found = found & (found - 1)
         }
@@ -180,7 +181,7 @@ fn lines_of(text: [u8], from: u64, to: u64) -> Hashed needs { std.tasks.Tasks, M
     }
     if start < to {
         starts.push(start.to_u32())
-        hashes.push(hash(text, start, to))
+        hashes.push(hash_line(text, start, to, g, mut key))
     }
     starts.push(to.to_u32())
     Hashed { starts: move starts, hashes: move hashes }
@@ -188,7 +189,7 @@ fn lines_of(text: [u8], from: u64, to: u64) -> Hashed needs { std.tasks.Tasks, M
 
 /// The same on several threads: count the line feeds of each piece, then every thread knows which
 /// lines are its own.
-fn lines_of_large(text: [u8], from: u64, to: u64) -> Hashed needs { std.tasks.Tasks, Memory } {
+fn lines_of_large(text: [u8], from: u64, to: u64, g: Ignore) -> Hashed needs { std.tasks.Tasks, Memory } {
     let counts = std.tasks.par_map_dynamic(pieces(to - from, PIECE), 1) { p => std.bytes.count_byte(text[from + p..std.num.min(from + p + PIECE, to)], '\n') }
     // how many line feeds come before each piece
     let sums: Vec<u64> = [0]
@@ -228,21 +229,24 @@ fn lines_of_large(text: [u8], from: u64, to: u64) -> Hashed needs { std.tasks.Ta
         }
         if i < out.len() { out[i] = to.to_u32() }
     }
-    let hashes = hash_lines(text, starts)
+    let hashes = hash_lines(text, starts, g)
     Hashed { starts: move starts, hashes: move hashes }
 }
 
-fn hash_lines(text: [u8], starts: [u32]) -> Vec<u64> needs { std.tasks.Tasks, Memory } {
+/// A hash of the part of each line that counts.
+fn hash_lines(text: [u8], starts: [u32], g: Ignore) -> Vec<u64> needs { std.tasks.Tasks, Memory } {
     let n = starts.len() - 1
     let out: Vec<u64> = Vec.filled(n, 0u64)
     if n < MANY {
-        for i in 0..n { out[i] = hash(text, starts[i].to_u64(), starts[i + 1].to_u64()) }
+        let key: Vec<u8> = []
+        for i in 0..n { out[i] = hash_line(text, starts[i].to_u64(), starts[i + 1].to_u64(), g, mut key) }
         return out
     }
     std.tasks.par_for_chunks_mut(mut out.view_of_mut(), PORTION) { k, mut part =>
+        let key: Vec<u8> = []
         for i in 0..part.len() {
             let z = k * PORTION + i
-            part[i] = hash(text, starts[z].to_u64(), starts[z + 1].to_u64())
+            part[i] = hash_line(text, starts[z].to_u64(), starts[z + 1].to_u64(), g, mut key)
         }
     }
     out
@@ -285,14 +289,16 @@ struct Table {
     in_b: Vec<u8>
 }
 
-fn number(mut ids: Vec<u64>, starts: [u32], text: [u8], a: [u8], b: [u8], mut t: Table, second: bool) {
+fn number(mut ids: Vec<u64>, k: Keys, a: [u8], b: [u8], mut t: Table, second: bool) {
     let mask = t.slots.len() - 1
+    let starts = k.starts
     let n = starts.len() - 1
+    let key: Vec<u8> = []
     ids.reserve(n)
     for i in 0..n {
         let from = starts[i].to_u64()
         let to = starts[i + 1].to_u64()
-        let h = hash(text, from, to)
+        let h = hash_line(k.text, from, to, k.g, mut key)
         let tag = (h >> 32).to_u32()
         let at = h & mask
         let id: u32 = loop () {
@@ -307,13 +313,10 @@ fn number(mut ids: Vec<u64>, starts: [u32], text: [u8], a: [u8], b: [u8], mut t:
                 break fresh
             }
             if t.tags[at] == tag {
-                let k = (held - 1).to_u64()
-                let f = t.from[k].to_u64()
-                let e = t.to[k].to_u64()
-                if e - f == to - from {
-                    let same = if t.in_b[k] == 1 { std.bytes.eq(b[f..e], text[from..to]) } else { std.bytes.eq(a[f..e], text[from..to]) }
-                    if same { break held - 1 }
-                }
+                let z = (held - 1).to_u64()
+                let f = t.from[z].to_u64()
+                let e = t.to[z].to_u64()
+                if same_key(if t.in_b[z] == 1 { b[f..e] } else { a[f..e] }, k.text[from..to], k.g) { break held - 1 }
             }
             at = (at + 1) & mask
             continue()
@@ -322,24 +325,50 @@ fn number(mut ids: Vec<u64>, starts: [u32], text: [u8], a: [u8], b: [u8], mut t:
     }
 }
 
-/// Lines in the form in which they are compared: the text itself, or one without what is ignored.
-struct Keys { text: [u8], starts: [u32] }
-struct OwnKeys { text: Vec<u8>, starts: Vec<u32> }
+/// Lines, and what counts when they are compared.
+@derive(Copy)
+struct Keys { text: [u8], starts: [u32], g: Ignore }
 
-fn OwnKeys.view(k: OwnKeys) -> Keys { Keys { text: k.text, starts: k.starts } }
+fn Keys.line(k: Keys, i: u64) -> [u8] { k.text[k.starts[i].to_u64()..k.starts[i + 1].to_u64()] }
 
-fn keys(text: [u8], starts: [u32], g: Ignore) -> OwnKeys {
-    let k = OwnKeys { text: [], starts: [] }
-    let n = starts.len() - 1
-    for i in 0..n {
-        let from = starts[i].to_u64()
-        let to = starts[i + 1].to_u64()
-        k.starts.push(k.text.len().to_u32())
-        let ended = text[to - 1] == '\n'
-        push_key(mut k.text, text[from..if ended { to - 1 } else { to }], ended, g)
+/// Whether two lines are equal but for what is ignored: whether `push_key` would make the same of both.
+fn same_key(x: [u8], y: [u8], g: Ignore) -> bool {
+    if std.bytes.eq(x, y) { return true }
+    if g.nothing() || x.len() == 0 || y.len() == 0 { return false }
+    let n = x.len()
+    let m = y.len()
+    let x_ended = x[n - 1] == '\n'
+    let y_ended = y[m - 1] == '\n'
+    if x_ended { n -= 1 }
+    if y_ended { m -= 1 }
+    if g.space == .All { if x_ended != y_ended { return false } } else {
+        while n > 0 && is_space(x[n - 1]) { n -= 1 }
+        while m > 0 && is_space(y[m - 1]) { m -= 1 }
     }
-    k.starts.push(k.text.len().to_u32())
-    k
+    let gaps = g.space == .Runs || g.space == .None
+    let i: u64 = 0
+    let j: u64 = 0
+    loop () {
+        if gaps {
+            let p = i
+            let q = j
+            while i < n && is_space(x[i]) { i += 1 }
+            while j < m && is_space(y[j]) { j += 1 }
+            if g.space == .Runs && (i > p) != (j > q) { return false }
+        }
+        if i == n || j == m { return i == n && j == m }
+        let c = x[i]
+        let d = y[j]
+        if c != d {
+            if !g.any_case { return false }
+            if c >= 'A' && c <= 'Z' { c += 32 }
+            if d >= 'A' && d <= 'Z' { d += 32 }
+            if c != d { return false }
+        }
+        i += 1
+        j += 1
+        continue()
+    }
 }
 
 /// Lines that a quick walk through both files couldn't pair up, in order.
@@ -1081,13 +1110,6 @@ fn search_apart(xs: [u64], ys: [u64], c: Box, shortest: bool) -> Vec<Found> need
     found
 }
 
-fn same_line(text: [u8], starts: [u32], i: u64, j: u64) -> bool {
-    let p = starts[i].to_u64()
-    let q = starts[j].to_u64()
-    let len = starts[i + 1].to_u64() - p
-    starts[j + 1].to_u64() - q == len && std.bytes.eq(text[p..p + len], text[q..q + len])
-}
-
 /// Moves runs of changed lines as far down as equal lines allow, joining runs that meet. A run that
 /// can stand next to a change of the other file goes there instead.
 fn slide(mut flags: Vec<u8>, other: [u8], same: |u64, u64| -> bool) {
@@ -1151,38 +1173,41 @@ fn slide(mut flags: Vec<u8>, other: [u8], same: |u64, u64| -> bool) {
     }
 }
 
-/// A stretch of equal lines: where it is in each text, and how long.
+/// Lines that both files are said to share, from `i` and `j` on.
 @derive(Copy)
-struct Stretch { p: u64, q: u64, len: u64 }
+struct Shared { i: u64, j: u64, count: u64 }
 
-/// Whether the lines a script leaves unchanged really are the same text.
+fn Shared.holds(s: Shared, a: Keys, b: Keys) -> bool {
+    let x = a.text[a.starts[s.i].to_u64()..a.starts[s.i + s.count].to_u64()]
+    let y = b.text[b.starts[s.j].to_u64()..b.starts[s.j + s.count].to_u64()]
+    if std.bytes.eq(x, y) { return true }
+    if a.g.nothing() { return false }
+    for k in 0..s.count { if !same_key(a.line(s.i + k), b.line(s.j + k), a.g) { return false } }
+    true
+}
+
+/// Whether the lines a script leaves unchanged really are the same.
 fn holds(a: Keys, x: [u8], b: Keys, y: [u8]) -> bool needs { std.tasks.Tasks, Memory } {
     let n = x.len()
     let m = y.len()
     let i: u64 = 0
     let j: u64 = 0
-    let long: Vec<Stretch> = []
+    let long: Vec<Shared> = []
     while i < n || j < m {
         while i < n && x[i] == 1 { i += 1 }
         while j < m && y[j] == 1 { j += 1 }
         let step = std.num.min(std.bytes.find_byte(x, i, n, 1) - i, std.bytes.find_byte(y, j, m, 1) - j)
         if step == 0 { return i == n && j == m }
-        let p = a.starts[i].to_u64()
-        let q = b.starts[j].to_u64()
-        let len = a.starts[i + step].to_u64() - p
-        if b.starts[j + step].to_u64() - q != len { return false }
-        if len < PIECE { if !std.bytes.eq(a.text[p..p + len], b.text[q..q + len]) { return false } }
-        else { for k in pieces(len, PIECE) { long.push(Stretch { p: p + k, q: q + k, len: std.num.min(PIECE, len - k) }) } }
+        if step < PORTION { if !(Shared { i, j, count: step }).holds(a, b) { return false } }
+        else { for k in pieces(step, PORTION) { long.push(Shared { i: i + k, j: j + k, count: std.num.min(PORTION, step - k) }) } }
         i += step
         j += step
     }
-    if long.len() < 16 {
-        for s in long { if !std.bytes.eq(a.text[s.p..s.p + s.len], b.text[s.q..s.q + s.len]) { return false } }
+    if long.len() < 8 {
+        for s in long { if !s.holds(a, b) { return false } }
         return true
     }
-    let p: [u8] = a.text
-    let q: [u8] = b.text
-    let same = std.tasks.par_map_dynamic(long, 1) { s => std.bytes.eq(p[s.p..s.p + s.len], q[s.q..s.q + s.len]) }
+    let same = std.tasks.par_map_dynamic(long, 1) { s => s.holds(a, b) }
     for ok in same { if !ok { return false } }
     true
 }
@@ -1229,8 +1254,8 @@ fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) 
     let s = Search { ahead: [], back: [], found: [], short: false, touched: false }
     search(xs, ys, Box { al: 0, ah: xs.len().to_i64(), bl: 0, bh: ys.len().to_i64() }, mut s, shortest, true)
     for k in s.found { if k.second { mark(mut f.b, y_out, k.from, k.to) } else { mark(mut f.a, x_out, k.from, k.to) } }
-    slide(mut f.a, f.b) { i, j => same_line(a.text, a.starts, i, j) }
-    slide(mut f.b, f.a) { i, j => same_line(b.text, b.starts, i, j) }
+    slide(mut f.a, f.b) { i, j => same_key(a.line(i), a.line(j), a.g) }
+    slide(mut f.b, f.a) { i, j => same_key(b.line(i), b.line(j), b.g) }
     f
 }
 
@@ -1245,8 +1270,8 @@ fn decide_surely(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest:
     let t = Table { slots: Vec.filled(size, 0u32), tags: Vec.filled(size, 0u32), from: [], to: [], in_b: [] }
     let p: Vec<u64> = []
     let q: Vec<u64> = []
-    number(mut p, a.starts, a.text, a.text, b.text, mut t, false)
-    number(mut q, b.starts, b.text, a.text, b.text, mut t, true)
+    number(mut p, a, a.text, b.text, mut t, false)
+    number(mut q, b, a.text, b.text, mut t, true)
     decide(a, move p, b, move q, shortest)
 }
 
@@ -1276,17 +1301,9 @@ pub fn compare(a: [u8], b: [u8], same: u64, shortest: bool, g: Ignore, keep: u64
         tail = if nl < a.len() { a.len() - nl - 1 } else { 0 }
     }
     if compare_short(a, a.len() - tail, b, b.len() - tail, head, shortest, g, keep) is .Some(s) { return s }
-    let Hashed { starts: xs, hashes: xh } = lines_of(a, head, a.len() - tail)
-    let Hashed { starts: ys, hashes: yh } = lines_of(b, head, b.len() - tail)
-    let f: Flags = if g.nothing() {
-        decide_surely(Keys { text: a, starts: xs }, move xh, Keys { text: b, starts: ys }, move yh, shortest)
-    } else {
-        let p = keys(a, xs, g)
-        let q = keys(b, ys, g)
-        let ph = hash_lines(p.text, p.starts)
-        let qh = hash_lines(q.text, q.starts)
-        decide_surely(p.view(), move ph, q.view(), move qh, shortest)
-    }
+    let Hashed { starts: xs, hashes: xh } = lines_of(a, head, a.len() - tail, g)
+    let Hashed { starts: ys, hashes: yh } = lines_of(b, head, b.len() - tail, g)
+    let f = decide_surely(Keys { text: a, starts: xs, g }, move xh, Keys { text: b, starts: ys, g }, move yh, shortest)
     let Flags { a: fa, b: fb } = move f
     Script { a: Side { starts: move xs, changed: move fa, skips: [] }, b: Side { starts: move ys, changed: move fb, skips: [] }, before: count_lines(a[0..head]) }
 }
