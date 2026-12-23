@@ -154,6 +154,10 @@ pub enum Order { Bytes, English }
 /// is no.
 pub fn Pair.sort_english(mut p: Pair) -> bool {
     let n = p.place.len()
+    // mostly the order of the bytes is the same
+    let i: u64 = 1
+    while i < n && english(p.names.name(i - 1), p.names.name(i)) < 0 { i += 1 }
+    if i >= n { return true }
     let by: Vec<u32> = [i.to_u32() for i in 0..n]
     let sure = true
     by.sort_by() { (a: u32, b: u32) -> std.Ordering =>
