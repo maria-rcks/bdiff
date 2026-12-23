@@ -19,7 +19,6 @@ struct Run {
     tree: Vec<Pair>
     /// The whole call, for the original.
     whole: std.bytes.Bytes
-    guarded: bool
     text_a: Text
     text_b: Text
     out: Out
@@ -103,8 +102,8 @@ fn strip_cr(mut t: Text) {
 fn end_line(program: [u8], path: [u8], mut t: Text) -> bool needs { Sys } {
     if t.len == 0 || t.data[t.len - 1] == '\n' { return false }
     complain(program, path, "No newline at end of file\n")
-    t.reserve(t.len + 1)
-    t.data[t.len] = '\n'
+    t.data.truncate(t.len)
+    t.data.push('\n')
     t.len += 1
     true
 }
@@ -186,11 +185,6 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
     let fb = if one_file { -1 } else { open_or_say(r.program, b, mut trouble) }
     // an ed script has something to say about files that are the same, too
     if !trouble && !all && (r.o.form != .Ed || (r.o.brief && exact)) && is_large(a) && is_large(b) {
-        if !r.guarded {
-            // the system stops a program that looks at a part of a map that is gone from the file
-            r.guarded = true
-            Sys.guard(r.whole)
-        }
         if are_same(a, fa, b, fb) is .Some(same) {
             if same || (r.o.brief && exact) {
                 close_input(a, fa)
@@ -536,7 +530,7 @@ fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std
             let m = std.bytes.Bytes.new()
             m.push_bytes(r.program)
             m.push_str(": cannot compare '-' to a directory\n")
-            Sys.wrote()
+            Sys.begin()
             try { Sys.write(2, m)?; () } catch { std.os.Errno { .. } => {} }
             return 2
         }
@@ -606,8 +600,10 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, 
     if !sure || auto || (english && !(order.view_of().eq("en_US.UTF-8") || order.view_of().eq("en_US.utf8") || order.view_of().eq("en_GB.UTF-8"))) {
         Sys.become(whole)
     }
-    let r = Run { o: move o, program: move program, order: if english { .English } else { .Bytes }, settled: false, old_dates: is_c(locale("LC_TIME")), c_letters: is_c(locale("LC_CTYPE")), inside: [], tree: [], whole: move whole, guarded: false, text_a: Text { data: [], len: 0 }, text_b: Text { data: [], len: 0 }, out: Out { bytes: std.bytes.Bytes.new(), broken: 0 } }
+    let r = Run { o: move o, program: move program, order: if english { .English } else { .Bytes }, settled: false, old_dates: is_c(locale("LC_TIME")), c_letters: is_c(locale("LC_CTYPE")), inside: [], tree: [], whole: move whole, text_a: Text { data: [], len: 0 }, text_b: Text { data: [], len: 0 }, out: Out { bytes: std.bytes.Bytes.new(), broken: 0 } }
     if r.o.functions || r.o.form == .Side || (r.o.form == .Context && r.o.labels.len() < 2) { r.settle_locale() }
+    // for a file that gets shorter while it is compared, or when memory runs out
+    Sys.guard(r.whole)
     let status = compare_operands(mut r)
     r.out.flush()
     if r.out.broken != 0 {

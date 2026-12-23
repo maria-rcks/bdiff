@@ -11,6 +11,7 @@
 
 extern char **environ;
 extern _Alignas(64) char __blood_rt_root[1024];
+_Noreturn void bdiff_no_memory(void);
 
 /* Blood's runtime looks up two of its own variables at every start, one of them by reading a file. Both
    answers are fixed here: no crash reports (BLOOD_BACKTRACE=0) and no cache of freed blocks
@@ -45,14 +46,15 @@ static void *place(char *block, size_t size, unsigned kind, size_t align) {
 
 static void *map(size_t size, size_t align) {
   size_t len = (size + align + sizeof(struct head) + 4095) & -4096ul;
-  if (len < size) { errno = ENOMEM; return 0; }
+  if (len < size) bdiff_no_memory();
   if (len < 2 * HUGE) {
     char *p = mmap(0, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    return p == MAP_FAILED ? 0 : place(p, len, MAPPED, align);
+    if (p == MAP_FAILED) bdiff_no_memory();
+    return place(p, len, MAPPED, align);
   }
   /* large pages are only used where they fit whole */
   char *p = mmap(0, len + HUGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (p == MAP_FAILED) return 0;
+  if (p == MAP_FAILED) bdiff_no_memory();
   char *a = (char *)(((uintptr_t)p + HUGE - 1) & -HUGE);
   if (a > p) munmap(p, a - p);
   munmap(a + len, p + HUGE - a);
@@ -73,7 +75,7 @@ static void *get(size_t size, size_t align, int zero) {
     if ((size_t)(spare_end - spare) < full) {
       size_t len = 1 << 20;
       char *p = mmap(0, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-      if (p == MAP_FAILED) { unlock(); errno = ENOMEM; return 0; }
+      if (p == MAP_FAILED) bdiff_no_memory();
       spare = p; spare_end = p + len;
     }
     block = spare; spare += full;
@@ -103,7 +105,7 @@ void *realloc(void *p, size_t n) {
   if (h->kind == MAPPED && h->back == 16 && n > have) {
     size_t len = (n + 16 + 4095) & -4096ul;
     char *q = mremap((char *)p - 16, h->size, len, MREMAP_MAYMOVE);
-    if (q == MAP_FAILED) return 0;
+    if (q == MAP_FAILED) bdiff_no_memory();
     ((struct head *)q)->size = len;
     return q + 16;
   }

@@ -15,7 +15,8 @@ pub shareable extern service Sys {
     /// its end.
     fn become(words: [u8]) = "bdiff_become";
     fn guard(words: [u8]) = "bdiff_guard";
-    fn wrote() = "bdiff_wrote";
+    /// From now on the original can't start afresh.
+    fn begin() = "bdiff_begin";
     fn lseek(fd: i32, offset: i64, whence: i32) -> i64 fails { std.os.Errno } = "lseek";
     fn getdents(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "getdents";
     /// Fills a `struct tm`, seen as fourteen numbers of four bytes.

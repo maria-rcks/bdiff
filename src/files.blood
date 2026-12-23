@@ -104,7 +104,9 @@ fn read_whole(fd: i32, size: u64) -> Vec<u8> needs { std.os.Libc } fails { std.o
 /// Opens a file for `are_same` and `load`. -1 for one that isn't there. Both files are opened before either
 /// is read, because whoever writes to two pipes may wait for both.
 pub fn open_input(f: Input) -> i32 needs { Sys } fails { std.os.Errno } {
-    if f.stat is .None { return -1 }
+    let .Some(s) = f.stat else { return -1 }
+    // what is taken out of these is gone
+    if f.standard || (s.kind() != .Regular && !s.is_null()) { Sys.begin() }
     if f.standard { return 0 }
     Sys.open(zero_ended(f.path), 0)?
 }
@@ -156,7 +158,7 @@ pub struct Out {
 pub fn Out.flush(mut out: Out) needs { Sys } {
     let at: u64 = 0
     let n = out.bytes.len()
-    if n > 0 { Sys.wrote() }
+    if n > 0 { Sys.begin() }
     while at < n && out.broken == 0 {
         try { at += Sys.write(1, out.bytes.view_range(at, n))?.to_u64() } catch {
             std.os.Errno { code } => { if code != 4 { out.broken = code } }
@@ -175,7 +177,7 @@ pub fn complain(program: [u8], path: [u8], text: str) needs { Sys } {
     m.push_str(": ")
     m.push_str(text)
     m.push_byte('\n')
-    Sys.wrote()
+    Sys.begin()
     try { Sys.write(2, m)?; () } catch { std.os.Errno { .. } => {} }
 }
 

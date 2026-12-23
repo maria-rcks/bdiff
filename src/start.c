@@ -1,29 +1,39 @@
-/* What needs C: noticing that a mapped file became shorter, and reading large files with several threads. */
+/* What needs C: noticing that a mapped file became shorter or that memory ran out, and reading large files with
+   several threads. */
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
 void bdiff_become(const char *words, size_t len);
 static const char *saved_words;
 static size_t saved_len;
-static volatile sig_atomic_t wrote;
+static volatile sig_atomic_t begun;
 
-/* Someone cut a file off while two large ones were compared as maps. Nothing was read otherwise by then, so the
-   original can still start afresh, unless something was printed. */
+/* The original starts afresh, unless something was printed or taken from a pipe. */
+_Noreturn static void give_up(const char *why) {
+  const char *name = saved_words ? saved_words : "diff";
+  if (!begun && saved_words) bdiff_become(saved_words, saved_len);
+  (void)!write(2, name, strlen(name));
+  (void)!write(2, why, strlen(why));
+  _exit(2);
+}
+
+/* Someone cut a file off while two large ones were compared as maps. */
 static void shorter(int sig) {
   sigset_t none;
   (void)sig;
   sigemptyset(&none);
   sigprocmask(SIG_SETMASK, &none, NULL);
-  if (!wrote) bdiff_become(saved_words, saved_len);
-  static const char m[] = "diff: a file became shorter while it was read\n";
-  (void)!write(2, m, sizeof m - 1);
-  _exit(2);
+  give_up(": a file became shorter while it was read\n");
 }
+
+/* The original needs less memory. */
+_Noreturn void bdiff_no_memory(void) { give_up(": memory exhausted\n"); }
 
 /* `words` have to stay where they are. */
 void bdiff_guard(const char *words, size_t len) {
@@ -32,7 +42,7 @@ void bdiff_guard(const char *words, size_t len) {
   sigaction(SIGBUS, &a, NULL);
 }
 
-void bdiff_wrote(void) { wrote = 1; }
+void bdiff_begin(void) { begun = 1; }
 
 /* Has the memory at d[at] brought closer. Only a hint: any address will do. */
 void bdiff_fetch(const uint64_t *d, uint64_t at) { __builtin_prefetch((const void *)((uintptr_t)d + at * 8)); }
