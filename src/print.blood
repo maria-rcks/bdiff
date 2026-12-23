@@ -95,19 +95,20 @@ fn range(mut out: std.bytes.Bytes, from: u64, to: u64) {
 
 fn colored(mut out: std.bytes.Bytes, color: bool, paint: [u8]) { if color { out.push_bytes(paint) } }
 
-pub fn normal(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], color: bool) {
+pub fn normal(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], color: bool) needs { bdiff.Sys } {
     let old: [u8] = if color { RED } else { "" }
     let new: [u8] = if color { GREEN } else { "" }
     for c in list {
-        colored(mut out, color, CYAN)
-        range(mut out, x.before + c.a_from, x.before + c.a_to)
-        out.push_byte(if c.a_from == c.a_to { 'a' } else if c.b_from == c.b_to { 'd' } else { 'c' })
-        range(mut out, y.before + c.b_from, y.before + c.b_to)
-        colored(mut out, color, PLAIN)
-        out.push_byte('\n')
-        for i in c.a_from..c.a_to { line(mut out, a, x, i, "< ", old) }
-        if c.a_from < c.a_to && c.b_from < c.b_to { out.push_str("---\n") }
-        for i in c.b_from..c.b_to { line(mut out, b, y, i, "> ", new) }
+        to.settle()
+        colored(mut to.bytes, color, CYAN)
+        range(mut to.bytes, x.before + c.a_from, x.before + c.a_to)
+        to.bytes.push_byte(if c.a_from == c.a_to { 'a' } else if c.b_from == c.b_to { 'd' } else { 'c' })
+        range(mut to.bytes, y.before + c.b_from, y.before + c.b_to)
+        colored(mut to.bytes, color, PLAIN)
+        to.bytes.push_byte('\n')
+        for i in c.a_from..c.a_to { line(mut to.bytes, a, x, i, "< ", old) }
+        if c.a_from < c.a_to && c.b_from < c.b_to { to.bytes.push_str("---\n") }
+        for i in c.b_from..c.b_to { line(mut to.bytes, b, y, i, "> ", new) }
     }
 }
 
@@ -193,32 +194,44 @@ fn span(mut out: std.bytes.Bytes, from: u64, len: u64) {
     }
 }
 
-pub fn unified(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], context: u64, mut f: Function, functions: bool, color: bool) {
+pub fn unified(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], context: u64, mut f: Function, functions: bool, color: bool) needs { bdiff.Sys } {
     let old: [u8] = if color { RED } else { "" }
     let new: [u8] = if color { GREEN } else { "" }
     for k in blocks(x, y, list, context) {
-        colored(mut out, color, CYAN)
-        out.push_str("@@ -")
-        span(mut out, x.before + k.a_from, k.a_to - k.a_from)
-        out.push_str(" +")
-        span(mut out, y.before + k.b_from, k.b_to - k.b_from)
-        out.push_str(" @@")
-        colored(mut out, color, PLAIN)
-        if functions { function_line(mut out, a, x.starts[k.a_from].to_u64(), mut f) }
-        out.push_byte('\n')
+        // the search for a function's name may still end with a question to the original
+        if !functions { to.settle() }
+        colored(mut to.bytes, color, CYAN)
+        to.bytes.push_str("@@ -")
+        span(mut to.bytes, x.before + k.a_from, k.a_to - k.a_from)
+        to.bytes.push_str(" +")
+        span(mut to.bytes, y.before + k.b_from, k.b_to - k.b_from)
+        to.bytes.push_str(" @@")
+        colored(mut to.bytes, color, PLAIN)
+        if functions { function_line(mut to.bytes, a, x.starts[k.a_from].to_u64(), mut f) }
+        to.bytes.push_byte('\n')
         let i = k.a_from
         for c in list[k.from..k.to] {
-            same_lines(mut out, a, x, i, c.a_from)
-            for z in c.a_from..c.a_to { line(mut out, a, x, z, "-", old) }
-            for z in c.b_from..c.b_to { line(mut out, b, y, z, "+", new) }
+            same_lines(mut to.bytes, a, x, i, c.a_from)
+            for z in c.a_from..c.a_to { line(mut to.bytes, a, x, z, "-", old) }
+            for z in c.b_from..c.b_to { line(mut to.bytes, b, y, z, "+", new) }
             i = c.a_to
         }
-        same_lines(mut out, a, x, i, k.a_to)
+        same_lines(mut to.bytes, a, x, i, k.a_to)
     }
 }
 
 fn same_lines(mut out: std.bytes.Bytes, a: [u8], x: Lines, from: u64, to: u64) {
-    for i in from..to { line(mut out, a, x, i, " ", "") }
+    if from == to { return }
+    let end = x.starts[to].to_u64()
+    if a[end - 1] != '\n' {
+        for i in from..to { line(mut out, a, x, i, " ", "") }
+        return
+    }
+    out.reserve(end - x.starts[from].to_u64() + to - from)
+    for i in from..to {
+        out.push_byte(' ')
+        out.push_bytes(a[x.starts[i].to_u64()..x.starts[i + 1].to_u64()])
+    }
 }
 
 /// `3` or `3,5` as a context diff has it.

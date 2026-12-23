@@ -1,6 +1,8 @@
 /* What needs C: calling the original with a list of words, and noticing that a mapped file became shorter. */
 #include <signal.h>
+#include <stdint.h>
 #include <stddef.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 static const char *saved_path, *saved_words;
@@ -38,3 +40,12 @@ void bdiff_guard(const char *path, const char *words, size_t len) {
 }
 
 void bdiff_wrote(void) { wrote = 1; }
+
+/* Only whole large pages inside of the list count. */
+static void large(uintptr_t from, size_t len) {
+  const uintptr_t size = 2u << 20;
+  uintptr_t a = (from + size - 1) & -size, b = (from + len) & -size;
+  if (a < b) madvise((void *)a, b - a, MADV_HUGEPAGE);
+}
+void bdiff_large_u32(const uint32_t *d, size_t n) { large((uintptr_t)d, n * sizeof *d); }
+void bdiff_large_u64(const uint64_t *d, size_t n) { large((uintptr_t)d, n * sizeof *d); }
