@@ -376,12 +376,11 @@ fn compare_entry(mut r: Run, a: Input, b: Input, name: [u8], in_a: bool, in_b: b
     r.o.drop_absent(mut p, mut q)
     // only files and folders can stand against nothing
     let special = false
-    if !in_a || !in_b {
-        if (if in_a { p.stat } else { q.stat }) is .Some(s) { special = s.kind() != .Regular && s.kind() != .Folder }
-    }
+    let lone: Option<Stat> = if q.stat is .None { p.stat } else if p.stat is .None { q.stat } else { .None }
+    if lone is .Some(s) { special = s.kind() != .Regular && s.kind() != .Folder }
     if special || (!in_a && !(r.o.new_file || r.o.first_new_file)) || (!in_b && !r.o.new_file) {
         r.out.bytes.push_str("Only in ")
-        r.out.bytes.push_bytes(if in_a { a.path } else { b.path })
+        r.out.bytes.push_bytes(if in_a && !(in_b && p.stat is .None) { a.path } else { b.path })
         r.out.bytes.push_str(": ")
         r.out.bytes.push_bytes(name)
         r.out.bytes.push_byte('\n')
@@ -529,7 +528,9 @@ fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std
     let derived = false
     let a = find(r, r.o.files[0], mut no_a, mut trouble)
     let b = find(r, r.o.files[1], mut no_b, mut trouble)
-    if a.is_folder() != b.is_folder() && !no_a && !no_b && !trouble {
+    // only as they were given: one that is found in a folder counts as it is
+    r.o.drop_absent(mut a, mut b)
+    if a.is_folder() != b.is_folder() && a.stat is .Some(_) && b.stat is .Some(_) && !trouble {
         // a file against a folder means the file of that name in it
         let folder: Input = if a.is_folder() { a } else { b }
         let file: Input = if a.is_folder() { b } else { a }
@@ -547,15 +548,13 @@ fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std
     }
     // two missing ones are an error, and so is a second file that is missing next to a first one that
     // only counts as missing
-    let gone_a = no_a
-    if a.stat is .Some(s) { if !a.standard && s.is_absent() { gone_a = true } }
     let empty_a = no_a && !no_b && !derived && (r.o.new_file || r.o.first_new_file)
-    let empty_b = no_b && !gone_a && !derived && r.o.new_file
+    let empty_b = no_b && !(a.stat is .None) && !derived && r.o.new_file
     if no_a && !empty_a { complain(r.program, a.path, reason(2)); trouble = true }
     if no_b && !empty_b { complain(r.program, b.path, reason(2)); trouble = true }
     if trouble { return 2 }
     if a.is_folder() || b.is_folder() {
-        if (a.is_folder() || empty_a) && (b.is_folder() || empty_b) {
+        if (a.is_folder() || a.stat is .None) && (b.is_folder() || b.stat is .None) {
             if a.stat is .Some(x) { if b.stat is .Some(y) { if x.same(y) && !prints_all(r.o) { return 0 } } }
             r.settle_locale()
             // what a file in there holds is seen too late
@@ -566,7 +565,6 @@ fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std
         if a.stat is .Some(x) { if b.stat is .Some(y) { say_kinds(mut r, a.path, x, b.path, y) } }
         return 1
     }
-    r.o.drop_absent(mut a, mut b)
     compare_files(mut r, a, b, false)
 }
 
