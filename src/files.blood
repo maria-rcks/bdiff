@@ -92,12 +92,31 @@ fn two(mut out: std.bytes.Bytes, n: i32) {
     out.push_byte('0' + (n % 10).to_u8())
 }
 
-/// `2024-01-02 03:04:05.678901234 +0000`, in the local time zone.
-pub fn push_time(mut out: std.bytes.Bytes, seconds: i64, nanos: i64) needs { Sys } {
+/// `2024-01-02 03:04:05.678901234 +0000`, in the local time zone, or `Tue Jan  2 03:04:05 2024`.
+pub fn push_time(mut out: std.bytes.Bytes, seconds: i64, nanos: i64, old: bool) needs { Sys } {
     let tm: [i32; 14] = [0; 14]
     let t: [i64; 1] = [seconds]
     Sys.localtime(t, mut tm)
     let year = tm[5].to_i64() + 1900
+    if old {
+        let day = tm[6].to_u64() * 3
+        let month = tm[4].to_u64() * 3
+        out.push_bytes(std.bytes.of_str("SunMonTueWedThuFriSat")[day..day + 3])
+        out.push_byte(' ')
+        out.push_bytes(std.bytes.of_str("JanFebMarAprMayJunJulAugSepOctNovDec")[month..month + 3])
+        out.push_byte(' ')
+        if tm[3] < 10 { out.push_byte(' ') }
+        out.push_i64(tm[3].to_i64())
+        out.push_byte(' ')
+        two(mut out, tm[2])
+        out.push_byte(':')
+        two(mut out, tm[1])
+        out.push_byte(':')
+        two(mut out, tm[0])
+        out.push_byte(' ')
+        out.push_i64(year)
+        return
+    }
     if year < 1000 && year >= 0 { out.push_byte('0') }
     if year < 100 && year >= 0 { out.push_byte('0') }
     if year < 10 && year >= 0 { out.push_byte('0') }

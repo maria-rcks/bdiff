@@ -74,16 +74,15 @@ fn hash(text: [u8], from: u64, to: u64) -> u64 {
 
 /// What of a line counts when two are compared.
 @derive(Copy, Eq)
-pub struct Ignore { pub space: bdiff.Space, pub any_case: bool, pub strip_cr: bool }
+pub struct Ignore { pub space: bdiff.Space, pub any_case: bool }
 
-pub fn Ignore.nothing(g: Ignore) -> bool { g.space == .All && !g.any_case && !g.strip_cr }
+pub fn Ignore.nothing(g: Ignore) -> bool { g.space == .All && !g.any_case }
 
 fn is_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
 
 /// Appends the part of `line` that counts. Its line feed isn't in `line`.
 pub fn push_key(mut out: Vec<u8>, line: [u8], ended: bool, g: Ignore) {
     let end = line.len()
-    if g.strip_cr && ended && end > 0 && line[end - 1] == '\r' { end -= 1 }
     if g.space != .All { while end > 0 && is_space(line[end - 1]) { end -= 1 } }
     let gap = false
     for i in 0..end {
@@ -448,8 +447,9 @@ fn slide(mut s: Side, other: [u8]) {
     }
 }
 
-/// Compares two texts that differ. `shortest` is `--minimal`.
-pub fn compare(a: [u8], b: [u8], shortest: bool, g: Ignore) -> Script {
+/// Compares two texts that differ. `shortest` is `--minimal`. Of the lines both begin and end with,
+/// `keep` on each side take part in the comparison, so that changes can slide into the context shown.
+pub fn compare(a: [u8], b: [u8], shortest: bool, g: Ignore, keep: u64) -> Script {
     let head = std.bytes.common_prefix_len(a, b)
     while head > 0 && a[head - 1] != '\n' { head -= 1 }
     let most = std.num.min(a.len(), b.len()) - head
@@ -457,6 +457,16 @@ pub fn compare(a: [u8], b: [u8], shortest: bool, g: Ignore) -> Script {
     // the shared end has to begin with a whole line in both files
     let whole = (tail == a.len() - head || a[a.len() - tail - 1] == '\n') && (tail == b.len() - head || b[b.len() - tail - 1] == '\n')
     if !whole {
+        let nl = std.bytes.find_byte(a, a.len() - tail, a.len(), '\n')
+        tail = if nl < a.len() { a.len() - nl - 1 } else { 0 }
+    }
+    for i in 0..keep {
+        if head == 0 { break }
+        head -= 1
+        while head > 0 && a[head - 1] != '\n' { head -= 1 }
+    }
+    for i in 0..keep {
+        if tail == 0 { break }
         let nl = std.bytes.find_byte(a, a.len() - tail, a.len(), '\n')
         tail = if nl < a.len() { a.len() - nl - 1 } else { 0 }
     }

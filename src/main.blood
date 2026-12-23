@@ -5,6 +5,7 @@ struct Run {
     o: Options
     program: std.bytes.Bytes
     english: bool
+    old_dates: bool
     original: Option<Vec<u8>>
     out: Out
 }
@@ -21,10 +22,13 @@ fn locale(category: str) -> std.bytes.Bytes needs { std.sys.Env } {
 
 fn is_plain(l: [u8]) -> bool { l.len() == 0 || l.eq("C") || l.eq("POSIX") || begins(l, "C.") }
 
+fn is_c(l: [u8]) -> bool { l.len() == 0 || l.eq("C") || l.eq("POSIX") }
+
 /// The label for file 0 or 1, or its name.
 fn shown(r: Run, i: u64, path: [u8]) -> [u8] { if r.o.labels.len() > i { r.o.labels[i].view_of() } else { path } }
 
-fn header(mut out: std.bytes.Bytes, o: Options, i: u64, f: Input, mark: [u8]) needs { Sys } {
+/// `old_dates` is the form of context diffs in the C locale.
+fn header(mut out: std.bytes.Bytes, o: Options, i: u64, f: Input, mark: [u8], old_dates: bool) needs { Sys } {
     if o.color { out.push_str("\x1b[1m") }
     out.push_bytes(mark)
     out.push_byte(' ')
@@ -36,11 +40,11 @@ fn header(mut out: std.bytes.Bytes, o: Options, i: u64, f: Input, mark: [u8]) ne
         if f.standard {
             let t: [i64; 2] = [0, 0]
             Sys.now(0, mut t)
-            push_time(mut out, t[0], t[1])
+            push_time(mut out, t[0], t[1], old_dates)
         } else if f.stat is .Some(s) {
-            push_time(mut out, s.seconds(), s.nanos())
+            push_time(mut out, s.seconds(), s.nanos(), old_dates)
         } else {
-            push_time(mut out, 0, 0)
+            push_time(mut out, 0, 0, old_dates)
         }
     }
     if o.color { out.push_str("\x1b[0m") }
@@ -55,6 +59,19 @@ fn say(mut r: Run, before: str, a: [u8], between: str, b: [u8], after: str) {
     r.out.bytes.push_str(between)
     r.out.bytes.push_bytes(y)
     r.out.bytes.push_str(after)
+}
+
+/// Drops the carriage return before each line feed.
+fn strip_cr(mut d: Vec<u8>) {
+    let to: u64 = 0
+    let n = d.len()
+    for at in 0..n {
+        let c = d[at]
+        if c == '\r' && at + 1 < n && d[at + 1] == '\n' { continue }
+        d[to] = c
+        to += 1
+    }
+    d.truncate(to)
 }
 
 fn has_zero(d: [u8]) -> bool {
@@ -75,8 +92,8 @@ fn is_blank(text: [u8], from: u32, to: u32, g: bdiff.edit.Ignore) -> bool {
 
 /// Compares two files. `deep` when they were found in folders. 0 same, 1 different, 2 trouble.
 fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys } {
-    let g = bdiff.edit.Ignore { space: r.o.space, any_case: r.o.any_case, strip_cr: r.o.strip_cr }
-    let exact = g.nothing() && r.o.blank_lines
+    let g = bdiff.edit.Ignore { space: r.o.space, any_case: r.o.any_case }
+    let exact = g.nothing() && r.o.blank_lines && !r.o.strip_cr
     let known_same = false
     let known_other = false
     if a.stat is .Some(x) {
@@ -92,6 +109,10 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys }
         x = try { load(a)? } catch { std.os.Errno { code } => { complain(r.program, a.path, reason(code)); trouble = true; [] } }
         y = try { load(b)? } catch { std.os.Errno { code } => { complain(r.program, b.path, reason(code)); trouble = true; [] } }
         if trouble { return 2 }
+        if r.o.strip_cr {
+            strip_cr(mut x)
+            strip_cr(mut y)
+        }
         if std.bytes.eq(x, y) { known_same = true }
     }
     if known_same {
@@ -106,7 +127,8 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys }
         say(mut r, if r.o.brief { "Files " } else { "Binary files " }, a.path, " and ", b.path, " differ\n")
         return 1
     }
-    let s = bdiff.edit.compare(x, y, r.o.minimal, g)
+    let context = if r.o.form == .Unified || r.o.form == .Context { r.o.context } else { 0 }
+    let s = bdiff.edit.compare(x, y, r.o.minimal, g, context)
     let list = bdiff.print.changes(s)
     if !r.o.blank_lines {
         list.retain() { c =>
@@ -124,32 +146,29 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys }
         say(mut r, "Files ", a.path, " and ", b.path, " differ\n")
         return 1
     }
-    let context = if r.o.form == .Unified || r.o.form == .Context { r.o.context } else { 0 }
     let bdiff.edit.Script { a: side_a, b: side_b, before } = move s
     let bdiff.edit.Side { starts: starts_a, .. } = move side_a
     let bdiff.edit.Side { starts: starts_b, .. } = move side_b
     let p = bdiff.print.Lines.around(x, move starts_a, before, context)
     let q = bdiff.print.Lines.around(y, move starts_b, before, context)
     if deep {
-        if r.o.color { r.out.bytes.push_str("\x1b[1m") }
         r.out.bytes.push_str("diff")
         r.out.bytes.push_bytes(r.o.words)
         r.out.bytes.push_byte(' ')
         bdiff.print.push_name(mut r.out.bytes, if r.o.labels.len() > 0 { r.o.labels[0].view_of() } else { a.path.view_of() })
         r.out.bytes.push_byte(' ')
         bdiff.print.push_name(mut r.out.bytes, if r.o.labels.len() > 1 { r.o.labels[1].view_of() } else { b.path.view_of() })
-        if r.o.color { r.out.bytes.push_str("\x1b[0m") }
         r.out.bytes.push_byte('\n')
     }
     match r.o.form {
         .Unified => {
-            header(mut r.out.bytes, r.o, 0, a, "---")
-            header(mut r.out.bytes, r.o, 1, b, "+++")
+            header(mut r.out.bytes, r.o, 0, a, "---", false)
+            header(mut r.out.bytes, r.o, 1, b, "+++", false)
             bdiff.print.unified(mut r.out.bytes, x, p, y, q, list, context, r.o.functions, r.o.color)
         },
         .Context => {
-            header(mut r.out.bytes, r.o, 0, a, "***")
-            header(mut r.out.bytes, r.o, 1, b, "---")
+            header(mut r.out.bytes, r.o, 0, a, "***", r.old_dates)
+            header(mut r.out.bytes, r.o, 1, b, "---", r.old_dates)
             bdiff.print.context(mut r.out.bytes, x, p, y, q, list, context, r.o.functions)
         },
         .Rcs => bdiff.print.rcs(mut r.out.bytes, p, y, q, list),
@@ -362,7 +381,7 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env } {
     if !sure || auto || (english && !begins(order, "en")) {
         if find_original() is .Some(path) { become(path, whole) }
     }
-    let r = Run { o: move o, program: move program, english, original: .None, out: Out { bytes: std.bytes.Bytes.new(), broken: false } }
+    let r = Run { o: move o, program: move program, english, old_dates: is_c(locale("LC_TIME")), original: .None, out: Out { bytes: std.bytes.Bytes.new(), broken: false } }
     let status = compare_operands(mut r)
     r.out.flush()
     if r.out.broken { return 2 }
