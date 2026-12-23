@@ -11,9 +11,11 @@ mode = sys.argv[3] if len(sys.argv) > 3 else "files"
 rnd = random.Random(seed)
 top = tempfile.mkdtemp(dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
 os.chdir(top)
-with open("handed", "w") as f:
+# stands in for the original, to count the calls that go there. /dev/shm may not allow programs
+handed_to = tempfile.mkdtemp() + "/handed"
+with open(handed_to, "w") as f:
     f.write("#!/bin/sh\necho handed over\nexit 99\n")
-os.chmod("handed", 0o755)
+os.chmod(handed_to, 0o755)
 
 LINES = [b"a", b"b", b"c", b"", b"", b" ", b"a ", b" a", b"A", b"a  b", b"a b", b"A\tB", b"ab", b"\t", b"x\r", b"\r", b".", b"}",
          b"int f(void)", b"  return 0;", b"_y", b"$z = 1;", b"\xc3\xa9", b"\xff", b"caf\xc3\xa9 x", b"long " * 12, b"foo\vbar", b"\f"]
@@ -121,11 +123,9 @@ for i in range(count):
     o = options()
     env = {"PATH": "/usr/bin:/bin", "LC_ALL": rnd.choice(["C", "C.UTF-8", "en_US.UTF-8", "en_US.UTF-8", "en_GB.UTF-8"]), "TZ": rnd.choice(["UTC", "Europe/Berlin", "America/St_Johns"])}
     want = call(THEIRS, o + files, env, stdin)
-    got = call(OURS, o + files, dict(env, BDIFF_ORIGINAL=top + "/handed"), stdin)
+    got = call(OURS, o + files, dict(env, BDIFF_ORIGINAL=handed_to), stdin)
     if b"handed over\n" in got[1]:
         handed += 1
-        if got[0] == 99 or mode == "files":
-            continue
         continue
     if got != want:
         wrong += 1
@@ -140,4 +140,5 @@ for i in range(count):
 print(f"seed {seed}: {count} calls, {wrong} different, {handed} handed over")
 os.chdir("/")
 shutil.rmtree(top)
+shutil.rmtree(os.path.dirname(handed_to))
 sys.exit(wrong > 0)
