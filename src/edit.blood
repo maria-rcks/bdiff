@@ -544,187 +544,6 @@ fn take_out(mut d: Vec<u64>, out: [u32]) {
     d.truncate(to)
 }
 
-/// What is searched: the lines that weren't left out, and how far each diagonal was reached.
-struct Search {
-    xs: Vec<u64>
-    ys: Vec<u64>
-    /// The lines that were left out of each file.
-    x_out: Vec<u32>
-    y_out: Vec<u32>
-    ahead: Vec<i32>
-    back: Vec<i32>
-    shortest: bool
-}
-
-/// Marks lines as changed. `from..to` counts without the lines in `out`.
-fn mark(mut changed: Vec<u8>, out: [u32], from: i64, to: i64) {
-    let i = from.to_u64()
-    let end = to.to_u64()
-    // how many of `out` come before line `i`
-    let lo: u64 = 0
-    let hi = out.len()
-    while lo < hi {
-        let mid = (lo + hi) / 2
-        if out[mid].to_u64() - mid <= i { lo = mid + 1 } else { hi = mid }
-    }
-    while i < end {
-        while lo < out.len() && out[lo].to_u64() == i + lo { lo += 1 }
-        changed[i + lo] = 1
-        i += 1
-    }
-}
-
-const FAR: i32 = 2147483647
-
-@derive(Copy)
-struct Split { x: i64, y: i64 }
-
-/// Makes room for more diagonals on both sides.
-fn widen(mut v: Vec<i32>, room: i64, more: i64) {
-    let old = v.len()
-    let by = (more - room).to_u64()
-    v.reserve(by * 2)
-    for i in 0..by * 2 { v.push(0) }
-    v.copy_within(by, 0, old)
-}
-
-/// A point on the way from one corner to the other, found from both ends at once.
-@overflow(wrap)
-fn middle(mut s: Search, al: i64, ah: i64, bl: i64, bh: i64) -> Split {
-    let least = al - bh
-    let most = ah - bl
-    let f_mid = al - bl
-    let b_mid = ah - bh
-    // the diagonals from `lowest - room` to `highest + room` have a place
-    let lowest = std.num.min(f_mid, b_mid)
-    let highest = std.num.max(f_mid, b_mid)
-    let room: i64 = 64
-    let zero = room + 1 - lowest
-    let places = (highest - lowest + room * 2 + 3).to_u64()
-    if s.ahead.len() < places {
-        s.ahead = Vec.filled(places, 0i32)
-        s.back = Vec.filled(places, 0i32)
-    } else {
-        s.ahead.truncate(places)
-        s.back.truncate(places)
-    }
-    let f_lo = f_mid
-    let f_hi = f_mid
-    let b_lo = b_mid
-    let b_hi = b_mid
-    let odd = ((f_mid - b_mid) & 1) != 0
-    s.ahead[(f_mid + zero).to_u64()] = al.to_i32()
-    s.back[(b_mid + zero).to_u64()] = ah.to_i32()
-    let d: i64 = 1
-    loop () {
-        if d == room {
-            widen(mut s.ahead, room, room * 4)
-            widen(mut s.back, room, room * 4)
-            room *= 4
-            zero = room + 1 - lowest
-        }
-        if f_lo > least { f_lo -= 1; s.ahead[(f_lo - 1 + zero).to_u64()] = -1 } else { f_lo += 1 }
-        if f_hi < most { f_hi += 1; s.ahead[(f_hi + 1 + zero).to_u64()] = -1 } else { f_hi -= 1 }
-        let hit = forward(s.xs, s.ys, mut s.ahead, s.back, zero, f_lo, f_hi, if odd { b_lo } else { 1 }, if odd { b_hi } else { 0 }, ah, bh)
-        if hit != std.i64.MIN {
-            let x = s.ahead[(hit + zero).to_u64()].to_i64()
-            return Split { x, y: x - hit }
-        }
-        if b_lo > least { b_lo -= 1; s.back[(b_lo - 1 + zero).to_u64()] = FAR } else { b_lo += 1 }
-        if b_hi < most { b_hi += 1; s.back[(b_hi + 1 + zero).to_u64()] = FAR } else { b_hi -= 1 }
-        hit = backward(s.xs, s.ys, s.ahead, mut s.back, zero, b_lo, b_hi, if odd { 1 } else { f_lo }, if odd { 0 } else { f_hi }, al, bl)
-        if hit != std.i64.MIN {
-            let x = s.back[(hit + zero).to_u64()].to_i64()
-            return Split { x, y: x - hit }
-        }
-        if d >= DEEPEST && !s.shortest {
-            // the point furthest from its corner, seen from either side
-            let f_best: i64 = -1
-            let f_x: i64 = 0
-            let k = f_hi
-            while k >= f_lo {
-                let x = std.num.min(s.ahead[(k + zero).to_u64()].to_i64(), std.num.min(ah, bh + k))
-                if x >= al && x - k >= bl && x + x - k > f_best { f_best = x + x - k; f_x = x }
-                k -= 2
-            }
-            let b_best: i64 = std.i64.MAX
-            let b_x: i64 = 0
-            k = b_hi
-            while k >= b_lo {
-                let x = std.num.max(s.back[(k + zero).to_u64()].to_i64(), std.num.max(al, bl + k))
-                if x <= ah && x - k <= bh && x + x - k < b_best { b_best = x + x - k; b_x = x }
-                k -= 2
-            }
-            if ah + bh - b_best < f_best - (al + bl) { return Split { x: f_x, y: f_best - f_x } }
-            return Split { x: b_x, y: b_best - b_x }
-        }
-        d += 1
-        continue()
-    }
-}
-
-/// One more step from the upper corner on the diagonals `hi`, `hi - 2`, ... `lo`. Returns the first one
-/// in `meet_lo..=meet_hi` where the search from the other corner was met, or `std.i64.MIN`.
-@overflow(wrap)
-fn forward(xs: [u64], ys: [u64], mut ahead: [i32], back: [i32], zero: i64, lo: i64, hi: i64, meet_lo: i64, meet_hi: i64, ah: i64, bh: i64) -> i64 {
-    let k = hi
-    while k >= lo {
-        let at = (k + zero).to_u64()
-        let p = ahead[at - 1].to_i64()
-        let q = ahead[at + 1].to_i64()
-        let x = if p < q { q } else { p + 1 }
-        let y = x - k
-        while x < ah && y < bh && xs[x.to_u64()] == ys[y.to_u64()] { x += 1; y += 1 }
-        ahead[at] = x.to_i32()
-        if meet_lo <= k && k <= meet_hi && back[at].to_i64() <= x { return k }
-        k -= 2
-    }
-    std.i64.MIN
-}
-
-/// The same from the lower corner.
-@overflow(wrap)
-fn backward(xs: [u64], ys: [u64], ahead: [i32], mut back: [i32], zero: i64, lo: i64, hi: i64, meet_lo: i64, meet_hi: i64, al: i64, bl: i64) -> i64 {
-    let k = hi
-    while k >= lo {
-        let at = (k + zero).to_u64()
-        let p = back[at - 1].to_i64()
-        let q = back[at + 1].to_i64()
-        let x = if p < q { p } else { q - 1 }
-        let y = x - k
-        while x > al && y > bl && xs[(x - 1).to_u64()] == ys[(y - 1).to_u64()] { x -= 1; y -= 1 }
-        back[at] = x.to_i32()
-        if meet_lo <= k && k <= meet_hi && x <= ahead[at].to_i64() { return k }
-        k -= 2
-    }
-    std.i64.MIN
-}
-
-@overflow(wrap)
-fn search(mut s: Search, mut f: Flags, from_x: i64, to_x: i64, from_y: i64, to_y: i64) {
-    let al = from_x
-    let ah = to_x
-    let bl = from_y
-    let bh = to_y
-    loop () {
-        while al < ah && bl < bh && s.xs[al.to_u64()] == s.ys[bl.to_u64()] { al += 1; bl += 1 }
-        while al < ah && bl < bh && s.xs[(ah - 1).to_u64()] == s.ys[(bh - 1).to_u64()] { ah -= 1; bh -= 1 }
-        if al == ah {
-            if bl < bh { mark(mut f.b, s.y_out, bl, bh) }
-            return
-        }
-        if bl == bh {
-            mark(mut f.a, s.x_out, al, ah)
-            return
-        }
-        let m = middle(mut s, al, ah, bl, bh)
-        search(mut s, mut f, al, m.x, bl, m.y)
-        al = m.x
-        bl = m.y
-        continue()
-    }
-}
-
 /// Decides about the frequent lines of a run that starts and ends with a line without partner.
 fn frequent_in_run(mut out: Vec<u8>, from: u64, to: u64, frequent: u64) {
     let len = to - from
@@ -771,6 +590,314 @@ fn frequent_in_run(mut out: Vec<u8>, from: u64, to: u64, frequent: u64) {
         d += 1
     }
     for z in from..to { if out[z] == 3 { out[z] = 0 } }
+}
+
+/// Lines `from..to` of what is searched, in the first or the second file, that aren't in the other.
+@derive(Copy)
+struct Found { second: bool, from: u64, to: u64 }
+
+/// How far each diagonal was reached from either corner, and what was found so far.
+struct Search { ahead: Vec<i32>, back: Vec<i32>, found: Vec<Found> }
+
+/// Marks lines as changed. `from..to` counts without the lines in `out`.
+fn mark(mut changed: Vec<u8>, out: [u32], from: u64, to: u64) {
+    let i = from
+    // how many of `out` come before line `i`
+    let lo: u64 = 0
+    let hi = out.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if out[mid].to_u64() - mid <= i { lo = mid + 1 } else { hi = mid }
+    }
+    while i < to {
+        while lo < out.len() && out[lo].to_u64() == i + lo { lo += 1 }
+        changed[i + lo] = 1
+        i += 1
+    }
+}
+
+const FAR: i32 = 2147483647
+
+/// A rectangle of the search: lines `al..ah` of one file against `bl..bh` of the other. Its
+/// diagonals are numbered by the difference of the line numbers.
+@derive(Copy)
+struct Box { al: i64, ah: i64, bl: i64, bh: i64 }
+
+/// A point on the way, and how many steps it took to find it.
+@derive(Copy)
+struct Split { x: i64, y: i64, steps: i64 }
+
+/// The diagonals that the next step of one search visits: `lo`, `lo + 2`, ... `hi`.
+@derive(Copy)
+struct Band { lo: i64, hi: i64 }
+
+/// Widens the band by one on each side, or narrows it where the rectangle ends. Diagonals visited
+/// for the first time get a neighbour with `edge`, which is never better.
+@inline(always)
+@overflow(wrap)
+fn Band.step(mut b: Band, mut reach: [i32], zero: i64, least: i64, most: i64, edge: i32) {
+    if b.lo > least { b.lo -= 1; reach[(b.lo - 1 + zero).to_u64()] = edge } else { b.lo += 1 }
+    if b.hi < most { b.hi += 1; reach[(b.hi + 1 + zero).to_u64()] = edge } else { b.hi -= 1 }
+}
+
+/// The band after a block of steps.
+@overflow(wrap)
+fn Band.after(from: Band, least: i64, most: i64) -> Band {
+    let b = from
+    for i in 0..BLOCK {
+        if b.lo > least { b.lo -= 1 } else { b.lo += 1 }
+        if b.hi < most { b.hi += 1 } else { b.hi -= 1 }
+    }
+    b
+}
+
+fn copy_part(mut to: Vec<i32>, from: [i32], at: u64) { for i in 0..to.len() { to[i] = from[at + i] } }
+
+/// Makes room for more diagonals on both sides.
+fn widen(mut v: Vec<i32>, by: u64) {
+    let old = v.len()
+    v.reserve(by * 2)
+    for i in 0..by * 2 { v.push(0) }
+    v.copy_within(by, 0, old)
+}
+
+/// Searches deeper than this many steps go on in blocks of as many.
+const BLOCK: i64 = 64
+/// From this depth on a block is worth a second thread.
+const DEEP: i64 = 512
+
+/// A point on the way from one corner to the other, found from both ends at once.
+@overflow(wrap)
+fn middle(xs: [u64], ys: [u64], c: Box, mut s: Search, shortest: bool, threads: bool) -> Split needs { std.tasks.Tasks } {
+    let least = c.al - c.bh
+    let most = c.ah - c.bl
+    let f_mid = c.al - c.bl
+    let b_mid = c.ah - c.bh
+    // the diagonals from `lowest - room` to `highest + room` have a place
+    let lowest = std.num.min(f_mid, b_mid)
+    let highest = std.num.max(f_mid, b_mid)
+    let room: i64 = BLOCK
+    let zero = room + 1 - lowest
+    let places = (highest - lowest + room * 2 + 3).to_u64()
+    if s.ahead.len() < places {
+        s.ahead = Vec.filled(places, 0i32)
+        s.back = Vec.filled(places, 0i32)
+    } else {
+        s.ahead.truncate(places)
+        s.back.truncate(places)
+    }
+    let f = Band { lo: f_mid, hi: f_mid }
+    let b = Band { lo: b_mid, hi: b_mid }
+    let odd = ((f_mid - b_mid) & 1) != 0
+    s.ahead[(f_mid + zero).to_u64()] = c.al.to_i32()
+    s.back[(b_mid + zero).to_u64()] = c.ah.to_i32()
+    let d: i64 = 0
+    // both lists one after the other, for a block of steps
+    let both: Vec<i32> = []
+    loop () {
+        // `d` steps are done on both sides, and the two haven't met
+        if d >= DEEPEST && !shortest { return furthest(c, s.ahead, s.back, zero, f, b, d) }
+        if d == room {
+            widen(mut s.ahead, (room * 3).to_u64())
+            widen(mut s.back, (room * 3).to_u64())
+            room *= 4
+            zero = room + 1 - lowest
+        }
+        let careful = d == 0
+        if !careful {
+            // Both searches only ever get further, so once they have met it shows at the end of the
+            // block too. Then the block is done again, step by step, for the first place they meet.
+            let size = s.ahead.len()
+            both.clear()
+            both.append_copy(s.ahead)
+            both.append_copy(s.back)
+            let f_old = f
+            let b_old = b
+            if threads && d >= DEEP {
+                std.tasks.par_for_chunks_mut(mut both.view_of_mut(), size) { i, mut part =>
+                    if i == 0 { run_ahead(xs, ys, c, mut part, zero, f_old) } else { run_back(xs, ys, c, mut part, zero, b_old) }
+                }
+            } else {
+                run_ahead(xs, ys, c, mut both.slice_mut(0, size), zero, f_old)
+                run_back(xs, ys, c, mut both.slice_mut(size, size * 2), zero, b_old)
+            }
+            let lo = std.num.max(least, std.num.max(f_mid, b_mid) - d - BLOCK)
+            let hi = std.num.min(most, std.num.min(f_mid, b_mid) + d + BLOCK)
+            careful = have_met(both.view_of()[0..size], both.view_of()[size..], zero, lo, hi)
+            if !careful {
+                copy_part(mut s.ahead, both, 0)
+                copy_part(mut s.back, both, size)
+                f = f_old.after(least, most)
+                b = b_old.after(least, most)
+            }
+        }
+        if careful {
+            for i in 1..BLOCK + 1 {
+                f.step(mut s.ahead.view_of_mut(), zero, least, most, -1)
+                let hit = forward(xs, ys, mut s.ahead.view_of_mut(), s.back, zero, f, if odd { b } else { Band { lo: 1, hi: 0 } }, c.ah, c.bh)
+                if hit != std.i64.MIN {
+                    let x = s.ahead[(hit + zero).to_u64()].to_i64()
+                    return Split { x, y: x - hit, steps: d + i }
+                }
+                b.step(mut s.back.view_of_mut(), zero, least, most, FAR)
+                hit = backward(xs, ys, s.ahead, mut s.back.view_of_mut(), zero, b, if odd { Band { lo: 1, hi: 0 } } else { f }, c.al, c.bl)
+                if hit != std.i64.MIN {
+                    let x = s.back[(hit + zero).to_u64()].to_i64()
+                    return Split { x, y: x - hit, steps: d + i }
+                }
+            }
+        }
+        d += BLOCK
+        continue()
+    }
+}
+
+/// The point furthest from its corner, seen from either side.
+@overflow(wrap)
+fn furthest(c: Box, ahead: [i32], back: [i32], zero: i64, f: Band, b: Band, steps: i64) -> Split {
+    let f_best: i64 = -1
+    let f_x: i64 = 0
+    let k = f.hi
+    while k >= f.lo {
+        let x = std.num.min(ahead[(k + zero).to_u64()].to_i64(), std.num.min(c.ah, c.bh + k))
+        if x >= c.al && x - k >= c.bl && x + x - k > f_best { f_best = x + x - k; f_x = x }
+        k -= 2
+    }
+    let b_best: i64 = std.i64.MAX
+    let b_x: i64 = 0
+    k = b.hi
+    while k >= b.lo {
+        let x = std.num.max(back[(k + zero).to_u64()].to_i64(), std.num.max(c.al, c.bl + k))
+        if x <= c.ah && x - k <= c.bh && x + x - k < b_best { b_best = x + x - k; b_x = x }
+        k -= 2
+    }
+    if c.ah + c.bh - b_best < f_best - (c.al + c.bl) { return Split { x: f_x, y: f_best - f_x, steps } }
+    Split { x: b_x, y: b_best - b_x, steps }
+}
+
+@overflow(wrap)
+fn have_met(ahead: [i32], back: [i32], zero: i64, lo: i64, hi: i64) -> bool {
+    if lo > hi { return false }
+    let p = ahead[(lo + zero).to_u64()..(hi + zero + 1).to_u64()]
+    let q = back[(lo + zero).to_u64()..(hi + zero + 1).to_u64()]
+    let met: u32 = 0
+    for i in 0..p.len() { if p[i] >= q[i] { met = met | 1 } }
+    met != 0
+}
+
+/// A block of steps from the upper corner.
+@overflow(wrap)
+fn run_ahead(xs: [u64], ys: [u64], c: Box, mut ahead: [i32], zero: i64, from: Band) {
+    let f = from
+    for i in 0..BLOCK {
+        f.step(mut ahead, zero, c.al - c.bh, c.ah - c.bl, -1)
+        let k = f.hi
+        while k >= f.lo {
+            let at = (k + zero).to_u64()
+            let p = ahead[at - 1].to_i64() + 1
+            let q = ahead[at + 1].to_i64()
+            let x = if p > q { p } else { q }
+            let y = x - k
+            while x < c.ah && y < c.bh && xs[x.to_u64()] == ys[y.to_u64()] { x += 1; y += 1 }
+            ahead[at] = x.to_i32()
+            k -= 2
+        }
+    }
+}
+
+/// The same from the lower corner.
+@overflow(wrap)
+fn run_back(xs: [u64], ys: [u64], c: Box, mut back: [i32], zero: i64, from: Band) {
+    let b = from
+    for i in 0..BLOCK {
+        b.step(mut back, zero, c.al - c.bh, c.ah - c.bl, FAR)
+        let k = b.hi
+        while k >= b.lo {
+            let at = (k + zero).to_u64()
+            let p = back[at - 1].to_i64()
+            let q = back[at + 1].to_i64() - 1
+            let x = if p < q { p } else { q }
+            let y = x - k
+            while x > c.al && y > c.bl && xs[(x - 1).to_u64()] == ys[(y - 1).to_u64()] { x -= 1; y -= 1 }
+            back[at] = x.to_i32()
+            k -= 2
+        }
+    }
+}
+
+/// One step from the upper corner on the diagonals `band.hi`, `band.hi - 2`, ... Returns the first one
+/// within `meet` where the search from the other corner was met, or `std.i64.MIN`.
+@overflow(wrap)
+fn forward(xs: [u64], ys: [u64], mut ahead: [i32], back: [i32], zero: i64, band: Band, meet: Band, ah: i64, bh: i64) -> i64 {
+    let k = band.hi
+    while k >= band.lo {
+        let at = (k + zero).to_u64()
+        let p = ahead[at - 1].to_i64()
+        let q = ahead[at + 1].to_i64()
+        let x = if p < q { q } else { p + 1 }
+        let y = x - k
+        while x < ah && y < bh && xs[x.to_u64()] == ys[y.to_u64()] { x += 1; y += 1 }
+        ahead[at] = x.to_i32()
+        if meet.lo <= k && k <= meet.hi && back[at].to_i64() <= x { return k }
+        k -= 2
+    }
+    std.i64.MIN
+}
+
+/// The same from the lower corner.
+@overflow(wrap)
+fn backward(xs: [u64], ys: [u64], ahead: [i32], mut back: [i32], zero: i64, band: Band, meet: Band, al: i64, bl: i64) -> i64 {
+    let k = band.hi
+    while k >= band.lo {
+        let at = (k + zero).to_u64()
+        let p = back[at - 1].to_i64()
+        let q = back[at + 1].to_i64()
+        let x = if p < q { p } else { q - 1 }
+        let y = x - k
+        while x > al && y > bl && xs[(x - 1).to_u64()] == ys[(y - 1).to_u64()] { x -= 1; y -= 1 }
+        back[at] = x.to_i32()
+        if meet.lo <= k && k <= meet.hi && x <= ahead[at].to_i64() { return k }
+        k -= 2
+    }
+    std.i64.MIN
+}
+
+/// Finds the changed lines of a rectangle.
+@overflow(wrap)
+fn search(xs: [u64], ys: [u64], whole: Box, mut s: Search, shortest: bool, threads: bool) needs { std.tasks.Tasks } {
+    let c = whole
+    loop () {
+        while c.al < c.ah && c.bl < c.bh && xs[c.al.to_u64()] == ys[c.bl.to_u64()] { c.al += 1; c.bl += 1 }
+        while c.al < c.ah && c.bl < c.bh && xs[(c.ah - 1).to_u64()] == ys[(c.bh - 1).to_u64()] { c.ah -= 1; c.bh -= 1 }
+        if c.al == c.ah {
+            if c.bl < c.bh { s.found.push(Found { second: true, from: c.bl.to_u64(), to: c.bh.to_u64() }) }
+            return
+        }
+        if c.bl == c.bh {
+            s.found.push(Found { second: false, from: c.al.to_u64(), to: c.ah.to_u64() })
+            return
+        }
+        let m = middle(xs, ys, c, mut s, shortest, threads)
+        let first = Box { al: c.al, ah: m.x, bl: c.bl, bh: m.y }
+        let rest = Box { al: m.x, ah: c.ah, bl: m.y, bh: c.bh }
+        if threads && m.steps >= DEEP {
+            // both halves are likely to be deep too, and have nothing to do with each other
+            let (p, q) = all { search_apart(xs, ys, first, shortest), search_apart(xs, ys, rest, shortest) }
+            s.found.append_copy(p)
+            s.found.append_copy(q)
+            return
+        }
+        search(xs, ys, first, mut s, shortest, threads)
+        c = rest
+        continue()
+    }
+}
+
+fn search_apart(xs: [u64], ys: [u64], c: Box, shortest: bool) -> Vec<Found> needs { std.tasks.Tasks } {
+    let s = Search { ahead: [], back: [], found: [] }
+    search(xs, ys, c, mut s, shortest, true)
+    let Search { found, .. } = move s
+    found
 }
 
 fn same_line(text: [u8], starts: [u32], i: u64, j: u64) -> bool {
@@ -885,7 +1012,9 @@ struct Flags { a: Vec<u8>, b: Vec<u8> }
 /// Finds what changed, going by the hashes alone.
 fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) -> Flags needs { std.tasks.Tasks } {
     let f = Flags { a: Vec.zeroed_u8(x.len()), b: Vec.zeroed_u8(y.len()) }
-    let s = Search { xs: [], ys: [], x_out: [], y_out: [], ahead: [], back: [], shortest }
+    // the lines that are left out of each file
+    let x_out: Vec<u32> = []
+    let y_out: Vec<u32> = []
     if !shortest {
         let alone = quick_pairs(x, y)
         let wanted: Vec<u64> = []
@@ -898,21 +1027,21 @@ fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) 
             c.scan(y, true)
             let known = wanted.len()
             reach *= 4
-            s.x_out = left_out(x, alone.a, c, false, mut wanted, reach)
-            s.y_out = left_out(y, alone.b, c, true, mut wanted, reach)
+            x_out = left_out(x, alone.a, c, false, mut wanted, reach)
+            y_out = left_out(y, alone.b, c, true, mut wanted, reach)
             if wanted.len() == known { break }
             continue()
         }
     }
-    for k in s.x_out { f.a[k.to_u64()] = 1 }
-    for k in s.y_out { f.b[k.to_u64()] = 1 }
-    s.xs = move x
-    s.ys = move y
-    take_out(mut s.xs, s.x_out)
-    take_out(mut s.ys, s.y_out)
-    let n = s.xs.len().to_i64()
-    let m = s.ys.len().to_i64()
-    search(mut s, mut f, 0, n, 0, m)
+    for k in x_out { f.a[k.to_u64()] = 1 }
+    for k in y_out { f.b[k.to_u64()] = 1 }
+    let xs = move x
+    let ys = move y
+    take_out(mut xs, x_out)
+    take_out(mut ys, y_out)
+    let s = Search { ahead: [], back: [], found: [] }
+    search(xs, ys, Box { al: 0, ah: xs.len().to_i64(), bl: 0, bh: ys.len().to_i64() }, mut s, shortest, true)
+    for k in s.found { if k.second { mark(mut f.b, y_out, k.from, k.to) } else { mark(mut f.a, x_out, k.from, k.to) } }
     slide(a.text, a.starts, mut f.a, f.b)
     slide(b.text, b.starts, mut f.b, f.a)
     f
