@@ -1,0 +1,350 @@
+/// The short way for files that are mostly the same.
+///
+/// Comparing bytes finds the places that differ. Around each of them some lines are kept, and the
+/// equal text in between becomes a single stand-in, the same one in both files. Such a pair of short
+/// lists has the same answer as the whole files, as long as nothing in the search gets to a stand-in
+/// except by pairing it with its twin: a search that never sees the lines behind it can't depend on
+/// them. Where that happens, or the files differ too much, the answer is `.None`, and the whole files
+/// are compared.
+namespace bdiff.edit
+
+/// Lines kept on each side of a place that differs, besides the context.
+const KEPT: u64 = 100
+/// More places than this are too many.
+const PLACES: u64 = 2000
+
+/// Stand-ins have hashes from here on. A real line with such a hash only costs a detour.
+const STAND_IN: u64 = 0xFFFFFFFF00000000
+
+@inline(always)
+fn is_stand_in(h: u64) -> bool { h >= STAND_IN }
+
+/// A stand-in at line `at` of a list, for `lines` real ones.
+@derive(Copy)
+pub struct Skip { pub at: u64, pub lines: u64 }
+
+/// Text behind a stand-in, by its place in the first file.
+@derive(Copy)
+struct Gap { from: u64, to: u64, at_a: u64, at_b: u64 }
+
+struct Short {
+    a_starts: Vec<u32>
+    a: Vec<u64>
+    b_starts: Vec<u32>
+    b: Vec<u64>
+    alone: Alone
+    gaps: Vec<Gap>
+}
+
+/// Hashes the part of a line that counts.
+fn hash_line(text: [u8], from: u64, to: u64, g: Ignore, mut key: Vec<u8>) -> u64 {
+    if g.nothing() { return hash(text, from, to) }
+    key.clear()
+    let ended = text[to - 1] == '\n'
+    push_key(mut key, text[from..if ended { to - 1 } else { to }], ended, g)
+    hash(key, 0, key.len())
+}
+
+/// Where the line at `at` ends.
+fn line_end(text: [u8], at: u64, to: u64) -> u64 { std.num.min(std.bytes.find_byte(text, at, to, '\n') + 1, to) }
+
+/// Adds the lines of `text[from..to]`, at most `most` of them. Where it stopped.
+fn add_lines(text: [u8], from: u64, to: u64, most: u64, g: Ignore, mut key: Vec<u8>, mut starts: Vec<u32>, mut hashes: Vec<u64>) -> u64 {
+    let at = from
+    let n: u64 = 0
+    while at < to && n < most {
+        let end = line_end(text, at, to)
+        starts.push(at.to_u32())
+        hashes.push(hash_line(text, at, end, g, mut key))
+        at = end
+        n += 1
+    }
+    at
+}
+
+/// Adds a stretch that is the same in both files: its first and last lines and a stand-in between.
+fn Short.add_same(mut s: Short, a: [u8], from: u64, to: u64, b_from: u64, kept: u64, g: Ignore, mut key: Vec<u8>) {
+    let first = s.a.len()
+    let at = add_lines(a, from, to, kept, g, mut key, mut s.a_starts, mut s.a)
+    // back over the last lines
+    let back = to
+    let n: u64 = 0
+    while back > at && n < kept {
+        back -= 1
+        while back > at && a[back - 1] != '\n' { back -= 1 }
+        n += 1
+    }
+    // a stand-in for one line would look like that line
+    if back > at && line_end(a, at, back) < back {
+        let mark = STAND_IN + s.gaps.len()
+        s.a_starts.push(at.to_u32())
+        s.a.push(mark)
+        s.gaps.push(Gap { from: at, to: back, at_a: s.a.len() - 1, at_b: s.b.len() + s.a.len() - 1 - first })
+        at = back
+    }
+    add_lines(a, at, to, std.u64.MAX, g, mut key, mut s.a_starts, mut s.a)
+    for i in first..s.a.len() {
+        s.b_starts.push((s.a_starts[i].to_u64() - from + b_from).to_u32())
+        s.b.push(s.a[i])
+    }
+}
+
+/// How far the lines from `p` and `q` on are the same, in whole lines.
+fn same_lines_from(a: [u8], p: u64, a_end: u64, b: [u8], q: u64, b_end: u64) -> u64 needs { std.tasks.Tasks } {
+    let k = same_start(a[p..a_end], b[q..b_end])
+    if p + k == a_end && q + k == b_end { return k }
+    while k > 0 && a[p + k - 1] != '\n' { k -= 1 }
+    k
+}
+
+/// The short lists for `a[head..a_end]` and `b[head..b_end]`.
+fn shorten(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, kept: u64, g: Ignore) -> Option<Short> needs { std.tasks.Tasks } {
+    let s = Short { a_starts: [], a: [], b_starts: [], b: [], alone: Alone { a: [], b: [] }, gaps: [] }
+    let key: Vec<u8> = []
+    let p = head
+    let q = head
+    let places: u64 = 0
+    let wide: u64 = 0
+    // the lines right after a place that differs
+    let xs: Vec<u64> = []
+    let ys: Vec<u64> = []
+    let xe: Vec<u32> = []
+    let ye: Vec<u32> = []
+    while p < a_end && q < b_end {
+        let same = same_lines_from(a, p, a_end, b, q, b_end)
+        if same > 0 {
+            s.add_same(a, p, p + same, q, kept, g, mut key)
+            p += same
+            q += same
+            if p == a_end || q == b_end { break }
+        }
+        places += 1
+        if places > PLACES { return .None }
+        // on to the next two lines in a row that are equal
+        let found = (std.u64.MAX, 0u64)
+        for window in [26u64, 300] {
+            if window == 300 { wide += 1 }
+            if wide > 50 { return .None }
+            xs.clear()
+            ys.clear()
+            xe.clear()
+            ye.clear()
+            let x_to = add_lines(a, p, a_end, window, g, mut key, mut xe, mut xs)
+            let y_to = add_lines(b, q, b_end, window, g, mut key, mut ye, mut ys)
+            xe.push(x_to.to_u32())
+            ye.push(y_to.to_u32())
+            // the end of a window isn't the end of a file
+            found = pair_near(xs, x_to == a_end, ys, y_to == b_end, if window == 26 { 25 } else { 300 })
+            if found.0 != std.u64.MAX { break }
+        }
+        if found.0 == std.u64.MAX {
+            if xe[xe.len() - 1].to_u64() != a_end || ye[ye.len() - 1].to_u64() != b_end { return .None }
+            break
+        }
+        for k in 0..found.0 {
+            s.alone.a.push(s.a.len().to_u32())
+            s.a_starts.push(xe[k])
+            s.a.push(xs[k])
+        }
+        for k in 0..found.1 {
+            s.alone.b.push(s.b.len().to_u32())
+            s.b_starts.push(ye[k])
+            s.b.push(ys[k])
+        }
+        p = xe[found.0].to_u64()
+        q = ye[found.1].to_u64()
+        // equal but for what is ignored: pair them here, the bytes differ
+        while p < a_end && q < b_end {
+            let e = line_end(a, p, a_end)
+            let f = line_end(b, q, b_end)
+            if g.nothing() || (e - p == f - q && std.bytes.eq(a[p..e], b[q..f])) { break }
+            let h = hash_line(a, p, e, g, mut key)
+            if h != hash_line(b, q, f, g, mut key) { break }
+            s.a_starts.push(p.to_u32())
+            s.a.push(h)
+            s.b_starts.push(q.to_u32())
+            s.b.push(h)
+            p = e
+            q = f
+        }
+    }
+    // what is left of one file, if it isn't much
+    let i = s.a.len()
+    if add_lines(a, p, a_end, 4000, g, mut key, mut s.a_starts, mut s.a) != a_end { return .None }
+    for k in i..s.a.len() { s.alone.a.push(k.to_u32()) }
+    let j = s.b.len()
+    if add_lines(b, q, b_end, 4000, g, mut key, mut s.b_starts, mut s.b) != b_end { return .None }
+    for k in j..s.b.len() { s.alone.b.push(k.to_u32()) }
+    s.a_starts.push(a_end.to_u32())
+    s.b_starts.push(b_end.to_u32())
+    .Some(move s)
+}
+
+/// The nearest two lines in a row that are equal, as lines to skip on each side. At the end of a
+/// file one line is enough.
+fn pair_near(x: [u64], x_ends: bool, y: [u64], y_ends: bool, most: u64) -> (u64, u64) {
+    for d in 0..most {
+        for s in 0..d + 1 {
+            let t = d - s
+            if s >= x.len() || t >= y.len() || x[s] != y[t] { continue }
+            let last = (s + 1 == x.len() && x_ends) || (t + 1 == y.len() && y_ends)
+            if last || (s + 1 < x.len() && t + 1 < y.len() && x[s + 1] == y[t + 1]) { return (s, t) }
+        }
+    }
+    (std.u64.MAX, 0)
+}
+
+/// A piece of the text behind stand-in `gap`.
+@derive(Copy)
+struct Part { gap: u64, from: u64, to: u64 }
+
+/// Counts the wanted lines that begin in a part, for both files at once, and all lines of the part.
+fn count_part(c: Counts, text: [u8], p: Part, first: bool, g: Ignore, shared: bool) -> u64 {
+    let key: Vec<u8> = []
+    let at = p.from
+    // a line that began before belongs to the part before
+    if !first && text[at - 1] != '\n' { at = line_end(text, at, text.len()) }
+    let n: u64 = 0
+    let start = at
+    if g.nothing() {
+        // the line feeds of 32 bytes at a time
+        while at < text.len() && start < p.to {
+            let found = feeds(text, at, text.len())
+            while found != 0 && start < p.to {
+                let end = at + found.trailing_zeros().to_u64() + 1
+                c.note(hash(text, start, end), shared)
+                n += 1
+                start = end
+                found = found & (found - 1)
+            }
+            at += 32
+        }
+        return n
+    }
+    while start < p.to {
+        let end = line_end(text, start, text.len())
+        c.note(hash_line(text, start, end, g, mut key), shared)
+        n += 1
+        start = end
+    }
+    n
+}
+
+/// One line that is in both files.
+@inline(always)
+fn Counts.note(c: Counts, h: u64, shared: bool) {
+    let at = c.slot(h)
+    if at == std.u64.MAX { return }
+    c.bump(c.in_a, at, shared)
+    c.bump(c.in_b, at, shared)
+}
+
+@inline(always)
+fn Counts.bump(c: Counts, n: [std.sync.Atomic<u32>], at: u64, shared: bool) {
+    let seen = n[at].load(.Relaxed)
+    if seen > c.enough { return }
+    if shared {
+        let _ = n[at].fetch_add(1, .Relaxed)
+        return
+    }
+    n[at].store(seen + 1, .Relaxed)
+}
+
+/// Compares the short way. `.None` when that isn't certain to give the same answer.
+fn compare_short(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, shortest: bool, g: Ignore, keep: u64) -> Option<Script> needs { std.tasks.Tasks } {
+    let .Some(s) = shorten(a, a_end, b, b_end, head, KEPT + keep, g) else { return .None }
+    let parts: Vec<Part> = []
+    for i in 0..s.gaps.len() {
+        let gap = s.gaps[i]
+        for k in pieces(gap.to - gap.from, PIECE) { parts.push(Part { gap: i, from: gap.from + k, to: std.num.min(gap.from + k + PIECE, gap.to) }) }
+    }
+    let hidden: u64 = 0
+    for gap in s.gaps { hidden += gap.to - gap.from }
+    let reach: u64 = 4
+    let wanted: Vec<u64> = []
+    if !shortest {
+        for k in s.alone.a { for z in k.to_u64()..std.num.min(k.to_u64() + reach, s.a.len()) { wanted.push(s.a[z]) } }
+        for k in s.alone.b { for z in k.to_u64()..std.num.min(k.to_u64() + reach, s.b.len()) { wanted.push(s.b[z]) } }
+    }
+    // the limit for frequent lines depends on how many there are, which this count tells: count far enough
+    let c = Counts.of(wanted, often((a_end - head) + (b_end - head)))
+    c.scan_part(s.a, false, false)
+    c.scan_part(s.b, true, false)
+    let lines: Vec<u64> = Vec.filled(s.gaps.len(), 0u64)
+    if hidden < LARGE {
+        for p in parts { lines[p.gap] += count_part(c, a[..s.gaps[p.gap].to], p, p.from == s.gaps[p.gap].from, g, false) }
+    } else {
+        let gaps: [Gap] = s.gaps
+        let counts = std.tasks.par_map_dynamic(parts, 1) { p => count_part(c, a[..gaps[p.gap].to], p, p.from == gaps[p.gap].from, g, true) }
+        for i in 0..parts.len() { lines[parts[i].gap] += counts[i] }
+    }
+    let more: u64 = 0
+    for n in lines { more += n - 1 }
+    let x_out: Vec<u32> = []
+    let y_out: Vec<u32> = []
+    if !shortest {
+        let rounds: Vec<Counts> = [move c]
+        let missing: Vec<u64> = []
+        x_out = left_out(s.a, s.a.len() + more, s.alone.a, rounds, false, mut missing, 1)
+        y_out = left_out(s.b, s.b.len() + more, s.alone.b, rounds, true, mut missing, 1)
+        if missing.len() > 0 { return .None }
+    }
+    let fa: Vec<u8> = Vec.zeroed_u8(s.a.len())
+    let fb: Vec<u8> = Vec.zeroed_u8(s.b.len())
+    for k in x_out { fa[k.to_u64()] = 1 }
+    for k in y_out { fb[k.to_u64()] = 1 }
+    let xs = s.a.clone()
+    let ys = s.b.clone()
+    take_out(mut xs, x_out)
+    take_out(mut ys, y_out)
+    let work = Search { ahead: [], back: [], found: [], touched: false, short: true }
+    search(xs, ys, Box { al: 0, ah: xs.len().to_i64(), bl: 0, bh: ys.len().to_i64() }, mut work, shortest, false)
+    if work.touched { return .None }
+    for k in work.found {
+        if k.second { mark(mut fb, y_out, k.from, k.to) } else { mark(mut fa, x_out, k.from, k.to) }
+    }
+    if !slide_short(s.a, mut fa, fb) || !slide_short(s.b, mut fb, fa) { return .None }
+    // the lines paired in the end have to be equal beyond their hashes
+    let i: u64 = 0
+    let j: u64 = 0
+    let p: Vec<u8> = []
+    let q: Vec<u8> = []
+    loop () {
+        while i < fa.len() && fa[i] == 1 { i += 1 }
+        while j < fb.len() && fb[j] == 1 { j += 1 }
+        if i == fa.len() || j == fb.len() {
+            if i != fa.len() || j != fb.len() { return .None }
+            break
+        }
+        if s.a[i] != s.b[j] { return .None }
+        if !is_stand_in(s.a[i]) {
+            let x = a[s.a_starts[i].to_u64()..s.a_starts[i + 1].to_u64()]
+            let y = b[s.b_starts[j].to_u64()..s.b_starts[j + 1].to_u64()]
+            if !std.bytes.eq(x, y) {
+                if g.nothing() { return .None }
+                p.clear()
+                q.clear()
+                hash_line(x, 0, x.len(), g, mut p)
+                hash_line(y, 0, y.len(), g, mut q)
+                if !std.bytes.eq(p, q) { return .None }
+            }
+        }
+        i += 1
+        j += 1
+        continue()
+    }
+    let skips_a = [Skip { at: s.gaps[k].at_a, lines: lines[k] } for k in 0..lines.len()]
+    let skips_b = [Skip { at: s.gaps[k].at_b, lines: lines[k] } for k in 0..lines.len()]
+    let Short { a_starts, b_starts, .. } = move s
+    .Some(Script { a: Side { starts: move a_starts, changed: move fa, skips: move skips_a }, b: Side { starts: move b_starts, changed: move fb, skips: move skips_b }, before: count_lines(a[0..head]) })
+}
+
+/// `slide` for short lists. Whether it stayed away from the stand-ins.
+fn slide_short(hashes: [u64], mut flags: Vec<u8>, other: [u8]) -> bool {
+    let near = false
+    slide(mut flags, other) { i, j =>
+        if is_stand_in(hashes[i]) || is_stand_in(hashes[j]) { near = true }
+        hashes[i] == hashes[j]
+    }
+    !near
+}

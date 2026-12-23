@@ -209,15 +209,19 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
     let before: u64 = 0
     let starts_a: Vec<u32> = [0]
     let starts_b: Vec<u32> = [0]
+    let skips_a: Vec<bdiff.edit.Skip> = []
+    let skips_b: Vec<bdiff.edit.Skip> = []
     if !same {
         let s = bdiff.edit.compare(x, y, head, r.o.minimal, g, context)
         list = bdiff.print.changes(s)
         let bdiff.edit.Script { a: side_a, b: side_b, before: lines_before } = move s
-        let bdiff.edit.Side { starts: sa, .. } = move side_a
-        let bdiff.edit.Side { starts: sb, .. } = move side_b
+        let bdiff.edit.Side { starts: sa, skips: ka, .. } = move side_a
+        let bdiff.edit.Side { starts: sb, skips: kb, .. } = move side_b
         before = lines_before
         starts_a = move sa
         starts_b = move sb
+        skips_a = move ka
+        skips_b = move kb
     }
     if !r.o.blank_lines {
         list.retain() { c =>
@@ -233,8 +237,8 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
         return status
     }
     if list.len() > 0 || (all && !binary) {
-        let p = bdiff.print.Lines { starts: move starts_a, before }
-        let q = bdiff.print.Lines { starts: move starts_b, before }
+        let p = bdiff.print.Lines { starts: move starts_a, before, skips: move skips_a }
+        let q = bdiff.print.Lines { starts: move starts_b, before, skips: move skips_b }
         if context > 0 {
             p.add_after(x, context)
             q.add_after(y, context)

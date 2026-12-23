@@ -32,7 +32,15 @@ pub fn changes(s: bdiff.edit.Script) -> Vec<Change> {
 }
 
 /// Where lines of a file start, and how many come before the first one listed.
-pub struct Lines { pub starts: Vec<u32>, pub before: u64 }
+/// A listed line can stand for many, `skips` says which.
+pub struct Lines { pub starts: Vec<u32>, pub before: u64, pub skips: Vec<bdiff.edit.Skip> }
+
+/// How many lines of the file come before listed line `i`.
+fn Lines.number(l: Lines, i: u64) -> u64 {
+    let n = l.before + i
+    for s in l.skips { if s.at < i { n += s.lines - 1 } }
+    n
+}
 
 /// Lists up to `count` more lines at the end.
 pub fn Lines.add_after(mut l: Lines, text: [u8], count: u64) {
@@ -59,6 +67,7 @@ pub fn Lines.add_before(mut l: Lines, text: [u8], count: u64) -> u64 {
     early.append_copy(l.starts)
     l.starts = move early
     l.before -= n
+    for s in mut l.skips { s.at += n }
     n
 }
 
@@ -101,9 +110,9 @@ pub fn normal(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [Ch
     for c in list {
         to.settle()
         colored(mut to.bytes, color, CYAN)
-        range(mut to.bytes, x.before + c.a_from, x.before + c.a_to)
+        range(mut to.bytes, x.number(c.a_from), x.number(c.a_to))
         to.bytes.push_byte(if c.a_from == c.a_to { 'a' } else if c.b_from == c.b_to { 'd' } else { 'c' })
-        range(mut to.bytes, y.before + c.b_from, y.before + c.b_to)
+        range(mut to.bytes, y.number(c.b_from), y.number(c.b_to))
         colored(mut to.bytes, color, PLAIN)
         to.bytes.push_byte('\n')
         for i in c.a_from..c.a_to { line(mut to.bytes, a, x, i, "< ", old) }
@@ -117,14 +126,14 @@ pub fn rcs(mut out: std.bytes.Bytes, x: Lines, b: [u8], y: Lines, list: [Change]
     for c in list {
         if c.a_from < c.a_to {
             out.push_byte('d')
-            out.push_u64(x.before + c.a_from + 1)
+            out.push_u64(x.number(c.a_from) + 1)
             out.push_byte(' ')
             out.push_u64(c.a_to - c.a_from)
             out.push_byte('\n')
         }
         if c.b_from < c.b_to {
             out.push_byte('a')
-            out.push_u64(x.before + c.a_to)
+            out.push_u64(x.number(c.a_to))
             out.push_byte(' ')
             out.push_u64(c.b_to - c.b_from)
             out.push_byte('\n')
@@ -202,9 +211,9 @@ pub fn unified(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [C
         if !functions { to.settle() }
         colored(mut to.bytes, color, CYAN)
         to.bytes.push_str("@@ -")
-        span(mut to.bytes, x.before + k.a_from, k.a_to - k.a_from)
+        span(mut to.bytes, x.number(k.a_from), k.a_to - k.a_from)
         to.bytes.push_str(" +")
-        span(mut to.bytes, y.before + k.b_from, k.b_to - k.b_from)
+        span(mut to.bytes, y.number(k.b_from), k.b_to - k.b_from)
         to.bytes.push_str(" @@")
         colored(mut to.bytes, color, PLAIN)
         if functions { function_line(mut to.bytes, a, x.starts[k.a_from].to_u64(), mut f) }
@@ -248,7 +257,7 @@ pub fn context(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, l
         out.push_str("***************")
         if functions { function_line(mut out, a, x.starts[k.a_from].to_u64(), mut f) }
         out.push_str("\n*** ")
-        context_range(mut out, x.before + k.a_from, x.before + k.a_to)
+        context_range(mut out, x.number(k.a_from), x.number(k.a_to))
         out.push_str(" ****\n")
         let goes = false
         let comes = false
@@ -267,7 +276,7 @@ pub fn context(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, l
             for z in i..k.a_to { line(mut out, a, x, z, "  ", "") }
         }
         out.push_str("--- ")
-        context_range(mut out, y.before + k.b_from, y.before + k.b_to)
+        context_range(mut out, y.number(k.b_from), y.number(k.b_to))
         out.push_str(" ----\n")
         if comes {
             let i = k.b_from
@@ -316,7 +325,7 @@ pub fn ed(mut out: std.bytes.Bytes, x: Lines, b: [u8], y: Lines, list: [Change])
     while n > 0 {
         n -= 1
         let c = list[n]
-        range(mut out, x.before + c.a_from, x.before + c.a_to)
+        range(mut out, x.number(c.a_from), x.number(c.a_to))
         out.push_str(if c.a_from == c.a_to { "a\n" } else if c.b_from == c.b_to { "d\n" } else { "c\n" })
         let open = c.b_from < c.b_to
         for i in c.b_from..c.b_to {

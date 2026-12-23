@@ -12,11 +12,14 @@ namespace bdiff.edit
 pub struct Side {
     /// Where each line starts, and after them where the last one ends.
     pub starts: Vec<u32>
-    /// Equal lines have equal hashes, in both files.
-    hashes: Vec<u64>
     /// 1 for a line that isn't in the other file.
     pub changed: Vec<u8>
+    /// Which of these lines stand for many, see brief.blood.
+    pub skips: Vec<Skip>
 }
+
+/// The lines of a text, and a hash of each. Equal lines have equal hashes, in both files.
+struct Hashed { starts: Vec<u32>, hashes: Vec<u64> }
 
 pub struct Script {
     pub a: Side
@@ -152,7 +155,7 @@ fn feeds(text: [u8], at: u64, to: u64) -> u32 {
 }
 
 /// Splits `text[from..to]` into lines and hashes them.
-fn lines_of(text: [u8], from: u64, to: u64) -> Side needs { std.tasks.Tasks } {
+fn lines_of(text: [u8], from: u64, to: u64) -> Hashed needs { std.tasks.Tasks } {
     if to - from >= LARGE { return lines_of_large(text, from, to) }
     let guess = (to - from) / 24 + 16
     let starts: Vec<u32> = Vec.with_capacity(guess)
@@ -175,12 +178,12 @@ fn lines_of(text: [u8], from: u64, to: u64) -> Side needs { std.tasks.Tasks } {
         hashes.push(hash(text, start, to))
     }
     starts.push(to.to_u32())
-    Side { starts: move starts, hashes: move hashes, changed: [] }
+    Hashed { starts: move starts, hashes: move hashes }
 }
 
 /// The same on several threads: count the line feeds of each piece, then every thread knows which
 /// lines are its own.
-fn lines_of_large(text: [u8], from: u64, to: u64) -> Side needs { std.tasks.Tasks } {
+fn lines_of_large(text: [u8], from: u64, to: u64) -> Hashed needs { std.tasks.Tasks } {
     let counts = std.tasks.par_map_dynamic(pieces(to - from, PIECE), 1) { p => std.bytes.count_byte(text[from + p..std.num.min(from + p + PIECE, to)], '\n') }
     // how many line feeds come before each piece
     let sums: Vec<u64> = [0]
@@ -221,7 +224,7 @@ fn lines_of_large(text: [u8], from: u64, to: u64) -> Side needs { std.tasks.Task
         if i < out.len() { out[i] = to.to_u32() }
     }
     let hashes = hash_lines(text, starts)
-    Side { starts: move starts, hashes: move hashes, changed: [] }
+    Hashed { starts: move starts, hashes: move hashes }
 }
 
 fn hash_lines(text: [u8], starts: [u32]) -> Vec<u64> needs { std.tasks.Tasks } {
@@ -511,11 +514,11 @@ fn often(n: u64) -> u32 {
 }
 
 /// The lines left out of the search, in order: those without a partner in the other file, and
-/// frequent ones among them. `alone` has every line that could be without one. Lines whose count is
+/// frequent ones among them. `real` is how many lines the file has. `alone` has every line that could be without one. Lines whose count is
 /// missing go to `more`.
-fn left_out(d: [u64], alone: [u32], c: [Counts], second: bool, mut more: Vec<u64>, reach: u64) -> Vec<u32> {
+fn left_out(d: [u64], real: u64, alone: [u32], c: [Counts], second: bool, mut more: Vec<u64>, reach: u64) -> Vec<u32> {
     let out: Vec<u32> = []
-    let limit = often(d.len())
+    let limit = often(real)
     let run: Vec<u8> = []
     let next: u64 = 0
     for k in alone {
@@ -615,7 +618,14 @@ fn frequent_in_run(mut out: Vec<u8>, from: u64, to: u64, frequent: u64) {
 struct Found { second: bool, from: u64, to: u64 }
 
 /// How far each diagonal was reached from either corner, and what was found so far.
-struct Search { ahead: Vec<i32>, back: Vec<i32>, found: Vec<Found> }
+struct Search {
+    ahead: Vec<i32>
+    back: Vec<i32>
+    found: Vec<Found>
+    /// Whether the lists are short ones, and whether the search got to a stand-in or went too deep.
+    short: bool
+    touched: bool
+}
 
 /// Marks lines as changed. `from..to` counts without the lines in `out`.
 fn mark(mut changed: Vec<u8>, out: [u32], from: u64, to: u64) {
@@ -714,6 +724,10 @@ fn middle(xs: [u64], ys: [u64], c: Box, mut s: Search, shortest: bool, threads: 
     let both: Vec<i32> = []
     loop () {
         // `d` steps are done on both sides, and the two haven't met
+        if s.short && d > 0 {
+            s.touched = true
+            return Split { x: c.al, y: c.bl, steps: d }
+        }
         if d >= DEEPEST && !shortest { return furthest(c, s.ahead, s.back, zero, f, b, d) }
         if d == room {
             widen(mut s.ahead, (room * 3).to_u64())
@@ -751,15 +765,21 @@ fn middle(xs: [u64], ys: [u64], c: Box, mut s: Search, shortest: bool, threads: 
         }
         if careful {
             for i in 1..BLOCK + 1 {
+                if s.short && stopped_at_stand_in(xs, ys, s.ahead, s.back, zero, f, b, c) {
+                    s.touched = true
+                    return Split { x: c.al, y: c.bl, steps: d }
+                }
                 f.step(mut s.ahead.view_of_mut(), zero, least, most, -1)
                 let hit = forward(xs, ys, mut s.ahead.view_of_mut(), s.back, zero, f, if odd { b } else { Band { lo: 1, hi: 0 } }, c.ah, c.bh)
                 if hit != std.i64.MIN {
+                    if s.short && stopped_at_stand_in(xs, ys, s.ahead, s.back, zero, f, b, c) { s.touched = true }
                     let x = s.ahead[(hit + zero).to_u64()].to_i64()
                     return Split { x, y: x - hit, steps: d + i }
                 }
                 b.step(mut s.back.view_of_mut(), zero, least, most, FAR)
                 hit = backward(xs, ys, s.ahead, mut s.back.view_of_mut(), zero, b, if odd { Band { lo: 1, hi: 0 } } else { f }, c.al, c.bl)
                 if hit != std.i64.MIN {
+                    if s.short && stopped_at_stand_in(xs, ys, s.ahead, s.back, zero, f, b, c) { s.touched = true }
                     let x = s.back[(hit + zero).to_u64()].to_i64()
                     return Split { x, y: x - hit, steps: d + i }
                 }
@@ -768,6 +788,27 @@ fn middle(xs: [u64], ys: [u64], c: Box, mut s: Search, shortest: bool, threads: 
         d += BLOCK
         continue()
     }
+}
+
+/// Whether a search ended a run of equal lines at a stand-in. That isn't on the stand-in's own
+/// diagonal, where the run would have gone on, so the lines behind it would matter.
+@overflow(wrap)
+fn stopped_at_stand_in(xs: [u64], ys: [u64], ahead: [i32], back: [i32], zero: i64, f: Band, b: Band, c: Box) -> bool {
+    let k = f.lo
+    while k <= f.hi {
+        let x = ahead[(k + zero).to_u64()].to_i64()
+        let y = x - k
+        if (x < c.ah && x >= 0 && is_stand_in(xs[x.to_u64()])) || (y < c.bh && y >= 0 && is_stand_in(ys[y.to_u64()])) { return true }
+        k += 2
+    }
+    k = b.lo
+    while k <= b.hi {
+        let x = back[(k + zero).to_u64()].to_i64()
+        let y = x - k
+        if (x > c.al && x <= c.ah && is_stand_in(xs[(x - 1).to_u64()])) || (y > c.bl && y <= c.bh && is_stand_in(ys[(y - 1).to_u64()])) { return true }
+        k += 2
+    }
+    false
 }
 
 /// The point furthest from its corner, seen from either side.
@@ -905,14 +946,17 @@ fn search(xs: [u64], ys: [u64], whole: Box, mut s: Search, shortest: bool, threa
         c.ah -= tail
         c.bh -= tail
         if c.al == c.ah {
+            if s.short { for h in ys[c.bl.to_u64()..c.bh.to_u64()] { if is_stand_in(h) { s.touched = true } } }
             if c.bl < c.bh { s.found.push(Found { second: true, from: c.bl.to_u64(), to: c.bh.to_u64() }) }
             return
         }
         if c.bl == c.bh {
+            if s.short { for h in xs[c.al.to_u64()..c.ah.to_u64()] { if is_stand_in(h) { s.touched = true } } }
             s.found.push(Found { second: false, from: c.al.to_u64(), to: c.ah.to_u64() })
             return
         }
         let m = middle(xs, ys, c, mut s, shortest, threads)
+        if s.touched { return }
         let first = Box { al: c.al, ah: m.x, bl: c.bl, bh: m.y }
         let rest = Box { al: m.x, ah: c.ah, bl: m.y, bh: c.bh }
         if threads && m.steps >= DEEP {
@@ -929,7 +973,7 @@ fn search(xs: [u64], ys: [u64], whole: Box, mut s: Search, shortest: bool, threa
 }
 
 fn search_apart(xs: [u64], ys: [u64], c: Box, shortest: bool) -> Vec<Found> needs { std.tasks.Tasks } {
-    let s = Search { ahead: [], back: [], found: [] }
+    let s = Search { ahead: [], back: [], found: [], short: false, touched: false }
     search(xs, ys, c, mut s, shortest, true)
     let Search { found, .. } = move s
     found
@@ -944,7 +988,7 @@ fn same_line(text: [u8], starts: [u32], i: u64, j: u64) -> bool {
 
 /// Moves runs of changed lines as far down as equal lines allow, joining runs that meet. A run that
 /// can stand next to a change of the other file goes there instead.
-fn slide(text: [u8], starts: [u32], mut flags: Vec<u8>, other: [u8]) {
+fn slide(mut flags: Vec<u8>, other: [u8], same: |u64, u64| -> bool) {
     let changed = flags.view_of_mut()
     let n = changed.len()
     let m = other.len()
@@ -966,7 +1010,7 @@ fn slide(text: [u8], starts: [u32], mut flags: Vec<u8>, other: [u8]) {
         let beside = std.u64.MAX
         loop () {
             let len = end - start
-            while start > 0 && same_line(text, starts, start - 1, end - 1) {
+            while start > 0 && same(start - 1, end - 1) {
                 start -= 1
                 end -= 1
                 changed[start] = 1
@@ -976,7 +1020,7 @@ fn slide(text: [u8], starts: [u32], mut flags: Vec<u8>, other: [u8]) {
                 while start > 0 && changed[start - 1] == 1 { start -= 1 }
             }
             beside = if (j < m && other[j] == 1) || (j > 0 && other[j - 1] == 1) { end } else { std.u64.MAX }
-            while end < n && same_line(text, starts, start, end) {
+            while end < n && same(start, end) {
                 changed[start] = 0
                 changed[end] = 1
                 start += 1
@@ -1065,8 +1109,8 @@ fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) 
             rounds.push(move c)
             wanted.clear()
             reach *= 4
-            x_out = left_out(x, alone.a, rounds, false, mut wanted, reach)
-            y_out = left_out(y, alone.b, rounds, true, mut wanted, reach)
+            x_out = left_out(x, x.len(), alone.a, rounds, false, mut wanted, reach)
+            y_out = left_out(y, y.len(), alone.b, rounds, true, mut wanted, reach)
         }
     }
     for k in x_out { f.a[k.to_u64()] = 1 }
@@ -1075,11 +1119,11 @@ fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) 
     let ys = move y
     take_out(mut xs, x_out)
     take_out(mut ys, y_out)
-    let s = Search { ahead: [], back: [], found: [] }
+    let s = Search { ahead: [], back: [], found: [], short: false, touched: false }
     search(xs, ys, Box { al: 0, ah: xs.len().to_i64(), bl: 0, bh: ys.len().to_i64() }, mut s, shortest, true)
     for k in s.found { if k.second { mark(mut f.b, y_out, k.from, k.to) } else { mark(mut f.a, x_out, k.from, k.to) } }
-    slide(a.text, a.starts, mut f.a, f.b)
-    slide(b.text, b.starts, mut f.b, f.a)
+    slide(mut f.a, f.b) { i, j => same_line(a.text, a.starts, i, j) }
+    slide(mut f.b, f.a) { i, j => same_line(b.text, b.starts, i, j) }
     f
 }
 
@@ -1123,8 +1167,9 @@ pub fn compare(a: [u8], b: [u8], same: u64, shortest: bool, g: Ignore, keep: u64
         let nl = std.bytes.find_byte(a, a.len() - tail, a.len(), '\n')
         tail = if nl < a.len() { a.len() - nl - 1 } else { 0 }
     }
-    let Side { starts: xs, hashes: xh, .. } = lines_of(a, head, a.len() - tail)
-    let Side { starts: ys, hashes: yh, .. } = lines_of(b, head, b.len() - tail)
+    if compare_short(a, a.len() - tail, b, b.len() - tail, head, shortest, g, keep) is .Some(s) { return s }
+    let Hashed { starts: xs, hashes: xh } = lines_of(a, head, a.len() - tail)
+    let Hashed { starts: ys, hashes: yh } = lines_of(b, head, b.len() - tail)
     let f: Flags = if g.nothing() {
         decide_surely(Keys { text: a, starts: xs }, move xh, Keys { text: b, starts: ys }, move yh, shortest)
     } else {
@@ -1135,5 +1180,5 @@ pub fn compare(a: [u8], b: [u8], same: u64, shortest: bool, g: Ignore, keep: u64
         decide_surely(p.view(), move ph, q.view(), move qh, shortest)
     }
     let Flags { a: fa, b: fb } = move f
-    Script { a: Side { starts: move xs, hashes: [], changed: move fa }, b: Side { starts: move ys, hashes: [], changed: move fb }, before: count_lines(a[0..head]) }
+    Script { a: Side { starts: move xs, changed: move fa, skips: [] }, b: Side { starts: move ys, changed: move fb, skips: [] }, before: count_lines(a[0..head]) }
 }
