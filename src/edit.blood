@@ -1,0 +1,500 @@
+/// Which lines changed: a shortest edit script, and among several the one GNU diff prints.
+///
+/// The comparison is Myers' linear-space algorithm ("An O(ND) Difference Algorithm and Its
+/// Variations", 1986). The paper leaves choices open. docs/choices.md says how GNU's answers to
+/// made-up files settled each of them.
+namespace bdiff.edit
+
+/// The part of a file between the lines both files begin and end with.
+pub struct Side {
+    /// Where each line starts, and after them where the last one ends.
+    pub starts: Vec<u32>
+    /// Equal lines have equal numbers, in both files.
+    pub ids: Vec<u32>
+    /// 1 for a line that isn't in the other file.
+    pub changed: Vec<u8>
+}
+
+pub struct Script {
+    pub a: Side
+    pub b: Side
+    /// Lines before the part that was compared, the same in both files.
+    pub before: u64
+}
+
+/// A search deeper than this splits at the furthest point reached and gives up on the shortest edit.
+const DEEPEST: i64 = 4096
+
+pub fn Side.len(s: Side) -> u64 { s.ids.len() }
+
+/// How many bytes at the end of `a` and `b` are the same, at most `most`.
+fn same_end(a: [u8], b: [u8], most: u64) -> u64 {
+    let n: u64 = 0
+    while n + 32 <= most {
+        let x = std.simd.u8x32.load(a, a.len() - n - 32)
+        let y = std.simd.u8x32.load(b, b.len() - n - 32)
+        let same: u32 = (x == y).bitmask()
+        if same != std.u32.MAX { return n + (same ^ std.u32.MAX).leading_zeros().to_u64() }
+        n += 32
+    }
+    while n < most && a[a.len() - n - 1] == b[b.len() - n - 1] { n += 1 }
+    n
+}
+
+/// The lines of `text[from..to]`.
+fn split(text: [u8], from: u64, to: u64) -> Side {
+    let starts: Vec<u32> = Vec.with_capacity((to - from) / 32 + 2)
+    let at = from
+    while at < to {
+        starts.push(at.to_u32())
+        let end = std.bytes.find_byte(text, at, to, '\n')
+        at = if end < to { end + 1 } else { to }
+    }
+    starts.push(to.to_u32())
+    Side { starts: move starts, ids: [], changed: [] }
+}
+
+@overflow(wrap)
+fn hash(text: [u8], from: u64, to: u64) -> u64 {
+    let h: u64 = 0x9E3779B97F4A7C15 ^ (to - from)
+    let at = from
+    while at + 8 <= to {
+        h = (h ^ std.bytes.load_u64_le(text, at)) * 0xD6E8FEB86659FD93
+        h = h ^ (h >> 32)
+        at += 8
+    }
+    let last: u64 = 0
+    while at < to {
+        last = (last << 8) | text[at].to_u64()
+        at += 1
+    }
+    h = (h ^ last) * 0xD6E8FEB86659FD93
+    h ^ (h >> 29)
+}
+
+/// What of a line counts when two are compared.
+@derive(Copy, Eq)
+pub struct Ignore { pub space: bdiff.Space, pub any_case: bool, pub strip_cr: bool }
+
+pub fn Ignore.nothing(g: Ignore) -> bool { g.space == .All && !g.any_case && !g.strip_cr }
+
+fn is_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
+/// Appends the part of `line` that counts. Its line feed isn't in `line`.
+pub fn push_key(mut out: Vec<u8>, line: [u8], ended: bool, g: Ignore) {
+    let end = line.len()
+    if g.strip_cr && ended && end > 0 && line[end - 1] == '\r' { end -= 1 }
+    if g.space != .All { while end > 0 && is_space(line[end - 1]) { end -= 1 } }
+    let gap = false
+    for i in 0..end {
+        let c = line[i]
+        if is_space(c) && (g.space == .Runs || g.space == .None) {
+            gap = true
+            continue
+        }
+        if gap && g.space == .Runs { out.push(' ') }
+        gap = false
+        out.push(if g.any_case && c >= 'A' && c <= 'Z' { c + 32 } else { c })
+    }
+    // with white space ignored a missing last line feed doesn't count either
+    if ended || g.space != .All { out.push('\n') }
+}
+
+/// Lines seen so far. A slot holds a line's number plus one, `lines` where it was first seen.
+struct Table {
+    slots: Vec<u32>
+    tags: Vec<u32>
+    /// Per number: in which file it was first seen, and where.
+    from: Vec<u32>
+    to: Vec<u32>
+    in_b: Vec<u8>
+}
+
+fn number(mut ids: Vec<u32>, starts: [u32], text: [u8], a: [u8], b: [u8], mut t: Table, second: bool) {
+    let mask = t.slots.len() - 1
+    let n = starts.len() - 1
+    ids.reserve(n)
+    for i in 0..n {
+        let from = starts[i].to_u64()
+        let to = starts[i + 1].to_u64()
+        let h = hash(text, from, to)
+        let tag = (h >> 32).to_u32()
+        let at = h & mask
+        let id: u32 = loop () {
+            let held = t.slots[at]
+            if held == 0 {
+                let fresh = t.from.len().to_u32()
+                t.slots[at] = fresh + 1
+                t.tags[at] = tag
+                t.from.push(from.to_u32())
+                t.to.push(to.to_u32())
+                t.in_b.push(if second { 1 } else { 0 })
+                break fresh
+            }
+            if t.tags[at] == tag {
+                let k = (held - 1).to_u64()
+                let f = t.from[k].to_u64()
+                let e = t.to[k].to_u64()
+                if e - f == to - from {
+                    let same = if t.in_b[k] == 1 { std.bytes.eq(b[f..e], text[from..to]) } else { std.bytes.eq(a[f..e], text[from..to]) }
+                    if same { break held - 1 }
+                }
+            }
+            at = (at + 1) & mask
+            continue()
+        }
+        ids.push(id)
+    }
+}
+
+/// The lines of a side in the form in which they are compared.
+struct Keys { text: Vec<u8>, starts: Vec<u32> }
+
+fn keys(text: [u8], side: Side, g: Ignore) -> Keys {
+    let k = Keys { text: [], starts: [] }
+    let n = side.starts.len() - 1
+    for i in 0..n {
+        let from = side.starts[i].to_u64()
+        let to = side.starts[i + 1].to_u64()
+        k.starts.push(k.text.len().to_u32())
+        let ended = text[to - 1] == '\n'
+        push_key(mut k.text, text[from..if ended { to - 1 } else { to }], ended, g)
+    }
+    k.starts.push(k.text.len().to_u32())
+    k
+}
+
+fn count(ids: [u32], kinds: u64) -> Vec<u32> {
+    let n: Vec<u32> = Vec.filled(kinds, 0u32)
+    for id in ids { n[id.to_u64()] += 1 }
+    n
+}
+
+/// Marks the lines that are left out of the search with something other than 0: 1 where a line isn't in the other file, and
+/// where it is there often but stands among lines that aren't, 2.
+fn leave_out(ids: [u32], other: [u32]) -> Vec<u8> {
+    let n = ids.len()
+    let often: u32 = 5
+    let size = n / 256
+    while size > 0 { often *= 2; size = size / 4 }
+    let out: Vec<u8> = Vec.with_capacity(n)
+    // 0 stays, 1 has no partner, 2 is frequent
+    for id in ids {
+        let c = other[id.to_u64()]
+        out.push(if c == 0 { 1 } else if c > often { 2 } else { 0 })
+    }
+    let i: u64 = 0
+    while i < n {
+        if out[i] != 1 {
+            out[i] = 0
+            i += 1
+            continue
+        }
+        let next = i
+        let frequent: u64 = 0
+        while next < n && out[next] != 0 {
+            if out[next] == 2 { frequent += 1 }
+            next += 1
+        }
+        if frequent > 0 {
+            let end = next
+            while out[end - 1] == 2 {
+                end -= 1
+                frequent -= 1
+                out[end] = 0
+            }
+            if frequent > 0 { frequent_in_run(mut out, i, end, frequent) }
+        }
+        i = next
+    }
+    out
+}
+
+/// Decides about the frequent lines of a run that starts and ends with a line without partner.
+fn frequent_in_run(mut out: Vec<u8>, from: u64, to: u64, frequent: u64) {
+    let len = to - from
+    if frequent * 4 > len {
+        for k in from..to { if out[k] == 2 { out[k] = 0 } }
+        return
+    }
+    // a block of frequent lines stays when it is long for this run
+    let longest: u64 = 1
+    let size = len / 16
+    while size > 0 { longest *= 2; size = size / 4 }
+    let k = from
+    while k < to {
+        let end = k
+        while end < to && out[end] == 2 { end += 1 }
+        if end - k > longest { for z in k..end { out[z] = 3 } }
+        k = if end > k { end } else { k + 1 }
+    }
+    // so do those near either end, up to three lines without partner in a row
+    let row: u64 = 0
+    let d: u64 = 0
+    while d < len && row < 3 {
+        let at = from + d
+        if out[at] == 1 {
+            if d >= 8 { break }
+            row += 1
+        } else {
+            out[at] = 3
+            row = 0
+        }
+        d += 1
+    }
+    row = 0
+    d = 0
+    while d < len && row < 3 {
+        let at = to - 1 - d
+        if out[at] == 1 {
+            if d >= 8 { break }
+            row += 1
+        } else {
+            out[at] = 3
+            row = 0
+        }
+        d += 1
+    }
+    for z in from..to { if out[z] == 3 { out[z] = 0 } }
+}
+
+/// What is searched: the lines that weren't left out, and how far each diagonal was reached.
+struct Search {
+    xs: Vec<u32>
+    ys: Vec<u32>
+    /// The place of each such line in its file.
+    x_at: Vec<u32>
+    y_at: Vec<u32>
+    ahead: Vec<i32>
+    back: Vec<i32>
+    /// Diagonal 0 is at this index.
+    zero: i64
+    shortest: bool
+}
+
+@overflow(wrap)
+fn mark(mut changed: Vec<u8>, at: [u32], from: i64, to: i64) {
+    let i = from
+    while i < to {
+        changed[at[i.to_u64()].to_u64()] = 1
+        i += 1
+    }
+}
+
+const FAR: i32 = 2147483647
+
+@derive(Copy)
+struct Split { x: i64, y: i64 }
+
+/// A point on the way from one corner to the other, found from both ends at once.
+@overflow(wrap)
+fn middle(mut s: Search, al: i64, ah: i64, bl: i64, bh: i64) -> Split {
+    let zero = s.zero
+    let shortest = s.shortest
+    let xs: [u32] = s.xs
+    let ys: [u32] = s.ys
+    let ahead = s.ahead.view_of_mut()
+    let back = s.back.view_of_mut()
+    let least = al - bh
+    let most = ah - bl
+    let f_mid = al - bl
+    let b_mid = ah - bh
+    let f_lo = f_mid
+    let f_hi = f_mid
+    let b_lo = b_mid
+    let b_hi = b_mid
+    let odd = ((f_mid - b_mid) & 1) != 0
+    ahead[(f_mid + zero).to_u64()] = al.to_i32()
+    back[(b_mid + zero).to_u64()] = ah.to_i32()
+    let d: i64 = 1
+    loop () {
+        if f_lo > least { f_lo -= 1; ahead[(f_lo - 1 + zero).to_u64()] = -1 } else { f_lo += 1 }
+        if f_hi < most { f_hi += 1; ahead[(f_hi + 1 + zero).to_u64()] = -1 } else { f_hi -= 1 }
+        let k = f_hi
+        while k >= f_lo {
+            let at = (k + zero).to_u64()
+            let lo = ahead[at - 1].to_i64()
+            let hi = ahead[at + 1].to_i64()
+            let x = if lo < hi { hi } else { lo + 1 }
+            let y = x - k
+            while x < ah && y < bh && xs[x.to_u64()] == ys[y.to_u64()] { x += 1; y += 1 }
+            ahead[at] = x.to_i32()
+            if odd && b_lo <= k && k <= b_hi && back[at].to_i64() <= x { return Split { x, y } }
+            k -= 2
+        }
+        if b_lo > least { b_lo -= 1; back[(b_lo - 1 + zero).to_u64()] = FAR } else { b_lo += 1 }
+        if b_hi < most { b_hi += 1; back[(b_hi + 1 + zero).to_u64()] = FAR } else { b_hi -= 1 }
+        k = b_hi
+        while k >= b_lo {
+            let at = (k + zero).to_u64()
+            let lo = back[at - 1].to_i64()
+            let hi = back[at + 1].to_i64()
+            let x = if lo < hi { lo } else { hi - 1 }
+            let y = x - k
+            while x > al && y > bl && xs[(x - 1).to_u64()] == ys[(y - 1).to_u64()] { x -= 1; y -= 1 }
+            back[at] = x.to_i32()
+            if !odd && f_lo <= k && k <= f_hi && x <= ahead[at].to_i64() { return Split { x, y } }
+            k -= 2
+        }
+        if d >= DEEPEST && !shortest {
+            // the point furthest from its corner, seen from either side
+            let f_best: i64 = -1
+            let f_x: i64 = 0
+            k = f_hi
+            while k >= f_lo {
+                let x = std.num.min(ahead[(k + zero).to_u64()].to_i64(), std.num.min(ah, bh + k))
+                if x >= al && x - k >= bl && x + x - k > f_best { f_best = x + x - k; f_x = x }
+                k -= 2
+            }
+            let b_best: i64 = std.i64.MAX
+            let b_x: i64 = 0
+            k = b_hi
+            while k >= b_lo {
+                let x = std.num.max(back[(k + zero).to_u64()].to_i64(), std.num.max(al, bl + k))
+                if x <= ah && x - k <= bh && x + x - k < b_best { b_best = x + x - k; b_x = x }
+                k -= 2
+            }
+            if ah + bh - b_best < f_best - (al + bl) { return Split { x: f_x, y: f_best - f_x } }
+            return Split { x: b_x, y: b_best - b_x }
+        }
+        d += 1
+        continue()
+    }
+}
+
+@overflow(wrap)
+fn search(mut s: Search, mut a: Side, mut b: Side, from_x: i64, to_x: i64, from_y: i64, to_y: i64) {
+    let al = from_x
+    let ah = to_x
+    let bl = from_y
+    let bh = to_y
+    loop () {
+        while al < ah && bl < bh && s.xs[al.to_u64()] == s.ys[bl.to_u64()] { al += 1; bl += 1 }
+        while al < ah && bl < bh && s.xs[(ah - 1).to_u64()] == s.ys[(bh - 1).to_u64()] { ah -= 1; bh -= 1 }
+        if al == ah {
+            mark(mut b.changed, s.y_at, bl, bh)
+            return
+        }
+        if bl == bh {
+            mark(mut a.changed, s.x_at, al, ah)
+            return
+        }
+        let m = middle(mut s, al, ah, bl, bh)
+        search(mut s, mut a, mut b, al, m.x, bl, m.y)
+        al = m.x
+        bl = m.y
+        continue()
+    }
+}
+
+/// Moves runs of changed lines as far down as equal lines allow, joining runs that meet. A run that
+/// can stand next to a change of the other file goes there instead.
+fn slide(mut s: Side, other: [u8]) {
+    let ids: [u32] = s.ids
+    let changed = s.changed.view_of_mut()
+    let n = ids.len()
+    let m = other.len()
+    let i: u64 = 0
+    let j: u64 = 0
+    loop () {
+        while i < n && changed[i] == 0 {
+            while j < m && other[j] == 1 { j += 1 }
+            i += 1
+            j += 1
+        }
+        if i >= n { return }
+        let start = i
+        let end = i
+        while end < n && changed[end] == 1 { end += 1 }
+        let beside = std.u64.MAX
+        loop () {
+            let len = end - start
+            while start > 0 && ids[start - 1] == ids[end - 1] {
+                start -= 1
+                end -= 1
+                changed[start] = 1
+                changed[end] = 0
+                j -= 1
+                while j > 0 && other[j - 1] == 1 { j -= 1 }
+                while start > 0 && changed[start - 1] == 1 { start -= 1 }
+            }
+            beside = if (j < m && other[j] == 1) || (j > 0 && other[j - 1] == 1) { end } else { std.u64.MAX }
+            while end < n && ids[start] == ids[end] {
+                changed[start] = 0
+                changed[end] = 1
+                start += 1
+                end += 1
+                while j < m && other[j] == 1 { j += 1 }
+                j += 1
+                while end < n && changed[end] == 1 { end += 1 }
+                if j < m && other[j] == 1 { beside = end }
+            }
+            if len == end - start { break }
+            continue()
+        }
+        if beside != std.u64.MAX {
+            while end > beside {
+                start -= 1
+                end -= 1
+                changed[start] = 1
+                changed[end] = 0
+                j -= 1
+                while j > 0 && other[j - 1] == 1 { j -= 1 }
+            }
+        }
+        while j < m && other[j] == 1 { j += 1 }
+        i = end
+        continue()
+    }
+}
+
+/// Compares two texts that differ. `shortest` is `--minimal`.
+pub fn compare(a: [u8], b: [u8], shortest: bool, g: Ignore) -> Script {
+    let head = std.bytes.common_prefix_len(a, b)
+    while head > 0 && a[head - 1] != '\n' { head -= 1 }
+    let most = std.num.min(a.len(), b.len()) - head
+    let tail = same_end(a, b, most)
+    // the shared end has to begin with a whole line in both files
+    let whole = (tail == a.len() - head || a[a.len() - tail - 1] == '\n') && (tail == b.len() - head || b[b.len() - tail - 1] == '\n')
+    if !whole {
+        let nl = std.bytes.find_byte(a, a.len() - tail, a.len(), '\n')
+        tail = if nl < a.len() { a.len() - nl - 1 } else { 0 }
+    }
+    let x = split(a, head, a.len() - tail)
+    let y = split(b, head, b.len() - tail)
+    let n = x.starts.len() - 1
+    let m = y.starts.len() - 1
+    let size: u64 = 16
+    while size < (n + m) * 2 { size *= 2 }
+    let t = Table { slots: Vec.filled(size, 0u32), tags: Vec.filled(size, 0u32), from: [], to: [], in_b: [] }
+    if g.nothing() {
+        number(mut x.ids, x.starts, a, a, b, mut t, false)
+        number(mut y.ids, y.starts, b, a, b, mut t, true)
+    } else {
+        let p = keys(a, x, g)
+        let q = keys(b, y, g)
+        number(mut x.ids, p.starts, p.text, p.text, q.text, mut t, false)
+        number(mut y.ids, q.starts, q.text, p.text, q.text, mut t, true)
+    }
+    let kinds = t.from.len()
+    x.changed = Vec.filled(n, 0u8)
+    y.changed = Vec.filled(m, 0u8)
+    let s = Search { xs: [], ys: [], x_at: [], y_at: [], ahead: [], back: [], zero: 0, shortest }
+    let out_x = if shortest { Vec.filled(n, 0u8) } else { leave_out(x.ids, count(y.ids, kinds)) }
+    let out_y = if shortest { Vec.filled(m, 0u8) } else { leave_out(y.ids, count(x.ids, kinds)) }
+    for i in 0..n {
+        if out_x[i] != 0 { x.changed[i] = 1 } else { s.xs.push(x.ids[i]); s.x_at.push(i.to_u32()) }
+    }
+    for i in 0..m {
+        if out_y[i] != 0 { y.changed[i] = 1 } else { s.ys.push(y.ids[i]); s.y_at.push(i.to_u32()) }
+    }
+    let xn = s.xs.len()
+    let yn = s.ys.len()
+    s.ahead = Vec.filled(xn + yn + 3, 0i32)
+    s.back = Vec.filled(xn + yn + 3, 0i32)
+    s.zero = yn.to_i64() + 1
+    search(mut s, mut x, mut y, 0, xn.to_i64(), 0, yn.to_i64())
+    slide(mut x, y.changed)
+    slide(mut y, x.changed)
+    Script { a: move x, b: move y, before: std.bytes.count_byte(a[0..head], '\n') }
+}

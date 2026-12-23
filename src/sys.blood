@@ -1,0 +1,53 @@
+/// The system calls used directly. Paths are bytes that end in a zero.
+namespace bdiff
+
+pub extern service Sys {
+    fn open(@ptr path: [u8], flags: i32) -> i32 fails { std.os.Errno } = "open";
+    fn close(fd: i32) -> i32 = "close";
+    fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read";
+    fn write(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write";
+    fn fstat(fd: i32, @ptr mut st: [i64]) -> i32 fails { std.os.Errno } = "fstat";
+    fn stat(@ptr path: [u8], @ptr mut st: [i64]) -> i32 fails { std.os.Errno } = "stat";
+    fn isatty(fd: i32) -> i32 = "isatty";
+    fn execv(path: std.ffi.CStr, @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execv";
+    fn fork() -> i32 fails { std.os.Errno } = "fork";
+    fn waitpid(pid: i32, @ptr mut status: [i32], options: i32) -> i32 fails { std.os.Errno } = "waitpid";
+    fn exit(code: i32) = "_exit";
+    fn getdents(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "getdents";
+    /// Fills a `struct tm`, seen as fourteen numbers of four bytes.
+    fn localtime(@ptr time: [i64], @ptr mut tm: [i32]) -> u64 = "localtime_r";
+    fn now(clock: i32, @ptr mut time: [i64]) -> i32 = "clock_gettime";
+}
+
+/// What `stat` says about a file, in the layout of x86-64.
+@derive(Copy)
+pub struct Stat { words: [i64; 18] }
+
+@derive(Copy, Eq)
+pub enum Kind { Regular, Folder, Fifo, Link, Socket, Block, Char, Other }
+
+pub fn Stat.kind(s: Stat) -> Kind {
+    let t = (s.words[3] >> 12) & 15
+    if t == 8 { .Regular } else if t == 4 { .Folder } else if t == 1 { .Fifo } else if t == 10 { .Link }
+    else if t == 12 { .Socket } else if t == 6 { .Block } else if t == 2 { .Char } else { .Other }
+}
+pub fn Stat.size(s: Stat) -> u64 { if s.words[6] < 0 { 0 } else { s.words[6].to_u64() } }
+pub fn Stat.block(s: Stat) -> u64 { if s.words[7] <= 0 { 4096 } else { s.words[7].to_u64() } }
+pub fn Stat.seconds(s: Stat) -> i64 { s.words[11] }
+pub fn Stat.nanos(s: Stat) -> i64 { s.words[12] }
+pub fn Stat.same(s: Stat, o: Stat) -> bool { s.words[0] == o.words[0] && s.words[1] == o.words[1] }
+pub fn Stat.empty() -> Stat { Stat { words: [0; 18] } }
+
+/// `path` with the zero that ends it for the system.
+pub fn zero_ended(path: [u8]) -> Vec<u8> {
+    let p: Vec<u8> = Vec.with_capacity(path.len() + 1)
+    p.push_bytes(path)
+    p.push(0)
+    p
+}
+
+pub fn stat(path: [u8]) -> Stat needs { Sys } fails { std.os.Errno } {
+    let st = Stat.empty()
+    Sys.stat(zero_ended(path), mut st.words)?
+    st
+}

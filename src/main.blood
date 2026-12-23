@@ -1,0 +1,376 @@
+/// `diff` for Linux. See README.md.
+namespace bdiff
+
+struct Run {
+    o: Options
+    program: std.bytes.Bytes
+    english: bool
+    original: Option<Vec<u8>>
+    out: Out
+}
+
+fn begins(s: [u8], with: [u8]) -> bool { std.bytes.starts_with(s, with) }
+
+/// The locale for messages or for order. The first variable that isn't empty decides.
+fn locale(category: str) -> std.bytes.Bytes needs { std.sys.Env } {
+    for name in ["LC_ALL", category.clone(), "LANG"] {
+        if std.os.env_bytes(name) is .Some(v) { if v.len() > 0 { return v.clone() } }
+    }
+    std.bytes.Bytes.new()
+}
+
+fn is_plain(l: [u8]) -> bool { l.len() == 0 || l.eq("C") || l.eq("POSIX") || begins(l, "C.") }
+
+/// The label for file 0 or 1, or its name.
+fn shown(r: Run, i: u64, path: [u8]) -> [u8] { if r.o.labels.len() > i { r.o.labels[i].view_of() } else { path } }
+
+fn header(mut out: std.bytes.Bytes, o: Options, i: u64, f: Input, mark: [u8]) needs { Sys } {
+    if o.color { out.push_str("\x1b[1m") }
+    out.push_bytes(mark)
+    out.push_byte(' ')
+    if o.labels.len() > i {
+        out.push_bytes(o.labels[i])
+    } else {
+        bdiff.print.push_name(mut out, f.path)
+        out.push_byte('\t')
+        if f.standard {
+            let t: [i64; 2] = [0, 0]
+            Sys.now(0, mut t)
+            push_time(mut out, t[0], t[1])
+        } else if f.stat is .Some(s) {
+            push_time(mut out, s.seconds(), s.nanos())
+        } else {
+            push_time(mut out, 0, 0)
+        }
+    }
+    if o.color { out.push_str("\x1b[0m") }
+    out.push_byte('\n')
+}
+
+fn say(mut r: Run, before: str, a: [u8], between: str, b: [u8], after: str) {
+    let x = shown(r, 0, a).to_vec()
+    let y = shown(r, 1, b).to_vec()
+    r.out.bytes.push_str(before)
+    r.out.bytes.push_bytes(x)
+    r.out.bytes.push_str(between)
+    r.out.bytes.push_bytes(y)
+    r.out.bytes.push_str(after)
+}
+
+fn has_zero(d: [u8]) -> bool {
+    let n = std.num.min(d.len(), 4096)
+    std.bytes.find_byte(d, 0, n, 0) < n
+}
+
+fn is_blank(text: [u8], from: u32, to: u32, g: bdiff.edit.Ignore) -> bool {
+    let f = from.to_u64()
+    let t = to.to_u64()
+    if t == f + 1 && text[f] == '\n' { return true }
+    if g.nothing() { return false }
+    let k: Vec<u8> = []
+    let ended = text[t - 1] == '\n'
+    bdiff.edit.push_key(mut k, text[f..if ended { t - 1 } else { t }], ended, g)
+    k.len() == 1
+}
+
+/// Compares two files. `deep` when they were found in folders. 0 same, 1 different, 2 trouble.
+fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys } {
+    let g = bdiff.edit.Ignore { space: r.o.space, any_case: r.o.any_case, strip_cr: r.o.strip_cr }
+    let exact = g.nothing() && r.o.blank_lines
+    let known_same = false
+    let known_other = false
+    if a.stat is .Some(x) {
+        if b.stat is .Some(y) {
+            if x.same(y) && a.standard == b.standard { known_same = true }
+            else if exact && r.o.brief && !a.standard && !b.standard && x.kind() == .Regular && y.kind() == .Regular && x.size() != y.size() { known_other = true }
+        }
+    }
+    let x: Vec<u8> = []
+    let y: Vec<u8> = []
+    let trouble = false
+    if !known_same && !known_other {
+        x = try { load(a)? } catch { std.os.Errno { code } => { complain(r.program, a.path, reason(code)); trouble = true; [] } }
+        y = try { load(b)? } catch { std.os.Errno { code } => { complain(r.program, b.path, reason(code)); trouble = true; [] } }
+        if trouble { return 2 }
+        if std.bytes.eq(x, y) { known_same = true }
+    }
+    if known_same {
+        if r.o.say_same { say(mut r, "Files ", a.path, " and ", b.path, " are identical\n") }
+        return 0
+    }
+    if known_other || (r.o.brief && exact) {
+        say(mut r, "Files ", a.path, " and ", b.path, " differ\n")
+        return 1
+    }
+    if !r.o.text && (has_zero(x) || has_zero(y)) {
+        say(mut r, if r.o.brief { "Files " } else { "Binary files " }, a.path, " and ", b.path, " differ\n")
+        return 1
+    }
+    let s = bdiff.edit.compare(x, y, r.o.minimal, g)
+    let list = bdiff.print.changes(s)
+    if !r.o.blank_lines {
+        list.retain() { c =>
+            let keep = false
+            for i in c.a_from..c.a_to { if !is_blank(x, s.a.starts[i], s.a.starts[i + 1], g) { keep = true } }
+            for i in c.b_from..c.b_to { if !is_blank(y, s.b.starts[i], s.b.starts[i + 1], g) { keep = true } }
+            keep
+        }
+    }
+    if list.len() == 0 {
+        if r.o.say_same { say(mut r, "Files ", a.path, " and ", b.path, " are identical\n") }
+        return 0
+    }
+    if r.o.brief {
+        say(mut r, "Files ", a.path, " and ", b.path, " differ\n")
+        return 1
+    }
+    let context = if r.o.form == .Unified || r.o.form == .Context { r.o.context } else { 0 }
+    let bdiff.edit.Script { a: side_a, b: side_b, before } = move s
+    let bdiff.edit.Side { starts: starts_a, .. } = move side_a
+    let bdiff.edit.Side { starts: starts_b, .. } = move side_b
+    let p = bdiff.print.Lines.around(x, move starts_a, before, context)
+    let q = bdiff.print.Lines.around(y, move starts_b, before, context)
+    if deep {
+        if r.o.color { r.out.bytes.push_str("\x1b[1m") }
+        r.out.bytes.push_str("diff")
+        r.out.bytes.push_bytes(r.o.words)
+        r.out.bytes.push_byte(' ')
+        bdiff.print.push_name(mut r.out.bytes, if r.o.labels.len() > 0 { r.o.labels[0].view_of() } else { a.path.view_of() })
+        r.out.bytes.push_byte(' ')
+        bdiff.print.push_name(mut r.out.bytes, if r.o.labels.len() > 1 { r.o.labels[1].view_of() } else { b.path.view_of() })
+        if r.o.color { r.out.bytes.push_str("\x1b[0m") }
+        r.out.bytes.push_byte('\n')
+    }
+    match r.o.form {
+        .Unified => {
+            header(mut r.out.bytes, r.o, 0, a, "---")
+            header(mut r.out.bytes, r.o, 1, b, "+++")
+            bdiff.print.unified(mut r.out.bytes, x, p, y, q, list, context, r.o.functions, r.o.color)
+        },
+        .Context => {
+            header(mut r.out.bytes, r.o, 0, a, "***")
+            header(mut r.out.bytes, r.o, 1, b, "---")
+            bdiff.print.context(mut r.out.bytes, x, p, y, q, list, context, r.o.functions)
+        },
+        .Rcs => bdiff.print.rcs(mut r.out.bytes, p, y, q, list),
+        _ => bdiff.print.normal(mut r.out.bytes, x, p, y, q, list, r.o.color),
+    }
+    r.out.settle()
+    1
+}
+
+fn join(folder: [u8], name: [u8]) -> std.bytes.Bytes {
+    let p = std.bytes.Bytes.with_capacity(folder.len() + name.len() + 2)
+    p.push_bytes(folder)
+    if folder.len() == 0 || folder[folder.len() - 1] != '/' { p.push_byte('/') }
+    p.push_bytes(name)
+    p
+}
+
+fn kind_name(s: Stat) -> str {
+    match s.kind() {
+        .Regular => if s.size() == 0 { "regular empty file" } else { "regular file" },
+        .Folder => "directory",
+        .Fifo => "fifo",
+        .Link => "symbolic link",
+        .Socket => "socket",
+        .Block => "block special file",
+        .Char => "character special file",
+        .Other => "weird file",
+    }
+}
+
+/// One name that is in either folder or in both.
+fn compare_entry(mut r: Run, a: Input, b: Input, name: [u8], in_a: bool, in_b: bool) -> u8 needs { Sys, std.sys.Env } {
+    let p = Input { path: join(a.path, name), stat: .None, standard: false }
+    let q = Input { path: join(b.path, name), stat: .None, standard: false }
+    let trouble = false
+    if (!in_a && !(r.o.new_file || r.o.first_new_file)) || (!in_b && !r.o.new_file) {
+        r.out.bytes.push_str("Only in ")
+        r.out.bytes.push_bytes(if in_a { a.path } else { b.path })
+        r.out.bytes.push_str(": ")
+        r.out.bytes.push_bytes(name)
+        r.out.bytes.push_byte('\n')
+        r.out.settle()
+        return 1
+    }
+    if in_a { try { p.stat = .Some(stat(p.path)?) } catch { std.os.Errno { code } => { complain(r.program, p.path, reason(code)); trouble = true } } }
+    if in_b { try { q.stat = .Some(stat(q.path)?) } catch { std.os.Errno { code } => { complain(r.program, q.path, reason(code)); trouble = true } } }
+    if trouble { return 2 }
+    let folders = p.is_folder() || q.is_folder()
+    if folders && (p.is_folder() || p.stat is .None) && (q.is_folder() || q.stat is .None) {
+        if !r.o.recursive {
+            r.out.bytes.push_str("Common subdirectories: ")
+            r.out.bytes.push_bytes(p.path)
+            r.out.bytes.push_str(" and ")
+            r.out.bytes.push_bytes(q.path)
+            r.out.bytes.push_byte('\n')
+            return 0
+        }
+        return compare_folders(mut r, p, q)
+    }
+    if p.stat is .Some(x) {
+        if q.stat is .Some(y) {
+            if x.kind() != .Regular || y.kind() != .Regular {
+                r.out.bytes.push_str("File ")
+                r.out.bytes.push_bytes(p.path)
+                r.out.bytes.push_str(" is a ")
+                r.out.bytes.push_str(kind_name(x))
+                r.out.bytes.push_str(" while file ")
+                r.out.bytes.push_bytes(q.path)
+                r.out.bytes.push_str(" is a ")
+                r.out.bytes.push_str(kind_name(y))
+                r.out.bytes.push_byte('\n')
+                return 1
+            }
+        }
+    }
+    compare_files(mut r, p, q, true)
+}
+
+/// Lets the original compare a pair whose answer isn't certain here.
+fn ask_original(mut r: Run, a: Input, b: Input) -> u8 needs { Sys } {
+    let args: Vec<std.bytes.Bytes> = [r.program.clone()]
+    for g in r.o.given { args.push(g.clone()) }
+    args.push(std.bytes.Bytes.from_vec(std.bytes.of_str("--")))
+    args.push(a.path.clone())
+    args.push(b.path.clone())
+    r.out.flush()
+    if r.original is .Some(path) { run_original(path, args) } else { 2 }
+}
+
+fn compare_folders(mut r: Run, a: Input, b: Input) -> u8 needs { Sys, std.sys.Env } {
+    let trouble = false
+    let empty = Names { text: [], spans: [] }
+    let x = if a.stat is .None { empty.clone() } else { try { list(a.path, r.o.excludes)? } catch { std.os.Errno { code } => { complain(r.program, a.path, reason(code)); trouble = true; empty.clone() } } }
+    let y = if b.stat is .None { empty.clone() } else { try { list(b.path, r.o.excludes)? } catch { std.os.Errno { code } => { complain(r.program, b.path, reason(code)); trouble = true; empty.clone() } } }
+    if trouble { return 2 }
+    x.sort_bytes()
+    y.sort_bytes()
+    // every name once, in order, with 1 for the first folder and 2 for the second
+    let all = Names { text: [], spans: [] }
+    let place: Vec<u8> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < x.spans.len() || j < y.spans.len() {
+        let c: std.Ordering = if i == x.spans.len() { .Greater } else if j == y.spans.len() { .Less } else { std.bytes.cmp(x.name(i), y.name(j)) }
+        let from = all.text.len().to_u32()
+        all.text.push_bytes(if c == .Greater { y.name(j) } else { x.name(i) })
+        all.spans.push(Span { from, to: all.text.len().to_u32() })
+        place.push(if c == .Less { 1 } else if c == .Greater { 2 } else { 3 })
+        if c != .Greater { i += 1 }
+        if c != .Less { j += 1 }
+    }
+    if r.english && r.original is .Some(_) {
+        if all.is_english() is .Some(true) {} else { return ask_original(mut r, a, b) }
+    }
+    let status: u8 = 0
+    for k in 0..all.spans.len() {
+        let got = compare_entry(mut r, a, b, all.name(k), place[k] & 1 != 0, place[k] & 2 != 0)
+        status = std.num.max(status, got)
+    }
+    status
+}
+
+fn operand(path: std.bytes.Bytes) -> Input needs { Sys } fails { std.os.Errno } {
+    if path.view_of().eq("-") {
+        let st = Stat.empty()
+        Sys.fstat(0, mut st.words)?
+        return Input { path: path.clone(), stat: .Some(st), standard: true }
+    }
+    Input { path: path.clone(), stat: .Some(stat(path)?), standard: false }
+}
+
+/// Finds an operand. With `optional` a missing one counts as empty.
+fn find(r: Run, path: std.bytes.Bytes, mut missing: bool, mut trouble: bool) -> Input needs { Sys } {
+    try { operand(path)? } catch {
+        std.os.Errno { code } => {
+            if code == 2 { missing = true } else {
+                trouble = true
+                complain(r.program, path, reason(code))
+            }
+            Input { path: path.clone(), stat: .None, standard: false }
+        }
+    }
+}
+
+fn base_name(path: [u8]) -> [u8] {
+    let end = path.len()
+    while end > 1 && path[end - 1] == '/' { end -= 1 }
+    let start = end
+    while start > 0 && path[start - 1] != '/' { start -= 1 }
+    path[start..end]
+}
+
+fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env } {
+    let no_a = false
+    let no_b = false
+    let trouble = false
+    let a = find(r, r.o.files[0], mut no_a, mut trouble)
+    let b = find(r, r.o.files[1], mut no_b, mut trouble)
+    if a.is_folder() != b.is_folder() && !no_a && !no_b && !trouble {
+        // a file against a folder means the file of that name in it
+        let folder: Input = if a.is_folder() { a } else { b }
+        let file: Input = if a.is_folder() { b } else { a }
+        if file.standard {
+            let m = std.bytes.Bytes.new()
+            m.push_bytes(r.program)
+            m.push_str(": cannot compare '-' to a directory\n")
+            try { Sys.write(2, m)?; () } catch { std.os.Errno { .. } => {} }
+            return 2
+        }
+        let path = join(folder.path, base_name(file.path))
+        if a.is_folder() { a = find(r, path, mut no_a, mut trouble) } else { b = find(r, path, mut no_b, mut trouble) }
+    }
+    let empty_a = no_a && !no_b && (r.o.new_file || r.o.first_new_file)
+    let empty_b = no_b && !no_a && r.o.new_file
+    if no_a && !empty_a { complain(r.program, a.path, reason(2)); trouble = true }
+    if no_b && !empty_b { complain(r.program, b.path, reason(2)); trouble = true }
+    if trouble { return 2 }
+    if a.is_folder() || b.is_folder() {
+        if (a.is_folder() || empty_a) && (b.is_folder() || empty_b) {
+            if a.stat is .Some(x) { if b.stat is .Some(y) { if x.same(y) { return 0 } } }
+            if r.english { r.original = find_original() }
+            return compare_folders(mut r, a, b)
+        }
+        r.original = find_original()
+        return ask_original(mut r, a, b)
+    }
+    compare_files(mut r, a, b, false)
+}
+
+fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env } {
+    let messages = locale("LC_MESSAGES")
+    let order = locale("LC_COLLATE")
+    let sure = std.os.env_bytes("POSIXLY_CORRECT") is .None
+    if !is_plain(messages) {
+        if !begins(messages, "en") { sure = false }
+        if std.os.env_bytes("LANGUAGE") is .Some(l) { if l.len() > 0 && !begins(l, "en") { sure = false } }
+    }
+    let program = std.os.argv0_bytes() ?? std.bytes.Bytes.from_vec(std.bytes.of_str("diff"))
+    let whole: Vec<std.bytes.Bytes> = [program.clone()]
+    for a in args { whole.push(a.clone()) }
+    let o = try { read_options(args)? } catch {
+        Unsure { .. } => {
+            if find_original() is .Some(path) { become(path, whole) }
+            complain(program, "this call", "not supported here, and there is no original diff to ask")
+            return 2
+        }
+    }
+    let english = !is_plain(order)
+    let auto = o.color_auto && Sys.isatty(1) == 1
+    if !sure || auto || (english && !begins(order, "en")) {
+        if find_original() is .Some(path) { become(path, whole) }
+    }
+    let r = Run { o: move o, program: move program, english, original: .None, out: Out { bytes: std.bytes.Bytes.new(), broken: false } }
+    let status = compare_operands(mut r)
+    r.out.flush()
+    if r.out.broken { return 2 }
+    status
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, Sys } {
+        run(std.os.args_bytes())
+    }
+}

@@ -1,0 +1,126 @@
+/// One operand or one file of a folder: what it is, and its text.
+namespace bdiff
+
+pub struct Input {
+    path: std.bytes.Bytes
+    /// `.None` for a file that isn't there and counts as empty.
+    stat: Option<Stat>
+    standard: bool
+}
+
+pub fn Input.is_folder(f: Input) -> bool { if f.stat is .Some(s) { s.kind() == .Folder } else { false } }
+
+/// What went wrong, in the words of the original's C library.
+pub fn reason(code: i32) -> str {
+    if code == 2 { "No such file or directory" }
+    else if code == 13 { "Permission denied" }
+    else if code == 20 { "Not a directory" }
+    else if code == 21 { "Is a directory" }
+    else if code == 40 { "Too many levels of symbolic links" }
+    else if code == 36 { "File name too long" }
+    else if code == 5 { "Input/output error" }
+    else if code == 28 { "No space left on device" }
+    else if code == 24 { "Too many open files" }
+    else if code == 12 { "Cannot allocate memory" }
+    else { "Unknown error ${code}" }
+}
+
+/// Appends all of an open file to `data`. `size` is what `stat` said.
+fn read_all(fd: i32, size: u64, mut data: Vec<u8>) needs { Sys } fails { std.os.Errno } {
+    let room = size + 1
+    loop () {
+        let more = std.num.max(room, 65536)
+        data.reserve(more)
+        let got = data.write_zeroed_u8(more) { mut spot => read_some(fd, mut spot)? }
+        if got == 0 { return }
+        room = if data.len() > size { data.len() } else { size + 1 - data.len() }
+        continue()
+    }
+}
+
+fn read_some(fd: i32, mut spot: [u8]) -> u64 needs { Sys } fails { std.os.Errno } {
+    loop () {
+        let n: i64 = try { Sys.read(fd, mut spot)? } catch { std.os.Errno { code: 4 } => -1, std.os.Errno { code } => { fail std.os.Errno { code } } }
+        if n >= 0 { return n.to_u64() }
+        continue()
+    }
+}
+
+pub fn load(f: Input) -> Vec<u8> needs { Sys } fails { std.os.Errno } {
+    let data: Vec<u8> = []
+    let .Some(st) = f.stat else { return data }
+    if f.standard {
+        read_all(0, st.size(), mut data)?
+        return data
+    }
+    let fd = Sys.open(zero_ended(f.path), 0x80000)?
+    let failed: Option<i32> = try { read_all(fd, st.size(), mut data)?; .None } catch { std.os.Errno { code } => .Some(code) }
+    Sys.close(fd)
+    if failed is .Some(code) { fail std.os.Errno { code } }
+    data
+}
+
+/// Everything printed. It goes out in large pieces.
+pub struct Out { bytes: std.bytes.Bytes, broken: bool }
+
+pub fn Out.flush(mut out: Out) needs { Sys } {
+    let at: u64 = 0
+    let n = out.bytes.len()
+    while at < n && !out.broken {
+        try { at += Sys.write(1, out.bytes.view_range(at, n))?.to_u64() } catch {
+            std.os.Errno { code } => { if code != 4 { out.broken = true } }
+        }
+    }
+    out.bytes.clear()
+}
+
+pub fn Out.settle(mut out: Out) needs { Sys } { if out.bytes.len() >= 65536 { out.flush() } }
+
+pub fn complain(program: [u8], path: [u8], text: str) needs { Sys } {
+    let m = std.bytes.Bytes.new()
+    m.push_bytes(program)
+    m.push_str(": ")
+    m.push_bytes(path)
+    m.push_str(": ")
+    m.push_str(text)
+    m.push_byte('\n')
+    try { Sys.write(2, m)?; () } catch { std.os.Errno { .. } => {} }
+}
+
+fn two(mut out: std.bytes.Bytes, n: i32) {
+    out.push_byte('0' + (n / 10 % 10).to_u8())
+    out.push_byte('0' + (n % 10).to_u8())
+}
+
+/// `2024-01-02 03:04:05.678901234 +0000`, in the local time zone.
+pub fn push_time(mut out: std.bytes.Bytes, seconds: i64, nanos: i64) needs { Sys } {
+    let tm: [i32; 14] = [0; 14]
+    let t: [i64; 1] = [seconds]
+    Sys.localtime(t, mut tm)
+    let year = tm[5].to_i64() + 1900
+    if year < 1000 && year >= 0 { out.push_byte('0') }
+    if year < 100 && year >= 0 { out.push_byte('0') }
+    if year < 10 && year >= 0 { out.push_byte('0') }
+    out.push_i64(year)
+    out.push_byte('-')
+    two(mut out, tm[4] + 1)
+    out.push_byte('-')
+    two(mut out, tm[3])
+    out.push_byte(' ')
+    two(mut out, tm[2])
+    out.push_byte(':')
+    two(mut out, tm[1])
+    out.push_byte(':')
+    two(mut out, tm[0])
+    out.push_byte('.')
+    let scale: i64 = 100000000
+    while scale > 0 {
+        out.push_byte('0' + (nanos / scale % 10).to_u8())
+        scale = scale / 10
+    }
+    let offset = tm[10]
+    out.push_str(if offset < 0 { " -" } else { " +" })
+    if offset < 0 { offset = 0 - offset }
+    two(mut out, offset / 3600)
+    two(mut out, offset / 60 % 60)
+}

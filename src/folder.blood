@@ -1,0 +1,111 @@
+/// Folders: their names, and the order in which the original visits them.
+namespace bdiff
+
+pub struct Names { text: Vec<u8>, spans: Vec<Span> }
+@derive(Copy)
+pub struct Span { from: u32, to: u32 }
+
+fn Names.name(n: Names, i: u64) -> [u8] { n.text[n.spans[i].from.to_u64()..n.spans[i].to.to_u64()] }
+
+/// Whether `name` matches a pattern with `*` and `?`.
+fn matches(pattern: [u8], name: [u8]) -> bool {
+    let p: u64 = 0
+    let n: u64 = 0
+    let star = std.u64.MAX
+    let back: u64 = 0
+    while n < name.len() {
+        if p < pattern.len() && pattern[p] == '*' {
+            star = p
+            back = n
+            p += 1
+        } else if p < pattern.len() && (pattern[p] == '?' || pattern[p] == name[n]) {
+            p += 1
+            n += 1
+        } else if star != std.u64.MAX {
+            p = star + 1
+            back += 1
+            n = back
+        } else { return false }
+    }
+    while p < pattern.len() && pattern[p] == '*' { p += 1 }
+    p == pattern.len()
+}
+
+/// The names in a folder that no pattern of `-x` excludes, in no order.
+pub fn list(path: [u8], excludes: [std.bytes.Bytes]) -> Names needs { Sys } fails { std.os.Errno } {
+    let names = Names { text: [], spans: [] }
+    let fd = Sys.open(zero_ended(path), 0x90000)?
+    let buf: Vec<u8> = Vec.zeroed_u8(32768)
+    let failed: Option<i32> = try {
+        loop () {
+            let got = Sys.getdents(fd, mut buf.view_of_mut())?.to_u64()
+            if got == 0 { break }
+            let at: u64 = 0
+            while at < got {
+                let next = at + buf[at + 16].to_u64() + buf[at + 17].to_u64() * 256
+                let end = std.bytes.find_byte(buf, at + 19, next, 0)
+                let name = buf[at + 19..end]
+                at = next
+                if name.eq(".") || name.eq("..") { continue }
+                let out = false
+                for x in excludes { if matches(x, name) { out = true } }
+                if out { continue }
+                let from = names.text.len().to_u32()
+                names.text.push_bytes(name)
+                names.spans.push(Span { from, to: names.text.len().to_u32() })
+            }
+            continue()
+        }
+        .None
+    } catch { std.os.Errno { code } => .Some(code) }
+    Sys.close(fd)
+    if failed is .Some(code) { fail std.os.Errno { code } }
+    names
+}
+
+pub fn Names.sort_bytes(mut n: Names) {
+    let text: [u8] = n.text
+    n.spans.sort_by() { (a: Span, b: Span) -> std.Ordering => std.bytes.cmp(text[a.from.to_u64()..a.to.to_u64()], text[b.from.to_u64()..b.to.to_u64()]) }
+}
+
+/// A letter or digit without its case, or 0 for what English locales pass over at first.
+fn strong(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32 } else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '$' { c } else { 0 }
+}
+
+/// How two names stand in an English locale: -1, 1, or 0 when it isn't certain.
+fn english(a: [u8], b: [u8]) -> i32 {
+    for c in a { if c > 126 || c < ' ' { return 0 } }
+    for c in b { if c > 126 || c < ' ' { return 0 } }
+    let i: u64 = 0
+    let j: u64 = 0
+    let by_case: i32 = 0
+    loop () {
+        while i < a.len() && strong(a[i]) == 0 { i += 1 }
+        while j < b.len() && strong(b[j]) == 0 { j += 1 }
+        if i == a.len() && j == b.len() { return by_case }
+        if i == a.len() { return -1 }
+        if j == b.len() { return 1 }
+        let x = strong(a[i])
+        let y = strong(b[j])
+        if x != y { return if x < y { -1 } else { 1 } }
+        // `$` is the only one of these that differs from its own lower case without being a letter
+        if by_case == 0 && a[i] != b[j] { by_case = if a[i] > b[j] { -1 } else { 1 } }
+        i += 1
+        j += 1
+        continue()
+    }
+}
+
+/// Whether an English locale has these names in the order they are in. `.None` when it isn't certain.
+pub fn Names.is_english(n: Names) -> Option<bool> {
+    let i: u64 = 1
+    let same = true
+    while i < n.spans.len() {
+        let k = english(n.name(i - 1), n.name(i))
+        if k == 0 { return .None }
+        if k > 0 { same = false }
+        i += 1
+    }
+    .Some(same)
+}

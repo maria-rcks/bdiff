@@ -1,0 +1,53 @@
+/// Handing work to the original diff.
+namespace bdiff
+
+/// Always absolute, so a program named `diff` on `PATH` can't find itself.
+priv const ORIGINALS: [str; 3] = ["/usr/bin/diff", "/bin/diff", "/usr/local/bin/gdiff"]
+
+/// The original's path, or `.None` on a system without it.
+fn find_original() -> Option<Vec<u8>> needs { Sys, std.sys.Env } {
+    let own: Option<Stat> = try { .Some(stat("/proc/self/exe")?) } catch { std.os.Errno { .. } => .None }
+    if std.os.env_bytes("BDIFF_ORIGINAL") is .Some(p) {
+        if p.len() > 0 && p.byte(0) == '/' {
+            return .Some(p.view_of().to_vec())
+        }
+    }
+    for name in ORIGINALS {
+        let st = try { stat(name)? } catch { std.os.Errno { .. } => continue }
+        if own is .Some(me) {
+            if me.same(st) { continue }
+        }
+        return .Some(std.bytes.of_str(name))
+    }
+    .None
+}
+
+/// Becomes the original. Returns only when that failed.
+fn become(path: Vec<u8>, args: [std.bytes.Bytes]) needs { Sys } {
+    provide { std.mem.Arena } {
+        try {
+            let argv: Vec<u64> = []
+            for a in args { argv.push(std.ffi.CStr.from_bytes(a)?.as_ptr()) }
+            argv.push(0)
+            Sys.execv(std.ffi.CStr.from_bytes(path)?, argv)?
+            ()
+        } catch {
+            std.os.Errno { .. } => {},
+            std.Malformed { .. } => {},
+        }
+    }
+}
+
+/// Runs the original and waits for it. Its exit status.
+fn run_original(path: Vec<u8>, args: [std.bytes.Bytes]) -> u8 needs { Sys } {
+    try {
+        let pid = Sys.fork()?
+        if pid == 0 {
+            become(path, args)
+            Sys.exit(2)
+        }
+        let status: [i32; 1] = [0]
+        Sys.waitpid(pid, mut status, 0)?
+        if status[0] & 127 != 0 { 2 } else { ((status[0] >> 8) & 255).to_u8() }
+    } catch { std.os.Errno { .. } => 2 }
+}
