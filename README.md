@@ -27,7 +27,7 @@ Put it in a folder that comes first on `PATH`. The original has to stay at `/usr
 - **What to ignore:** `-w`, `-b`, `-Z`, `-i`, `-B`, `--strip-trailing-cr`
 - **The rest:** `-a`, `-d`, `-p`, `--label`, `--color`, standard input, pipes, binary files, missing last line feeds
 
-These go to the original before anything is printed:
+These go to the original:
 
 - all other options, such as `-I`, `-F`, `-D`, `-E`, `-t`, `-T`, `-l`, `-X`, `-S`, `--from-file` and the `--*-format` ones, abbreviated long options, wrong calls, `--help` and `--version`
 - `-B` with `-e`, `-n` or `-y`, `-p` without `-u` or `-c`, `--color` with other forms than normal and `-u`, and `--color=auto` on a terminal
@@ -37,9 +37,11 @@ These go to the original before anything is printed:
 - files over 2 GB, unless they are the same or `-q` is enough
 - `-w`, `-b` or `-Z` with context, when neither file ends in a line feed
 
-A folder whose names differ only in punctuation goes to the original in English locales; the rest of the tree doesn't. Without an original on the system, bdiff answers these with a correct edit if it knows the options.
+Files that can be read only once, such as pipes and standard input, go there before they are read: with `-w`, `-b` or `-Z` and context, and in a UTF-8 locale with `-y` and `-p`.
 
-Known differences: when output and errors go to the same place, they can be mixed in another order. GNU's limit for very different files was not checked beyond 16 million lines.
+In English locales a folder goes to the original when its names have letters outside of ASCII, or differ only in case and punctuation and have a letter after a digit or `$`. The rest of the tree doesn't, unless there are links in it. Without an original on the system, bdiff answers these with a correct edit if it knows the options.
+
+Known differences: when output and errors go to the same place, they can be mixed in another order. GNU's limit for very different files was not checked beyond 16 million lines. A pipe with more than 2 GB that differs ends with an error, and so does a file that is cut off while it is compared with a pipe.
 
 ## Speed
 
@@ -61,7 +63,7 @@ Median times against the original and the best of all rivals that print the same
 ## Tests
 
 ```sh
-test/fuzz.py 1 5000            # made-up calls; `folders` as third argument for trees
+test/fuzz.py 1 5000            # made-up calls, also through pipes; `folders` as third argument for trees
 test/real.py https://github.com/nginx/nginx.git 20000 -- -u
 test/small.py 6 3              # all pairs of files with up to 6 lines of 3 kinds
 test/hard.sh                   # files made to break the short way for mostly equal files

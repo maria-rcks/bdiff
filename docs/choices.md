@@ -34,6 +34,14 @@ The manual describes the last point under `--horizon-lines`. With `-u` and `-c`,
 
 A change of nothing but blank lines is left out by itself. With `-u` and `-c` it is shown when it shares a block with another change. It joins the change before it when fewer lines lie between them than there are lines of context; other changes join up to twice the context. Four rules were tried on 12,000 real edits in five forms: this one has no difference, the others had 6 to 62.
 
+## Which files are binary
+
+A zero byte in the first block makes a file binary. The block is the one `stat` reports, so it depends on the file system: 4,096 bytes on most, 1,024 in `/proc`, 2 MB on a tmpfs with huge pages. Each file is judged by its own block, before `--strip-trailing-cr` drops anything. Asked with a zero at different places on all three.
+
+## The order of names in English locales
+
+Letters and digits decide first, `$` before `0`. Then case, small before capital. Then the whole names from the left, with punctuation in the order of its bytes and before all letters and digits. Checked with 1.5 million pairs of random names against the C library, and with 1,000 folders. Where names are equal but for case and punctuation, and a letter follows a digit or `$`, 1 to 2% of the pairs were the other way round. By which rule isn't known, so the original decides.
+
 ## Real edits
 
 | Sample | Edits | Differ |

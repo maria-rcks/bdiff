@@ -39,8 +39,8 @@ try:
             with open(f"{parts[-1]}/{side}/{n:07d}", "wb") as f: f.write(d)
         n += 1
 
-    def pieces(program, part):
-        env = dict(os.environ, LC_ALL="C", BDIFF_ORIGINAL="/bin/false")
+    def pieces(program, part, handed=False):
+        env = dict(os.environ, LC_ALL="C", BDIFF_ORIGINAL=THEIRS if handed else "/bin/false")
         out = subprocess.run(["diff", "-r", *options, "a", "b"], executable=program, cwd=part, env=env, capture_output=True).stdout
         found, name = {}, b""
         for l in out.split(b"\n"):
@@ -50,10 +50,16 @@ try:
 
     def check(part):
         want, got = pieces(THEIRS, part), pieces(OURS, part)
-        return [k.decode() for k in sorted(set(want) | set(got)) if want.get(k) != got.get(k)]
+        alone = {k for k in set(want) | set(got) if want.get(k) != got.get(k)}
+        if not alone: return [], 0
+        # what isn't answered without the original has to be right with it
+        got = pieces(OURS, part, True)
+        bad = [k.decode() for k in sorted(set(want) | set(got)) if want.get(k) != got.get(k)]
+        return bad, len(alone) - len(bad)
 
-    with ThreadPoolExecutor(os.cpu_count()) as pool: bad = sum(pool.map(check, parts), [])
-    print(f"{args[0]} {' '.join(options)}: {n} edits of {len(edits)}, {len(bad)} different", bad[:5] or "")
+    with ThreadPoolExecutor(os.cpu_count()) as pool: found = list(pool.map(check, parts))
+    bad = sum((b for b, _ in found), []); handed = sum(h for _, h in found)
+    print(f"{args[0]} {' '.join(options)}: {n} edits of {len(edits)}, {len(bad)} different, {handed} handed over", bad[:5] or "")
 finally:
     shutil.rmtree(top)
 sys.exit(bool(bad))
