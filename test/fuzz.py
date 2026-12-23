@@ -3,13 +3,14 @@
 Calls that this diff hands over are compared too. Files also come through pipes and standard input.
 
 usage: fuzz.py SEED COUNT [files|folders]     DIFF and ORIGINAL name the two programs."""
-import os, random, re, shutil, subprocess, sys, tempfile, threading
+import os, random, re, shutil, stat, subprocess, sys, tempfile, threading
 
 OURS = os.path.abspath(os.environ.get("DIFF", "out/diff"))
 THEIRS = os.environ.get("ORIGINAL", "/usr/bin/diff")
 seed, count = int(sys.argv[1]), int(sys.argv[2])
 mode = sys.argv[3] if len(sys.argv) > 3 else "files"
 rnd = random.Random(seed)
+sys.stdout.reconfigure(errors="backslashreplace")
 top = tempfile.mkdtemp(dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
 os.chdir(top)
 # stands in for the original: notes the call and passes it on. /dev/shm may not allow programs
@@ -73,6 +74,8 @@ FORMS = [[], ["-u"], ["-u"], ["-c"], ["-U0"], ["-U", "1"], ["-U2"], ["-C1"], ["-
 
 def options():
     o = list(rnd.choice(FORMS))
+    if rnd.random() < 0.08:
+        o = ["-y", "-W", str(rnd.randint(1, 300))]
     for _ in range(rnd.choice([0, 0, 1, 1, 2, 3])):
         o.insert(rnd.randint(0, 0 if o else 0), rnd.choice(FLAGS))
     if rnd.random() < 0.06:
@@ -84,7 +87,7 @@ def options():
     if mode == "folders":
         o += rnd.choice([["-r"], ["-r"], ["-rN"], ["-rq"], []])
         if rnd.random() < 0.2:
-            o += ["-x", rnd.choice(["*.o", "a*", "?", "??", "???", "a?", "*", "sub", ".*", "*b*", "[ab]*", "s*/f"])]
+            o += ["-x", rnd.choice(["*.o", "a*", "?", "??", "???", "a?", "*", "sub", ".*", "*b*", "[ab]*", "s*/f", "?é", "*é?", "?a", "*\udca9", "\udcc3?"])]
     return o
 
 
@@ -98,11 +101,27 @@ def write(path, d):
 
 
 NAMES = ["9 A", "9a", "9.a", "日", "a", "b", "Ab", "aB", "z.o", ".h", "sub", "x y", "q\"", "n\nl", "é", "_b", "a-b", "a_c", "10", "9", "back\\", "README", "Makefile", "src", "lib", "a.c", "a_b.c", "ab.c", "Z", "zz", "$x", "1a"]
+# not UTF-8, or only in part
+BROKEN = ["\udcc3", "é\udca9", "\udca9é", "a\udcff", "\udcf4\udc90\udc80\udc80", "\udced\udca0\udc80", "é\udcc3a"]
+
+
+# enough folders to be read ahead on all processors, with names whose order is certain in English but for one
+WIDE = [a + b for a in ("a", "B", "c-", "D.", "_e", "f") for b in ("x", "Y", "z.c", "1", "20")]
+wide = False
 
 
 def folder(path, depth, like=None):
     os.makedirs(path)
-    for n in rnd.sample(NAMES if rnd.random() < 0.5 else NAMES[-11:], rnd.randint(0, 7)):
+    if wide:
+        for n in rnd.sample(WIDE + ["é"] * (rnd.random() < 0.01), rnd.randint(2, 14)):
+            p, old, kind = path + "/" + n, like + "/" + n if like else None, rnd.random()
+            if kind < (0.5 if depth == 3 else 0.25) and depth: folder(p, depth - 1, old if old and os.path.isdir(old) and not os.path.islink(old) else None)
+            elif kind < 0.55 and rnd.random() < 0.1: os.symlink(rnd.choice([".", "..", top + "/shared", "../ax", "../../d1", "../../d2/B1", "ax"]), p)
+            else: write(p, open(old, "rb").read() if old and os.path.isfile(old) and os.access(old, os.R_OK) and rnd.random() < 0.8 else text())
+        return
+    names = NAMES if rnd.random() < 0.5 else NAMES[-11:]
+    if rnd.random() < 0.08: names = NAMES[-3:] + BROKEN
+    for n in rnd.sample(names, rnd.randint(0, 7)):
         p = os.path.join(path, n)
         old = os.path.join(like, n) if like else None
         kind = rnd.random()
@@ -117,6 +136,18 @@ def folder(path, depth, like=None):
             write(p, rnd.choice([d, text(d)]))
         else:
             write(p, text())
+
+
+def odd(path):
+    """Something that isn't compared like a file with text. Most of all the empty file without permissions."""
+    if os.path.lexists(path): return
+    kind = rnd.choice(["absent", "absent", "fifo", "null", "folder", "text"])
+    if kind == "fifo": os.mkfifo(path)
+    elif kind == "null": os.symlink("/dev/null", path)
+    elif kind == "folder": folder(path, 1)
+    else:
+        write(path, b"" if kind == "absent" else text())
+        os.chmod(path, 0 if kind == "absent" else 0o644)
 
 
 # a name for a file that can be read only once, and where it gets its text from
@@ -158,7 +189,7 @@ def call(program, args, env, streams):
         else: stdin = r
         open_fds.append(r)
     try:
-        r = subprocess.run(["diff"] + args, executable=program, env=env, stdin=stdin, pass_fds=pass_fds, capture_output=True, timeout=5)
+        r = subprocess.run(["diff"] + args, executable=program, env=env, stdin=stdin, pass_fds=pass_fds, capture_output=True, timeout=10)
         out = r.stdout
         # a pipe has the time of its making
         if streams: out = re.sub(rb"(?m)^((?:\x1b\[1m)?(?:---|\+\+\+|\*\*\*) (?:-|/dev/stdin|/dev/fd/6[23]|fifo[12])\t)[^\x1b\n]*", rb"\1NOW", out)
@@ -174,16 +205,25 @@ os.mkfifo("pipe"); os.makedirs("shared/s")
 with open("shared/s/f", "w") as f: f.write("1\n")
 wrong = handed = 0
 for i in range(count):
-    for p in ("f1", "f2", "d1", "d2"):
+    for p in ("f1", "f2", "d1", "d2", "a"):
         if os.path.isdir(p) and not os.path.islink(p):
             shutil.rmtree(p)
         elif os.path.lexists(p):
             os.remove(p)
     streams = {}
     if mode == "folders":
-        folder("d1", 2)
-        folder("d2", 2, "d1")
+        wide = rnd.random() < 0.06
+        folder("d1", 3 if wide else 2)
+        folder("d2", 3 if wide else 2, "d1")
+        if rnd.random() < 0.15:
+            for d in ("d1", "d2"): odd(d + "/h")
         files = rnd.choice([["d1", "d2"]] * 6 + [["d1/", "d2"], ["d1", "d2/sub"], ["d1/a", "d2"], ["d1", "nope"], ["d1", "d1"], ["d2", "d1/b"]])
+        if rnd.random() < 0.1:
+            odd("a")
+            files = rnd.choice([["a", "d1"], ["d1", "a"], ["a", "nope"], ["nope", "a"], ["a", "d2/h"]])
+        # nobody writes into these pipes, so both programs would wait for ever
+        found = files + [f"{x}/{os.path.basename(y)}" for x, y in (files, files[::-1])]
+        if any(os.path.exists(f) and stat.S_ISFIFO(os.stat(f).st_mode) for f in found): files = ["d1", "d2"]
     else:
         x = text()
         write("f1", x)

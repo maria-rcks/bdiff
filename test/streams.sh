@@ -24,6 +24,9 @@ check 'diff -ub <(printf a) <(printf b)'; check 'printf a | diff -ub - nb'; chec
 check "LC_ALL=en_US.UTF-8 diff -up <(printf 'é\n1\n2\n3\nx\n') <(printf 'é\n1\n2\n3\ny\n')"; check 'printf a | diff - /dev/stdin'; check 'printf a | diff -s /dev/stdin -'; check 'printf "a\nb\n" | diff -y - -'; check '(read x; diff - a) < a'
 for o in -r -ru "-rN --" "--label X -r" ""; do check "LC_ALL=en_US.UTF-8 diff $o g1 g2"; done
 mkdir -p l1/s l2/s; cp g1/* l1/s; cp g2/* l2/s; ln -s ../../l1 l1/s/up; ln -s ../../l2 l2/s/up; check 'LC_ALL=en_US.UTF-8 diff -r l1 l2'
+# names whose order isn't certain: behind a link, in a folder without a partner, and under a name that is a file on the other side
+for k in 1 2; do mkdir -p far$k lk$k lone$k; echo $k | tee far$k/é far$k/z far$k/f lk$k/a lone$k/a > /dev/null; ln -s ../far$k lk$k/s; done; cp -r far1 lone1/only; mkdir lone3; cp -r far1 lone3/just; : > lone2/only; chmod 0 lone2/only
+for o in -r -rN -rP -rq -ry; do check "LC_ALL=en_US.UTF-8 diff $o lk1 lk2"; check "LC_ALL=en_US.UTF-8 diff $o lone1 lone2"; check "LC_ALL=en_US.UTF-8 diff $o lone2 lone1"; check "LC_ALL=en_US.UTF-8 diff $o far1 nope"; check "LC_ALL=en_US.UTF-8 diff $o lone3 lone2"; check "LC_ALL=en_US.UTF-8 diff $o lone2 lone3"; done
 # zero bytes and carriage returns, and files without a size
 printf '\0\r\n' > z1; printf '\0\n' > z2; for o in "" -q -s -u; do check "diff --strip-trailing-cr $o z1 z2"; done
 for i in 1 2; do (for k in {1..1500}; do printf 'x\r\n'; done; printf "\\0\r\nend$i\r\n") > z$((i+2)); done; check 'diff --strip-trailing-cr z3 z4'
@@ -39,6 +42,16 @@ mkdir -p i d3 d4 h1/s h2/s; echo 1 > i/f; ln -s ../i d3/x; ln -s ../i d4/x; ln -
 for o in "" -r -rs -rq -y -ry; do check "diff $o d3 d4"; check "diff $o h1 h2"; done
 # output of more than one piece, where it isn't certain at once who answers
 seq -f 'line %g' 20000 | head -c -1 > o1a; sed 's/0$/x/' o1a > o2a; for o in "-u -b" "-c -w" "-up" "-y -b"; do check "diff $o o1a o2a"; check "LC_ALL=en_US.UTF-8 diff $o o1a o2a"; done
+check 'for w in {1..400}; do diff -y -W$w a b; done'; # the place of the right side for every width
+# every byte right at the edge of the left side and of the right one
+for c in {0..255}; do printf "xxxxx\\$(printf %03o $c)z\n"; done > edge; for w in 20 21 23; do check "diff -a -y -W$w edge empty"; check "diff -a -y -W$w empty edge"; done
+# an empty file without permissions counts as a missing file or folder
+mkdir da de do; : > gone; : > da/gone; echo x > da/f; mkdir de/gone; echo x > de/gone/f; : > do/gone; chmod 0 gone do/gone; echo q > de/f
+for o in "" -N -P -Nr -Pr -Ns -Nq; do for d in da de do d empty a /dev/null nope; do check "diff $o $d gone"; check "diff $o gone $d"; done; check "diff $o de/f do/gone"; check "diff $o do de/gone"; done
+for k in "mkfifo K" "ln -s /dev/null K" "mkdir K" "echo 1 > K" "ln -s nowhere K"; do at=$((${at:-0}+1)); mkdir -p k$at/1 k$at/2; : > k$at/1/h; chmod 0 k$at/1/h; eval "${k//K/k$at/2/h}"; for o in "" -N -P -rN -rP -Nq; do check "timeout 5 diff $o k$at/1 k$at/2"; check "timeout 5 diff $o k$at/2 k$at/1"; done; done
+# names and patterns that aren't UTF-8, or only in part
+mkdir u1 u2; for f in $'\303\251\251' $'\303\251a\251' $'\251\303\251' $'\303' $'\303\251' $'\364\220\200\200' $'\355\240\200' $'\374\204\200\200\200\200'; do echo 1 > "u1/$f"; done
+for x in '?' '??' '???' '*?' '?a*' $'?\251' $'\303?' $'*\251?'; do for l in C C.UTF-8; do check "LC_ALL=$l diff -x '$x' u1 u2"; done; done
 check 'diff -y -W0 a b'; check 'diff -y -W 100 -W 120 a b'
 # what stands in the original's place: never this program again, and everything else as it is
 want=$("$theirs" --version); stands() { # WHAT RIGHT: 1 when the original has to answer
@@ -49,6 +62,17 @@ cp "$ours" stand; stands "a copy" 0; chmod 111 stand; stands "a copy that can't 
 for body in "exec $ours \"\$@\"" "$ours \"\$@\"" "exec bdiff \"\$@\""; do printf '#!/bin/sh\n%s\n' "$body" > stand; chmod 755 stand; stands "$body" 0; done
 for body in "exec $theirs \"\$@\"" "$theirs \"\$@\"" "# bdiff is mentioned
 exec $theirs \"\$@\""; do printf '#!/bin/sh\n%s\n' "$body" > stand; stands "$body" 1; done
+# where a script leads can hang on what only the shell knows, stand behind many comments or in a second script
+mkdir w w/x; cp "$ours" w/copy; cp "$ours" w/bdiff; cp "$theirs" w/real; many=$(for i in {1..80}; do echo "# a comment of some length, number $i"; done)
+leads() { # RIGHT NAME: every way to call w/NAME
+  for body in "exec \"\$(dirname \"\$0\")/w/$2\" \"\$@\"" "P=$PWD/w; exec \"\${P}/$2\" \"\$@\"" "P=$PWD/w; exec \$P/$2 \"\$@\"" "P=$PWD/w; exec \"\$P\"/$2 \"\$@\"" "cd $PWD/w; exec ./$2 \"\$@\"" "cd $PWD; exec w/$2 \"\$@\"" \
+    "exec \"\$HOME/w/$2\" \"\$@\"" "exec ~/w/$2 \"\$@\"" "exec \${HOME}/w/$2 \"\$@\"" "exec \"\$(dirname \"\$0\")/w/x/../$2\" \"\$@\"" "D=\$(cd \"\$(dirname \"\$0\")\" && pwd); exec \"\$D/w/$2\" \"\$@\"" "$many
+exec $PWD/w/$2 \"\$@\""; do printf '#!/bin/bash\n%s\n' "$body" > stand; chmod 755 stand; HOME=$PWD stands "$body" $1; done; }
+leads 0 copy; leads 1 real
+for body in "PATH=$PWD/w:\$PATH; $many
+exec bdiff \"\$@\"" "PATH=$PWD/w:\$PATH; exec \"\${REAL:-bdiff}\" \"\$@\"" "exec $PWD/two \"\$@\""; do printf '#!/bin/bash\nexec %s/w/copy "$@"\n' "$PWD" > two; chmod 755 two; printf '#!/bin/bash\n%s\n' "$body" > stand; stands "$body" 0; done
+# what a script mentions isn't read when it is a pipe
+printf '#!/bin/bash\n: /dev/stdin /dev/fd/0\nexec "%s" "$@"\n' "$theirs" > stand; [ "$(printf 'a\nb\nc\n' | BDIFF_ORIGINAL=$PWD/stand "$ours" -E - b)" = "$("$theirs" a b)" ] || { bad=$((bad+1)); echo "DIFFERENT: a script that mentions standard input"; }; n=$((n+1))
 printf '#!/bin/sh\n# blood-tool\0\nexit 5\n' > stand; stands "something with the mark of our tools" 0
 cp "$theirs" stand; stands "the original" 1; chmod 111 stand; stands "the original, unreadable" 1; rm -f stand
 printf '#!/bin/sh\nenv | sort | grep -v "^_=\\|^PWD\\|^SHLVL"\n' > stand; chmod 755 stand; env -i A=b BDIFF_ORIGINAL=$PWD/stand "$ours" --version > o1; n=$((n+1)); [ "$(cat o1)" = "A=b
