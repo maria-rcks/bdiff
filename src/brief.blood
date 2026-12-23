@@ -349,8 +349,9 @@ fn compare_short(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, shortest: 
     let fb: Vec<u8> = Vec.zeroed_u8(s.b.len())
     for k in x_out { fa[k.to_u64()] = 1 }
     for k in y_out { fb[k.to_u64()] = 1 }
-    let xs = s.a.clone()
-    let ys = s.b.clone()
+    let whole = s.gaps.len() == 0 && g.nothing()
+    let xs = if whole { std.mem.take(mut s.a) } else { s.a.clone() }
+    let ys = if whole { std.mem.take(mut s.b) } else { s.b.clone() }
     take_out(mut xs, x_out)
     take_out(mut ys, y_out)
     let work = Search { ahead: [], back: [], found: [], touched: false, short: s.gaps.len() > 0 }
@@ -360,37 +361,15 @@ fn compare_short(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, shortest: 
     for k in work.found {
         if k.second { mark(mut fb, y_out, k.from, k.to) } else { mark(mut fa, x_out, k.from, k.to) }
     }
-    if !slide_short(s.a, mut fa, fb) || !slide_short(s.b, mut fb, fa) { return .None }
-    // the context of a change is made of real lines
-    for gap in s.gaps { if !is_quiet(fa, gap.at_a, keep) || !is_quiet(fb, gap.at_b, keep) { return .None } }
-    // the lines paired in the end have to be equal beyond their hashes
-    let i: u64 = 0
-    let j: u64 = 0
-    let p: Vec<u8> = []
-    let q: Vec<u8> = []
-    loop () {
-        while i < fa.len() && fa[i] == 1 { i += 1 }
-        while j < fb.len() && fb[j] == 1 { j += 1 }
-        if i == fa.len() || j == fb.len() {
-            if i != fa.len() || j != fb.len() { return .None }
-            break
-        }
-        if s.a[i] != s.b[j] { return .None }
-        if !is_stand_in(s.a[i]) {
-            let x = a[s.a_starts[i].to_u64()..s.a_starts[i + 1].to_u64()]
-            let y = b[s.b_starts[j].to_u64()..s.b_starts[j + 1].to_u64()]
-            if !std.bytes.eq(x, y) {
-                if g.nothing() { return .None }
-                p.clear()
-                q.clear()
-                hash_line(x, 0, x.len(), g, mut p)
-                hash_line(y, 0, y.len(), g, mut q)
-                if !std.bytes.eq(p, q) { return .None }
-            }
-        }
-        i += 1
-        j += 1
-        continue()
+    if whole {
+        slide(mut fa, fb) { i, j => same_line(a, s.a_starts, i, j) }
+        slide(mut fb, fa) { i, j => same_line(b, s.b_starts, i, j) }
+        if !holds(Keys { text: a, starts: s.a_starts }, fa, Keys { text: b, starts: s.b_starts }, fb) { return .None }
+    } else {
+        if !slide_short(s.a, mut fa, fb) || !slide_short(s.b, mut fb, fa) { return .None }
+        // the context of a change is made of real lines
+        for gap in s.gaps { if !is_quiet(fa, gap.at_a, keep) || !is_quiet(fb, gap.at_b, keep) { return .None } }
+        if !holds_short(s, a, fa, b, fb, g) { return .None }
     }
     let skips_a = [Skip { at: s.gaps[k].at_a, lines: lines[k] } for k in 0..lines.len()]
     let skips_b = [Skip { at: s.gaps[k].at_b, lines: lines[k] } for k in 0..lines.len()]
@@ -403,6 +382,35 @@ fn is_quiet(changed: [u8], at: u64, reach: u64) -> bool {
     let from = if at > reach { at - reach } else { 0 }
     let to = std.num.min(at + reach + 1, changed.len())
     std.bytes.find_byte(changed, from, to, 1) == to
+}
+
+/// Whether the lines paired in the end are equal beyond their hashes.
+fn holds_short(s: Short, a: [u8], fa: [u8], b: [u8], fb: [u8], g: Ignore) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    let p: Vec<u8> = []
+    let q: Vec<u8> = []
+    loop () {
+        while i < fa.len() && fa[i] == 1 { i += 1 }
+        while j < fb.len() && fb[j] == 1 { j += 1 }
+        if i == fa.len() || j == fb.len() { return i == fa.len() && j == fb.len() }
+        if s.a[i] != s.b[j] { return false }
+        if !is_stand_in(s.a[i]) {
+            let x = a[s.a_starts[i].to_u64()..s.a_starts[i + 1].to_u64()]
+            let y = b[s.b_starts[j].to_u64()..s.b_starts[j + 1].to_u64()]
+            if !std.bytes.eq(x, y) {
+                if g.nothing() { return false }
+                p.clear()
+                q.clear()
+                hash_line(x, 0, x.len(), g, mut p)
+                hash_line(y, 0, y.len(), g, mut q)
+                if !std.bytes.eq(p, q) { return false }
+            }
+        }
+        i += 1
+        j += 1
+        continue()
+    }
 }
 
 /// `slide` for short lists. Whether it stayed away from the stand-ins.

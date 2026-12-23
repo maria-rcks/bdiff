@@ -121,6 +121,8 @@ fn end_line(program: [u8], path: [u8], m: std.ReadMap, mut t: Text) -> bool need
     true
 }
 
+fn is_open(d: [u8]) -> bool { d.len() > 0 && d[d.len() - 1] != '\n' }
+
 fn has_zero(d: [u8]) -> bool {
     let n = std.num.min(d.len(), 4096)
     std.bytes.find_byte(d, 0, n, 0) < n
@@ -271,6 +273,9 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
         let start = r.out.bytes.len()
         let f = bdiff.print.Function.new(r.c_letters)
         let color = r.o.color
+        // with white space ignored, GNU sometimes sets a last line without a line feed apart, and by
+        // which rule isn't known
+        if context > 0 && r.o.space != .All && is_open(x) && is_open(y) { f.unsure = true }
         match r.o.form {
             .Unified => {
                 header(mut r.out.bytes, r.o, 0, a, "---", false)

@@ -455,7 +455,8 @@ struct Counts {
 
 fn Counts.of(wanted: [u64], enough: u32) -> Counts {
     let size: u64 = 64
-    while size < wanted.len() * 2 { size *= 2 }
+    // many of them are the same lines
+    while size * 3 < wanted.len() * 4 { size *= 2 }
     let c = Counts { keys: Vec.filled(size, 0u64), used: Vec.zeroed_u8(size), in_a: Vec.zeroed_atomic_u32(size), in_b: Vec.zeroed_atomic_u32(size), filter: Vec.filled(size / 4, 0u64), enough }
     let mask = size - 1
     let bits = c.filter.len() - 1
