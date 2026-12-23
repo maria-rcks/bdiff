@@ -266,6 +266,8 @@ fn compare_short(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, shortest: 
         for k in s.alone.a { for z in k.to_u64()..std.num.min(k.to_u64() + reach, s.a.len()) { wanted.push(s.a[z]) } }
         for k in s.alone.b { for z in k.to_u64()..std.num.min(k.to_u64() + reach, s.b.len()) { wanted.push(s.b[z]) } }
     }
+    // a stand-in is no line: left uncounted, it ends the short way when a decision reaches it
+    wanted.retain() { h => !is_stand_in(h) }
     // the limit for frequent lines depends on how many there are, which this count tells: count far enough
     let c = Counts.of(wanted, often((a_end - head) + (b_end - head)))
     c.scan_part(s.a, false, false)
@@ -304,6 +306,8 @@ fn compare_short(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, shortest: 
         if k.second { mark(mut fb, y_out, k.from, k.to) } else { mark(mut fa, x_out, k.from, k.to) }
     }
     if !slide_short(s.a, mut fa, fb) || !slide_short(s.b, mut fb, fa) { return .None }
+    // the context of a change is made of real lines
+    for gap in s.gaps { if !is_quiet(fa, gap.at_a, keep) || !is_quiet(fb, gap.at_b, keep) { return .None } }
     // the lines paired in the end have to be equal beyond their hashes
     let i: u64 = 0
     let j: u64 = 0
@@ -337,6 +341,13 @@ fn compare_short(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, shortest: 
     let skips_b = [Skip { at: s.gaps[k].at_b, lines: lines[k] } for k in 0..lines.len()]
     let Short { a_starts, b_starts, .. } = move s
     .Some(Script { a: Side { starts: move a_starts, changed: move fa, skips: move skips_a }, b: Side { starts: move b_starts, changed: move fb, skips: move skips_b }, before: count_lines(a[0..head]) })
+}
+
+/// Whether nothing changed from `reach` lines before line `at` to as many after it.
+fn is_quiet(changed: [u8], at: u64, reach: u64) -> bool {
+    let from = if at > reach { at - reach } else { 0 }
+    let to = std.num.min(at + reach + 1, changed.len())
+    std.bytes.find_byte(changed, from, to, 1) == to
 }
 
 /// `slide` for short lists. Whether it stayed away from the stand-ins.

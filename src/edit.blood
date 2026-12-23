@@ -942,9 +942,13 @@ fn search(xs: [u64], ys: [u64], whole: Box, mut s: Search, shortest: bool, threa
         let head = equal_lines(xs[..c.ah.to_u64()], ys[..c.bh.to_u64()], c.al.to_u64(), c.bl.to_u64()).to_i64()
         c.al += head
         c.bl += head
+        // equal lines that end at a stand-in could go on behind it
+        if s.short && ((c.al < c.ah && is_stand_in(xs[c.al.to_u64()])) || (c.bl < c.bh && is_stand_in(ys[c.bl.to_u64()]))) { s.touched = true }
         let tail = equal_before(xs[c.al.to_u64()..], ys[c.bl.to_u64()..], (c.ah - c.al).to_u64(), (c.bh - c.bl).to_u64()).to_i64()
         c.ah -= tail
         c.bh -= tail
+        if s.short && ((c.al < c.ah && is_stand_in(xs[(c.ah - 1).to_u64()])) || (c.bl < c.bh && is_stand_in(ys[(c.bh - 1).to_u64()]))) { s.touched = true }
+        if s.touched { return }
         if c.al == c.ah {
             if s.short { for h in ys[c.bl.to_u64()..c.bh.to_u64()] { if is_stand_in(h) { s.touched = true } } }
             if c.bl < c.bh { s.found.push(Found { second: true, from: c.bl.to_u64(), to: c.bh.to_u64() }) }
