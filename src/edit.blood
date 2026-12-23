@@ -35,12 +35,6 @@ const PIECE: u64 = 262144
 const MANY: u64 = 131072
 const PORTION: u64 = 16384
 
-/// Asks for large memory pages, which are quicker to get. Only a hint.
-pub shareable extern service Memory {
-    fn large_u32(d: [u32]) = "bdiff_large_u32";
-    fn large_u64(d: [u64]) = "bdiff_large_u64";
-}
-
 fn pieces(len: u64, size: u64) -> Vec<u64> { [i * size for i in 0..(len + size - 1) / size] }
 
 /// How many bytes `a` and `b` begin with that are the same.
@@ -158,7 +152,7 @@ fn feeds(text: [u8], at: u64, to: u64) -> u32 {
 }
 
 /// Splits `text[from..to]` into lines and hashes them.
-fn lines_of(text: [u8], from: u64, to: u64) -> Side needs { std.tasks.Tasks, Memory } {
+fn lines_of(text: [u8], from: u64, to: u64) -> Side needs { std.tasks.Tasks } {
     if to - from >= LARGE { return lines_of_large(text, from, to) }
     let guess = (to - from) / 24 + 16
     let starts: Vec<u32> = Vec.with_capacity(guess)
@@ -186,7 +180,7 @@ fn lines_of(text: [u8], from: u64, to: u64) -> Side needs { std.tasks.Tasks, Mem
 
 /// The same on several threads: count the line feeds of each piece, then every thread knows which
 /// lines are its own.
-fn lines_of_large(text: [u8], from: u64, to: u64) -> Side needs { std.tasks.Tasks, Memory } {
+fn lines_of_large(text: [u8], from: u64, to: u64) -> Side needs { std.tasks.Tasks } {
     let counts = std.tasks.par_map_dynamic(pieces(to - from, PIECE), 1) { p => std.bytes.count_byte(text[from + p..std.num.min(from + p + PIECE, to)], '\n') }
     // how many line feeds come before each piece
     let sums: Vec<u64> = [0]
@@ -194,7 +188,6 @@ fn lines_of_large(text: [u8], from: u64, to: u64) -> Side needs { std.tasks.Task
     let n = sums[sums.len() - 1] + if text[to - 1] == '\n' { 0 } else { 1 }
     // starts[i + 1] is behind the i-th line feed
     let starts: Vec<u32> = Vec.filled(n + 1, 0u32)
-    Memory.large_u32(starts)
     starts[0] = from.to_u32()
     std.tasks.par_for_chunks_mut(mut starts.slice_mut(1, n + 1), PORTION) { k, mut out =>
         let skip = k * PORTION
@@ -231,14 +224,13 @@ fn lines_of_large(text: [u8], from: u64, to: u64) -> Side needs { std.tasks.Task
     Side { starts: move starts, hashes: move hashes, changed: [] }
 }
 
-fn hash_lines(text: [u8], starts: [u32]) -> Vec<u64> needs { std.tasks.Tasks, Memory } {
+fn hash_lines(text: [u8], starts: [u32]) -> Vec<u64> needs { std.tasks.Tasks } {
     let n = starts.len() - 1
     let out: Vec<u64> = Vec.filled(n, 0u64)
     if n < MANY {
         for i in 0..n { out[i] = hash(text, starts[i].to_u64(), starts[i + 1].to_u64()) }
         return out
     }
-    Memory.large_u64(out)
     std.tasks.par_for_chunks_mut(mut out.view_of_mut(), PORTION) { k, mut part =>
         for i in 0..part.len() {
             let z = k * PORTION + i
@@ -1110,7 +1102,7 @@ fn decide_surely(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest:
 /// Compares two texts that differ. `same` is how many bytes both begin with. `shortest` is
 /// `--minimal`. Of the lines both begin and end with, `keep` on each side take part in the
 /// comparison, so that changes can slide into the context shown.
-pub fn compare(a: [u8], b: [u8], same: u64, shortest: bool, g: Ignore, keep: u64) -> Script needs { std.tasks.Tasks, Memory } {
+pub fn compare(a: [u8], b: [u8], same: u64, shortest: bool, g: Ignore, keep: u64) -> Script needs { std.tasks.Tasks } {
     let head = same
     while head > 0 && a[head - 1] != '\n' { head -= 1 }
     let most = std.num.min(a.len(), b.len()) - head
