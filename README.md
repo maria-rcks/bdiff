@@ -1,24 +1,24 @@
 # bdiff
 
-GNU `diff` for Linux, rewritten in [Blood](https://blood-lang.org): the same edits, output, messages and exit codes, in less time.
+GNU `diff` for Linux, rewritten in [Blood](https://blood-lang.org): it prints what GNU diff 3.10 prints, in less time, and hands over the calls it isn't sure about.
 
-It is checked against GNU diffutils 3.10 as Debian 13 ships it. Early work, for x86-64 only. `patch`, `diff3` and `sdiff` are to follow.
+It is checked against GNU diffutils 3.10 as Debian 13 ships it. Early work: an independent check of an earlier version found 19 faults, most of them around pipes, special files and handing over. They are fixed, and there may be more. For x86-64 only. `patch`, `diff3` and `sdiff` are to follow.
 
 ## The same edit as GNU
 
-Two files usually have many shortest edits, and GNU diff picks a certain one. bdiff picks the same one. On more than 489,000 different edits from the histories of ten projects (CPython, curl, Deno, Django, Go, nginx, PostgreSQL, Rails, React and Tokio) no output differed. 148,282 of them come from four projects that were not looked at before the rules were final.
+Two files usually have many shortest edits, and GNU diff picks a certain one. bdiff picks the same one. In samples from the histories of 14 projects, hundreds of thousands of edits, no output differed any more once the rules were complete. The last rule was missing until the independent check: with `-w`, `-b`, `-Z` or `-i`, 3 of 90,000 edits had come out differently. [docs/choices.md](docs/choices.md) has the counts.
 
-How that works was found out by asking GNU diff, not by reading its source: [docs/choices.md](docs/choices.md).
+How GNU diff picks was found out by asking it, not by reading its source.
 
 ## Build
 
-You need Blood 0.0.19, clang 16 or newer, lld and musl-dev.
+You need Blood 0.0.20, clang 16 or newer, lld and musl-dev.
 
 ```sh
 ./build.sh        # makes out/diff
 ```
 
-Put it in a folder that comes first on `PATH`. The original has to stay at `/usr/bin/diff`, or `BDIFF_ORIGINAL` names it. The processor needs AVX2 (x86-64-v3).
+Put it in a folder that comes first on `PATH`. The original has to stay at `/usr/bin/diff`, or `BDIFF_ORIGINAL` names it. On a processor without AVX2 every call goes to the original.
 
 ## What it answers itself
 
@@ -27,38 +27,34 @@ Put it in a folder that comes first on `PATH`. The original has to stay at `/usr
 - **What to ignore:** `-w`, `-b`, `-Z`, `-i`, `-B`, `--strip-trailing-cr`
 - **The rest:** `-a`, `-d`, `-p`, `--label`, `--color`, standard input, pipes, binary files, missing last line feeds
 
-These go to the original:
+## What goes to the original
+
+A call goes there as a whole or not at all, and before anything is printed or read from a pipe:
 
 - all other options, such as `-I`, `-F`, `-D`, `-E`, `-t`, `-T`, `-l`, `-X`, `-S`, `--from-file` and the `--*-format` ones, abbreviated long options, wrong calls, `--help` and `--version`
-- `-B` with `-e`, `-n` or `-y`, `-p` without `-u` or `-c`, `--color` with other forms than normal and `-u`, and `--color=auto` on a terminal
+- `-B` with `-y`, `-p` without `-u` or `-c`, `--color` with other forms than normal and `-u`, and `--color=auto` on a terminal
 - exclude patterns with `[`, `\` or `/`, and options with quotes or letters outside of ASCII
-- languages other than English, and locales with another order than bytes or English
-- in a UTF-8 locale, `-y` with letters outside of ASCII, and `-p` where such a letter begins a line
-- files over 2 GB, unless they are the same or `-q` is enough
-- `-w`, `-b` or `-Z` with context, when neither file ends in a line feed
+- languages other than English, locales with another order than bytes or English, and with `-u` or `-c` time zones written out with summer time, such as `CET-1CEST,M3.5.0,M10.5.0/3`
+- in a UTF-8 locale `-y` and `-p` with folders and pipes, and with files where a letter outside of ASCII matters
+- in an English locale folders with names that have letters outside of ASCII, or that differ only in case and punctuation and have a letter after a digit or `$`
 
-Files that can be read only once, such as pipes and standard input, go there before they are read: with `-w`, `-b` or `-Z` and context, and in a UTF-8 locale with `-y` and `-p`.
+Without an original on the system, bdiff answers these with a right edit if it knows the options, and ends with 127 if it doesn't.
 
-In English locales a folder goes to the original when its names have letters outside of ASCII, or differ only in case and punctuation and have a letter after a digit or `$`. The rest of the tree doesn't, unless there are links in it. Without an original on the system, bdiff answers these with a correct edit if it knows the options.
+## Known differences
 
-Known differences: when output and errors go to the same place, they can be mixed in another order. GNU's limit for very different files was not checked beyond 16 million lines. A pipe with more than 2 GB that differs ends with an error, and so does a file that is cut off while it is compared with a pipe.
+- Files over 4 GB that differ: two plain files go to the original. In folders or through a pipe the call ends with an error.
+- When output and errors go to the same place, they can be mixed in another order.
+- One pipe under two names (`diff -y - /dev/stdin`): the original itself answers now one way and now another.
+- GNU's limit for very different files was not checked beyond 16 million lines.
 
 ## Speed
 
-Median times against the original and the best of all rivals that print the same edit:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/numbers-dark.svg">
+  <img src="docs/numbers-light.svg" alt="Two small files: bdiff 0.3 ms, BusyBox 0.4 ms, Blood's own 0.5 ms, GNU 3.10 0.5 ms, GNU 3.12 0.5 ms, uutils 1.6 ms. 1 MB, 20 changes: bdiff 1.4 ms, GNU 3.10 4.0 ms, GNU 3.12 4.3 ms. 100 MB, the same: bdiff 13 ms, Blood's own 21 ms, git 22 ms, GNU 3.12 79 ms, GNU 3.10 83 ms, BusyBox 95 ms, toybox 129 ms, uutils 251 ms. 100 MB, 30 changes: bdiff 66 ms, Blood's own 72 ms, GNU 3.10 1.2 s, GNU 3.12 1.4 s. 100 MB, 30,000 changes: Blood's own 95 ms, bdiff 244 ms, GNU 3.10 1.5 s, GNU 3.12 2.1 s. 10,000 files, 100 changed: bdiff 21 ms, Blood's own 59 ms, GNU 3.12 75 ms, GNU 3.10 91 ms." width="760">
+</picture>
 
-| | bdiff | GNU 3.10 | best rival |
-|---|---|---|---|
-| two small files, `-u` | **0.58 ms** | 1.33 ms | 1.02 ms, BusyBox |
-| 100 KB, 12 changes, `-u` | **1.1 ms** | 2.1 ms | 1.9 ms, GNU 3.12 |
-| 1 MB, 20 changes, `-u` | **1.4 ms** | 6.6 ms | 6.3 ms, GNU 3.12 |
-| 1 MB, 1,500 changes, `-u` | 4.4 ms | 9.5 ms | **4.1 ms**, Blood's bdiff |
-| 100 MB, the same | **22 ms** | 157 ms | 34 ms, git |
-| 100 MB, 30 changes, `-u` | **28 ms** | 1.3 s | 89 ms, Blood's bdiff |
-| 100 MB, 30,000 changes, `-u` | 217 ms | 1.7 s | **111 ms**, Blood's bdiff |
-| 10,000 files, 100 changed, `-ru` | **33 ms** | 116 ms | 102 ms, GNU 3.12 |
-
-[All 15 rows with 7 rivals, memory and size](docs/numbers.md).
+Only programs that print the same edit. bdiff loses to the diff that comes with Blood when large files have many changes. For very different files it needs one and a half to three times GNU's processor time, spread over several processors: it wins when they are free, and loses on a busy machine. [All 15 rows with 7 rivals, memory and size](docs/numbers.md).
 
 ## Tests
 
@@ -67,7 +63,7 @@ test/fuzz.py 1 5000            # made-up calls, also through pipes; `folders` as
 test/real.py https://github.com/nginx/nginx.git 20000 -- -u
 test/small.py 6 3              # all pairs of files with up to 6 lines of 3 kinds
 test/hard.sh                   # files made to break the short way for mostly equal files
-test/streams.sh                # pipes, full disks, closed files, permissions
+test/streams.sh                # pipes, permissions, files being written to, and what can stand in the original's place
 test/frequent.py               # the probes behind one of the rules
 ```
 

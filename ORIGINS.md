@@ -9,9 +9,10 @@ Everything that was read to write bdiff, and what for. No source of GNU diffutil
 | E. Myers, "An O(ND) Difference Algorithm and Its Variations", 1986 | the comparison |
 | The manual of GNU diffutils, and `diff --help` | the options |
 | The output of GNU diff 3.10 as Debian 13 ships it, on made-up files and on public histories | everything else: which edit is picked, all formats, messages and exit codes. [docs/choices.md](docs/choices.md) has the experiments |
-| Blood 0.0.19 (MIT): `docs/guide`, `skills/blood/SKILL.md` and its references, signatures in `std`, single functions in `std/os/fd.blood`, `std/bytes/ops.blood`, `std/sys/fs/stat.blood`, `std/vec.blood` and `std/hash_fast.blood`, lines of `pkg/jni` and `pkg/pty`, and in `std/rt/buf.blood` and `std/rt/arena.blood` how the runtime starts | using the language, and skipping its start-up checks |
-| `src/original.blood` of burl (MIT, same owner) | how to declare `execv` |
+| Blood 0.0.19 and 0.0.20 (MIT): `docs/guide`, `skills/blood/SKILL.md` and its references, signatures in `std`, single functions in `std/os/fd.blood`, `std/bytes/ops.blood`, `std/sys/fs/stat.blood`, `std/vec.blood` and `std/hash_fast.blood`, lines of `pkg/jni` and `pkg/pty`, and in `std/rt/buf.blood` and `std/rt/arena.blood` how the runtime starts | using the language, and skipping its start-up checks |
+| `src/original.blood` of burl (MIT, same owner) | how to declare `execv`, in an earlier version |
 | Notes of the same owner on how small programs start quickly | the build and `src/memory.c`, which was written from them without the code they mention |
+| `build/start.c`, `test/alone.sh`, `test/handover.py` and ORIGINS.md of bproc (MIT, same owner), and the owner's rules for finding the original | `src/gate.c`, which is an adapted copy of `start.c`, and the tests for what stands in the original's place |
 | README and ORIGINS.md of brep, README, build script and license files of burl, the file list of bernel | how a repository of this family looks |
 
 ## Seen, and not opened

@@ -17,6 +17,8 @@ All pairs of files with up to 6 lines of 3 kinds and up to 5 lines of 4 kinds, e
 
 The manual describes the last point under `--horizon-lines`. With `-u` and `-c`, as many of those lines stay in the comparison as there are lines of context. That showed on real edits: `-U0` agreed at once, `-u` in 92%.
 
+The order matters. First the beginning both files share, byte for byte, gives back its lines of context. Only then the shared end is measured, so it can reach into them, and gives back its own. When lines count as equal without being the same (`-w`, `-b`, `-Z`, `-i`), this decides whether a change slides to the last line. The other way round, 3 of 90,000 real edits were wrong, which an independent check found. Asked with all files of up to 6 lines that are `x` or `x` and a space, in five context sizes, and with missing last line feeds: 0 differ.
+
 ## Default mode
 
 - **Lines without a partner** in the other file are left out of the search. With that rule: 0 of 277,511 pairs differ. On 235,312 real edits, 1.6% did.
@@ -48,8 +50,10 @@ Letters and digits decide first, `$` before `0`. Then case, small before capital
 |---|---|---|
 | curl, Django, Go, PostgreSQL, Rails, React: used to find the rules | 235,312 | 0 |
 | the same projects, chosen again with a shift | 147,080 | 0 |
-| CPython, Deno, nginx, Tokio: first looked at when the rules were final | 148,282 | 0 |
+| CPython, Deno, nginx, Tokio: first looked at when these rules were final | 148,282 | 0 |
+| Redis, nginx, curl, Tokio, with the rule about the shared end | 130,592 | 0 |
+| Docker, Elixir, Jekyll: first looked at after that | 156,764 | 0 |
 
-Each is every n-th modified file of a history. Up to 41,160 edits are in both of the first two, so at least 489,514 are different ones. The samples were compared in the normal form or with `-u`, the last one in both and with `--minimal`, and 12,000 edits of the second in 31 forms. `test/real.py` does the same with any repository.
+Each is every n-th modified file of a history, and some edits are in more than one sample. The first three were compared in the normal form, with `-u` or with `--minimal`, and 12,000 edits of the second in 31 forms, with versions before the independent check. The last two mostly with options that ignore something: `-u -b`, `-c -w -i`, `-U1 -Z`, `-u -w`, `-u -i`, `-y`, `-u -w -B` and others. `test/real.py` does the same with any repository.
 
 An earlier hash let the length of a line cancel out its first letter. Two different lines then looked the same, and 3 of 382,392 edits came out in another of the shortest forms. The check of the result can't see that, because the edit is still right. Only comparing with the original did.
