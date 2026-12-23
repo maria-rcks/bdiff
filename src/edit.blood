@@ -556,6 +556,22 @@ fn left_out(d: [u64], real: u64, alone: [u32], c: [Counts], second: bool, mut mo
     out
 }
 
+/// What `left_out` finds in one file, and the lines it would have to know the count of.
+struct LeftOut { lines: Vec<u32>, missing: Vec<u64> }
+
+fn left_out_apart(d: [u64], real: u64, alone: [u32], c: [Counts], second: bool, reach: u64) -> LeftOut {
+    let missing: Vec<u64> = []
+    let lines = left_out(d, real, alone, c, second, mut missing, reach)
+    LeftOut { lines: move lines, missing: move missing }
+}
+
+fn both_left_out(x: [u64], x_real: u64, x_alone: [u32], y: [u64], y_real: u64, y_alone: [u32], c: [Counts], reach: u64) -> (LeftOut, LeftOut) needs { std.tasks.Tasks } {
+    if x_alone.len() + y_alone.len() < 20000 {
+        return (left_out_apart(x, x_real, x_alone, c, false, reach), left_out_apart(y, y_real, y_alone, c, true, reach))
+    }
+    all { left_out_apart(x, x_real, x_alone, c, false, reach), left_out_apart(y, y_real, y_alone, c, true, reach) }
+}
+
 /// Takes the lines at `out` from `d`.
 fn take_out(mut d: Vec<u64>, out: [u32]) {
     if out.len() == 0 { return }
@@ -1194,8 +1210,13 @@ fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) 
             rounds.push(move c)
             wanted.clear()
             reach *= 4
-            x_out = left_out(x, x.len(), alone.a, rounds, false, mut wanted, reach)
-            y_out = left_out(y, y.len(), alone.b, rounds, true, mut wanted, reach)
+            let (p, q) = both_left_out(x, x.len(), alone.a, y, y.len(), alone.b, rounds, reach)
+            let LeftOut { lines: p_lines, missing: p_missing } = move p
+            let LeftOut { lines: q_lines, missing: q_missing } = move q
+            x_out = move p_lines
+            y_out = move q_lines
+            wanted.append_copy(p_missing)
+            wanted.append_copy(q_missing)
         }
     }
     for k in x_out { f.a[k.to_u64()] = 1 }
