@@ -10,6 +10,22 @@ pub struct Input {
 
 pub fn Input.is_folder(f: Input) -> bool { if f.stat is .Some(s) { s.kind() == .Folder } else { false } }
 
+/// Whether this can only be read once: standard input, a pipe, a device.
+pub fn Input.is_stream(f: Input) -> bool {
+    let .Some(s) = f.stat else { return false }
+    f.standard || (s.kind() != .Regular && !s.is_null())
+}
+
+/// Whether standard input stands at its beginning, or has no such thing.
+pub fn at_start() -> bool needs { Sys } { try { Sys.lseek(0, 0, 1)? == 0 } catch { std.os.Errno { .. } => true } }
+
+/// Whether a text has a zero byte in its first block. How long that is depends on the file system.
+pub fn has_zero(f: Input, d: [u8]) -> bool {
+    let block: u64 = if f.stat is .Some(s) { s.block() } else { 4096 }
+    let n = std.num.min(d.len(), block)
+    std.bytes.find_byte(d, 0, n, 0) < n
+}
+
 /// What went wrong, in the words of the original's C library.
 pub fn reason(code: i32) -> str {
     if code == 2 { "No such file or directory" }
@@ -72,27 +88,33 @@ fn is_mapped(f: Input) -> bool {
     !f.standard && st.kind() == .Regular && st.size() >= MAPPED
 }
 
-/// Maps a file, or gives an empty map for one that is read instead.
-pub fn map(f: Input) -> std.ReadMap needs { Sys, std.os.Libc } fails { std.os.Errno } {
-    let .Some(st) = f.stat else { return std.ReadMap.empty() }
-    if !is_mapped(f) { return std.ReadMap.empty() }
-    let fd = std.os.from_raw(Sys.open(zero_ended(f.path), 0)?)
-    defer std.os.close_quiet(move fd)
-    std.os.mmap_ro_fd(fd.borrow(), st.size())?
+/// Opens a file for `map` and `load`. -1 for one that isn't there. Both files are opened before either
+/// is read, because whoever writes to two pipes may wait for both.
+pub fn open_input(f: Input) -> i32 needs { Sys } fails { std.os.Errno } {
+    if f.stat is .None { return -1 }
+    if f.standard { return 0 }
+    Sys.open(zero_ended(f.path), 0)?
 }
 
-/// Reads a file that isn't mapped.
-pub fn load(f: Input, mut t: Text) needs { Sys } fails { std.os.Errno } {
+pub fn close_input(f: Input, fd: i32) needs { Sys } { if fd > 0 && !f.standard { let _ = Sys.close(fd) } }
+
+/// Maps an open file, or gives an empty map for one that is read instead.
+pub fn map(f: Input, fd: i32) -> std.ReadMap needs { std.os.Libc } {
+    let .Some(st) = f.stat else { return std.ReadMap.empty() }
+    if fd < 0 || !is_mapped(f) { return std.ReadMap.empty() }
+    let handle = std.os.from_raw(fd)
+    // some file systems can't do it, and then the file is read
+    let m = try { std.os.mmap_ro_fd(handle.borrow(), st.size())? } catch { std.os.Errno { .. } => std.ReadMap.empty() }
+    let _ = std.os.into_raw(move handle)
+    m
+}
+
+/// Reads an open file that isn't mapped.
+pub fn load(f: Input, fd: i32, mut t: Text) needs { Sys } fails { std.os.Errno } {
     t.len = 0
     let .Some(st) = f.stat else { return }
-    if f.standard {
-        read_all(0, 0, mut t)?
-        return
-    }
-    let fd = Sys.open(zero_ended(f.path), 0)?
-    let failed: Option<i32> = try { read_all(fd, if st.kind() == .Regular { st.size() } else { 0 }, mut t)?; .None } catch { std.os.Errno { code } => .Some(code) }
-    Sys.close(fd)
-    if failed is .Some(code) { fail std.os.Errno { code } }
+    if fd < 0 { return }
+    read_all(fd, if !f.standard && st.kind() == .Regular { st.size() } else { 0 }, mut t)?
 }
 
 /// Everything printed. It goes out in large pieces.
@@ -124,6 +146,7 @@ pub fn complain(program: [u8], path: [u8], text: str) needs { Sys } {
     m.push_str(": ")
     m.push_str(text)
     m.push_byte('\n')
+    Sys.wrote()
     try { Sys.write(2, m)?; () } catch { std.os.Errno { .. } => {} }
 }
 

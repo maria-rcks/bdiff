@@ -13,6 +13,7 @@ pub shareable extern service Sys {
     fn become(@ptr path: [u8], words: [u8]) -> i32 = "bdiff_become";
     fn guard(@ptr path: [u8], words: [u8]) = "bdiff_guard";
     fn wrote() = "bdiff_wrote";
+    fn lseek(fd: i32, offset: i64, whence: i32) -> i64 fails { std.os.Errno } = "lseek";
     fn fork() -> i32 fails { std.os.Errno } = "fork";
     fn waitpid(pid: i32, @ptr mut status: [i32], options: i32) -> i32 fails { std.os.Errno } = "waitpid";
     fn exit(code: i32) = "_exit";
@@ -36,6 +37,8 @@ pub fn Stat.kind(s: Stat) -> Kind {
 }
 pub fn Stat.size(s: Stat) -> u64 { if s.words[6] < 0 { 0 } else { s.words[6].to_u64() } }
 pub fn Stat.block(s: Stat) -> u64 { if s.words[7] <= 0 { 4096 } else { s.words[7].to_u64() } }
+/// `/dev/null`: nothing to read, as often as one likes.
+pub fn Stat.is_null(s: Stat) -> bool { s.kind() == .Char && s.words[5] == 259 }
 pub fn Stat.seconds(s: Stat) -> i64 { s.words[11] }
 pub fn Stat.nanos(s: Stat) -> i64 { s.words[12] }
 pub fn Stat.same(s: Stat, o: Stat) -> bool { s.words[0] == o.words[0] && s.words[1] == o.words[1] }

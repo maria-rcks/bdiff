@@ -123,11 +123,6 @@ fn end_line(program: [u8], path: [u8], m: std.ReadMap, mut t: Text) -> bool need
 
 fn is_open(d: [u8]) -> bool { d.len() > 0 && d[d.len() - 1] != '\n' }
 
-fn has_zero(d: [u8]) -> bool {
-    let n = std.num.min(d.len(), 4096)
-    std.bytes.find_byte(d, 0, n, 0) < n
-}
-
 fn is_blank(text: [u8], from: u32, to: u32, g: bdiff.edit.Ignore) -> bool {
     let f = from.to_u64()
     let t = to.to_u64()
@@ -157,6 +152,16 @@ fn name_pair(mut r: Run, a: [u8], b: [u8]) {
 /// to the original.
 const LONGEST: u64 = 2000000000
 
+/// Whether the text of two files can show that their answer isn't certain here.
+fn Run.may_ask(r: Run) -> bool {
+    if r.o.brief { return false }
+    let context = r.o.form == .Unified || r.o.form == .Context
+    (context && r.o.context > 0 && r.o.space != .All) || (!r.c_letters && (r.o.functions || r.o.form == .Side))
+}
+
+/// Gives the whole call to the original, if there is one. Only while nothing was printed or read.
+fn Run.hand_over(r: Run) needs { Sys, std.sys.Env } { if find_original() is .Some(path) { become(path, r.whole) } }
+
 /// Compares two files. `deep` when they were found in folders. 0 same, 1 different, 2 trouble.
 fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
     let g = bdiff.edit.Ignore { space: r.o.space, any_case: r.o.any_case }
@@ -165,8 +170,9 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
     let one_file = false
     if a.stat is .Some(x) {
         if b.stat is .Some(y) {
-            one_file = x.same(y) && a.standard == b.standard
-            if !one_file && exact && r.o.brief && !a.standard && !b.standard && x.kind() == .Regular && y.kind() == .Regular && x.size() != y.size() {
+            // `-` can also have another name, but not once some of it was read
+            one_file = x.same(y) && (a.standard == b.standard || at_start())
+            if !one_file && exact && r.o.brief && !a.standard && !b.standard && x.kind() == .Regular && y.kind() == .Regular && x.size() != y.size() && x.size() > 0 && y.size() > 0 {
                 say(mut r, "Files ", a.path, " and ", b.path, " differ\n")
                 return 1
             }
@@ -176,10 +182,15 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
         if r.o.say_same { say(mut r, "Files ", a.path, " and ", b.path, " are identical\n") }
         return 0
     }
+    let stream = a.is_stream() || b.is_stream()
+    // what can be read only once can't be handed over later
+    if stream && r.may_ask() { r.hand_over() }
+    // one pipe under two names, which the original may read twice
+    if stream && one_file && a.standard != b.standard { r.hand_over() }
     if !r.guarded && (is_mapped(a) || is_mapped(b)) {
         r.guarded = true
         if r.original is .None { r.original = find_original() }
-        if r.original is .Some(path) { Sys.guard(path, r.whole) }
+        if !stream && r.original is .Some(path) { Sys.guard(path, r.whole) } else { Sys.guard("\0", r.whole) }
     }
     // the buffers of the last pair are used again
     let ta = std.mem.replace(mut r.text_a, Text { data: [], len: 0 })
@@ -187,23 +198,28 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
     ta.len = 0
     tb.len = 0
     let trouble = false
-    let ma = try { map(a)? } catch { std.os.Errno { code } => { complain(r.program, a.path, reason(code)); trouble = true; std.ReadMap.empty() } }
-    if ma.len() == 0 && !trouble { try { load(a, mut ta)? } catch { std.os.Errno { code } => { complain(r.program, a.path, reason(code)); trouble = true } } }
-    let failed = false
-    let mb = try { map(b)? } catch { std.os.Errno { code } => { complain(r.program, b.path, reason(code)); failed = true; std.ReadMap.empty() } }
-    if mb.len() == 0 && !failed { try { load(b, mut tb)? } catch { std.os.Errno { code } => { complain(r.program, b.path, reason(code)); failed = true } } }
+    let fa = open_or_say(r.program, a, mut trouble)
+    let fb = if one_file { -1 } else { open_or_say(r.program, b, mut trouble) }
+    let ma = map(a, fa)
+    let mb = map(b, fb)
+    if !trouble && ma.len() == 0 { load_or_say(r.program, a, fa, mut ta, mut trouble) }
+    if !trouble && mb.len() == 0 { load_or_say(r.program, b, fb, mut tb, mut trouble) }
+    close_input(a, fa)
+    close_input(b, fb)
     let status: u8 = 2
-    if !trouble && !failed {
+    if !trouble {
         let unended = false
-        if r.o.strip_cr {
+        // decided by the files as they are, before anything is dropped from them
+        let binary = !r.o.text && (has_zero(a, text_of(ma, ta)) || (!one_file && has_zero(b, text_of(mb, tb))))
+        if r.o.strip_cr && !binary {
             strip_cr(ma, mut ta)
             strip_cr(mb, mut tb)
         }
-        if r.o.form == .Ed && !(r.o.brief && exact) && (r.o.text || !(has_zero(text_of(ma, ta)) || has_zero(text_of(mb, tb)))) {
+        if r.o.form == .Ed && !(r.o.brief && exact) && !binary {
             unended = end_line(r.program, shown(r, 0, a.path), ma, mut ta)
             if end_line(r.program, shown(r, 1, b.path), mb, mut tb) { unended = true }
         }
-        status = compare_texts(mut r, a, b, deep, text_of(ma, ta), text_of(mb, tb), g, unended)
+        status = compare_texts(mut r, a, b, deep, text_of(ma, ta), if one_file { text_of(ma, ta) } else { text_of(mb, tb) }, g, unended, binary)
     }
     try { std.ReadMap.close(move ma)? } catch { std.os.Errno { .. } => {} }
     try { std.ReadMap.close(move mb)? } catch { std.os.Errno { .. } => {} }
@@ -212,13 +228,31 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
     status
 }
 
+fn open_or_say(program: [u8], f: Input, mut trouble: bool) -> i32 needs { Sys } {
+    try { open_input(f)? } catch {
+        std.os.Errno { code } => {
+            complain(program, f.path, reason(code))
+            trouble = true
+            -1
+        }
+    }
+}
+
+fn load_or_say(program: [u8], f: Input, fd: i32, mut t: Text, mut trouble: bool) needs { Sys } {
+    try { load(f, fd, mut t)? } catch {
+        std.os.Errno { code } => {
+            complain(program, f.path, reason(code))
+            trouble = true
+        }
+    }
+}
+
 /// The text of a file that is mapped or was read. A changed copy goes before the map.
 fn text_of(m: std.ReadMap, t: Text) -> [u8] { if t.len > 0 || m.len() == 0 { t.view() } else { m.view_of() } }
 
-fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g: bdiff.edit.Ignore, unended: bool) -> u8 needs { Sys, std.sys.Env, std.tasks.Tasks, bdiff.edit.Memory } {
+fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g: bdiff.edit.Ignore, unended: bool, binary: bool) -> u8 needs { Sys, std.sys.Env, std.tasks.Tasks, bdiff.edit.Memory } {
     let exact = g.nothing() && r.o.blank_lines && !r.o.strip_cr
     let all = prints_all(r.o) && !r.o.brief
-    let binary = !r.o.text && (has_zero(x) || has_zero(y))
     let head = bdiff.edit.same_start(x, y)
     let same = head == x.len() && head == y.len()
     if !same && (binary || (r.o.brief && exact)) {
@@ -227,7 +261,7 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
     }
     if !same && (x.len() > LONGEST || y.len() > LONGEST) {
         r.original = find_original()
-        if r.original is .None {
+        if r.original is .None || a.is_stream() || b.is_stream() {
             complain(r.program, if x.len() > LONGEST { a.path } else { b.path }, reason(27))
             return 2
         }
@@ -309,7 +343,7 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
             .Rcs => bdiff.print.rcs(mut r.out.bytes, p, y, q, list),
             .Normal => bdiff.print.normal(mut r.out, x, p, y, q, list, color),
         }
-        if f.unsure {
+        if f.unsure && !a.is_stream() && !b.is_stream() {
             if find_original() is .Some(path) {
                 r.original = .Some(move path)
                 r.out.bytes.truncate(start)
@@ -333,6 +367,10 @@ fn kind_name(s: Stat) -> str {
         .Char => "character special file",
         .Other => "weird file",
     }
+}
+
+fn say_kinds(mut r: Run, a: [u8], x: Stat, b: [u8], y: Stat) {
+    say(mut r, "File ", a, " is a ${kind_name(x)} while file ", b, " is a ${kind_name(y)}\n")
 }
 
 /// One name that is in either folder or in both.
@@ -371,8 +409,9 @@ fn compare_entry(mut r: Run, a: Input, b: Input, name: [u8], in_a: bool, in_b: b
     }
     if p.stat is .Some(x) {
         if q.stat is .Some(y) {
-            if x.kind() != .Regular || y.kind() != .Regular {
-                say(mut r, "File ", p.path, " is a ${kind_name(x)} while file ", q.path, " is a ${kind_name(y)}\n")
+            let one_file = x.same(y) && !prints_all(r.o)
+            if !one_file && (x.kind() != .Regular || y.kind() != .Regular) {
+                say_kinds(mut r, p.path, x, q.path, y)
                 return 1
             }
         }
@@ -385,12 +424,12 @@ fn push_arg(mut words: std.bytes.Bytes, w: [u8]) {
     words.push_byte(0)
 }
 
-/// Lets the original compare a pair whose answer isn't certain here.
+/// Lets the original compare a pair whose answer isn't certain here. If the call had a `--`, it is the
+/// last of the options given.
 fn ask_original(mut r: Run, a: Input, b: Input) -> u8 needs { Sys } {
     let words = std.bytes.Bytes.new()
     push_arg(mut words, r.program)
     for g in r.o.given { push_arg(mut words, g) }
-    push_arg(mut words, "--")
     push_arg(mut words, a.path)
     push_arg(mut words, b.path)
     r.out.flush()
@@ -423,8 +462,17 @@ fn compare_folders(mut r: Run, a: Input, b: Input, at: u64) -> u8 needs { Sys, s
             pair = std.mem.replace(mut r.tree[0], Pair.empty())
         }
     }
+    // A link can lead back to a folder further up. A call for a part of the tree wouldn't notice, so when
+    // there are links and the order isn't certain everywhere, the whole tree goes to the original.
+    if r.order == .English && r.o.recursive && r.inside.len() == 0 && r.original is .Some(_) {
+        let links = if r.tree.len() > 1 && !r.o.new_file && !r.o.first_new_file { pair.has_link() || any_link(r.tree) } else { has_link(a.path) || has_link(b.path) }
+        let budget: u64 = 20000
+        if links && in_doubt(a.path, b.path, r.o.excludes, r.o.new_file || r.o.first_new_file, mut budget) { r.hand_over() }
+    }
     if r.order == .English {
-        if pair.sort_english() is .Some(sorted) { pair = sorted.clone() } else if r.original is .Some(_) { return ask_original(mut r, a, b) }
+        if pair.sort_english() is .Some(sorted) { pair = sorted.clone() } else if r.original is .Some(_) {
+            return ask_original(mut r, a, b)
+        }
     }
     r.inside.push(Folders { a: a.stat, b: b.stat })
     let status: u8 = 0
@@ -501,6 +549,7 @@ fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std
             let m = std.bytes.Bytes.new()
             m.push_bytes(r.program)
             m.push_str(": cannot compare '-' to a directory\n")
+            Sys.wrote()
             try { Sys.write(2, m)?; () } catch { std.os.Errno { .. } => {} }
             return 2
         }
@@ -520,9 +569,9 @@ fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std
             if r.order == .English { r.original = find_original() }
             return compare_folders(mut r, a, b, UNREAD)
         }
-        r.original = find_original()
-        if r.original is .None { complain(r.program, a.path, "can't compare a directory with something else") }
-        return ask_original(mut r, a, b)
+        // a folder has a folder of the file's name in it
+        if a.stat is .Some(x) { if b.stat is .Some(y) { say_kinds(mut r, a.path, x, b.path, y) } }
+        return 1
     }
     compare_files(mut r, a, b, false)
 }

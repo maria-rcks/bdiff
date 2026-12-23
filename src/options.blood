@@ -95,7 +95,7 @@ pub fn read_options(args: [std.bytes.Bytes]) -> Options fails { Unsure } {
             continue
         }
         push_word(mut o.words, w)?
-        if !w.eq("--") { o.given.push(args[i - 1].clone()) }
+        o.given.push(args[i - 1].clone())
         if w[1] == '-' {
             if w.len() == 2 {
                 only_files = true

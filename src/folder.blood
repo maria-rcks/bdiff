@@ -82,27 +82,45 @@ fn strong(c: u8) -> u8 {
 }
 
 /// How two names stand in an English locale: -1, 1, or 0 when it isn't certain.
+///
+/// Letters and digits decide first, then case, small before capital, and in the end punctuation, which
+/// comes in the order of its bytes and before every letter and digit. Where names differ only in case
+/// or punctuation and have a letter right after a digit or `$`, the C library has another rule, which
+/// isn't known.
 fn english(a: [u8], b: [u8]) -> i32 {
     for c in a { if c > 126 || c < ' ' { return 0 } }
     for c in b { if c > 126 || c < ' ' { return 0 } }
     let i: u64 = 0
     let j: u64 = 0
     let by_case: i32 = 0
+    let last: u8 = 'a'
+    let odd = false
     loop () {
         while i < a.len() && strong(a[i]) == 0 { i += 1 }
         while j < b.len() && strong(b[j]) == 0 { j += 1 }
-        if i == a.len() && j == b.len() { return by_case }
+        if i == a.len() && j == b.len() { break }
         if i == a.len() { return -1 }
         if j == b.len() { return 1 }
         let x = strong(a[i])
         let y = strong(b[j])
         if x != y { return if x < y { -1 } else { 1 } }
-        // `$` is the only one of these that differs from its own lower case without being a letter
         if by_case == 0 && a[i] != b[j] { by_case = if a[i] > b[j] { -1 } else { 1 } }
+        if x >= 'a' && last < 'a' { odd = true }
+        last = x
         i += 1
         j += 1
         continue()
     }
+    if odd { return 0 }
+    if by_case != 0 { return by_case }
+    let k: u64 = 0
+    while k < a.len() && k < b.len() {
+        let x: u32 = if strong(a[k]) != 0 { 256 } else { a[k].to_u32() }
+        let y: u32 = if strong(b[k]) != 0 { 256 } else { b[k].to_u32() }
+        if x != y { return if x < y { -1 } else { 1 } }
+        k += 1
+    }
+    if a.len() < b.len() { -1 } else if a.len() > b.len() { 1 } else { 0 }
 }
 
 /// How the names of folders are ordered.
@@ -150,7 +168,9 @@ fn is_installed(locale: [u8]) -> bool needs { Sys } {
     }
     // the archive has the names of its locales near its beginning
     let head: Vec<u8> = Vec.zeroed_u8(ARCHIVE)
-    let n = peek("/usr/lib/locale/locale-archive\0", mut head) ?? 0
+    let fd = try { Sys.open("/usr/lib/locale/locale-archive\0", 0)? } catch { std.os.Errno { .. } => return false }
+    let n = try { read_some(fd, mut head.view_of_mut())? } catch { std.os.Errno { .. } => 0 }
+    Sys.close(fd)
     name.push_byte(0)
     std.bytes.find(head, 0, n, name) < n
 }
@@ -225,12 +245,57 @@ const FOLDER: u8 = 4
 /// Files up to this size are compared ahead.
 const SMALL: u64 = 49152
 
-/// The first bytes of a file, `SMALL` at most, or `.None` when it can't be read.
+/// All of a small file, or `.None` when it is larger or can't be read.
 fn peek(path: [u8], mut buf: Vec<u8>) -> Option<u64> needs { Sys } {
     let fd = try { Sys.open(path, 0)? } catch { std.os.Errno { .. } => return .None }
-    let n: Option<u64> = try { .Some(read_some(fd, mut buf.view_of_mut())?) } catch { std.os.Errno { .. } => .None }
+    let n: Option<u64> = try {
+        let got = read_some(fd, mut buf.view_of_mut())?
+        // files made up by the kernel come in pieces, so only a read of nothing is the end
+        if got < buf.len() && read_some(fd, mut buf.slice_mut(got, buf.len()))? == 0 { .Some(got) } else { .None }
+    } catch { std.os.Errno { .. } => .None }
     Sys.close(fd)
     n
+}
+
+/// Whether there is a link anywhere below a folder.
+pub fn has_link(path: [u8]) -> bool needs { Sys } {
+    let names = try { list(path, [], false)? } catch { std.os.Errno { .. } => return false }
+    for i in 0..names.spans.len() {
+        let kind = names.spans[i].kind
+        // 10 is a link, and 0 comes from file systems that don't tell
+        if kind == 10 || kind == 0 { return true }
+        if kind == FOLDER && has_link(join(path, names.name(i))) { return true }
+    }
+    false
+}
+
+fn Pair.has_link(p: Pair) -> bool {
+    // without a kind the two aren't of the same one, and either may be a link
+    for i in 0..p.place.len() { if p.place[i] == 3 && (p.names.spans[i].kind == 10 || p.names.spans[i].kind == 0) { return true } }
+    false
+}
+
+pub fn any_link(tree: [Pair]) -> bool {
+    for p in tree { if p.has_link() { return true } }
+    false
+}
+
+/// Whether the order of the names isn't certain in some folder of a tree. Goes through links as the
+/// comparison does. `one_sided` when a folder without a partner is compared too. Links can go in
+/// circles, so with more than `budget` folders the answer is yes.
+pub fn in_doubt(a: [u8], b: [u8], excludes: [std.bytes.Bytes], one_sided: bool, mut budget: u64) -> bool needs { Sys } {
+    if budget == 0 { return true }
+    budget -= 1
+    let missing = false
+    let x = try { list(a, excludes, true)? } catch { std.os.Errno { .. } => { missing = true; Names.empty() } }
+    let y = try { list(b, excludes, true)? } catch { std.os.Errno { .. } => { if missing { return false }; Names.empty() } }
+    let p = Pair.of(move x, move y)
+    if p.sort_english() is .None { return true }
+    for i in 0..p.place.len() {
+        if p.names.spans[i].kind == FILE || (p.place[i] != 3 && !one_sided) { continue }
+        if in_doubt(join(a, p.names.name(i)), join(b, p.names.name(i)), excludes, one_sided, mut budget) { return true }
+    }
+    false
 }
 
 /// Marks the small files of a pair of folders that are the same.
@@ -245,8 +310,7 @@ fn Pair.look(mut p: Pair, a: [u8], b: [u8]) needs { Sys } {
         g.push_byte(0)
         let .Some(n) = peek(f, mut x) else { continue }
         let .Some(m) = peek(g, mut y) else { continue }
-        // a read of fewer bytes than asked for has reached the end of a regular file
-        if n == m && n < SMALL && std.bytes.eq(x[..n], y[..n]) { p.same[i] = 1 }
+        if n == m && std.bytes.eq(x[..n], y[..n]) { p.same[i] = 1 }
     }
 }
 

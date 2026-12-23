@@ -19,7 +19,8 @@ int bdiff_become(const char *path, const char *words, size_t len) {
   return execv(path, (char *const *)argv);
 }
 
-/* Someone cut a file off while it was being read. The original starts afresh, unless there is output already. */
+/* Someone cut a file off while it was being read. The original starts afresh, unless something was printed already or
+   can't be read a second time. */
 static void shorter(int sig) {
   sigset_t none;
   (void)sig;
@@ -31,10 +32,10 @@ static void shorter(int sig) {
   _exit(2);
 }
 
-/* `path` and `words` have to stay where they are. */
+/* `path` and `words` have to stay where they are. An empty path means that there is no starting afresh. */
 void bdiff_guard(const char *path, const char *words, size_t len) {
   struct sigaction a = {.sa_handler = shorter};
-  saved_path = path; saved_words = words; saved_len = len;
+  saved_path = *path ? path : NULL; saved_words = words; saved_len = len;
   sigaction(SIGBUS, &a, NULL);
 }
 
