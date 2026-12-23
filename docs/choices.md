@@ -36,4 +36,12 @@ A change of nothing but blank lines is left out by itself. With `-u` and `-c` it
 
 ## Real edits
 
-See the README for the current count. Data: every n-th modified file in the histories of curl, Django, Go, PostgreSQL, Rails and React. The rules were tuned on one sample and then checked on a second one that shares no edit with it by position in the history.
+| Sample | Edits | Differ |
+|---|---|---|
+| curl, Django, Go, PostgreSQL, Rails, React: used to find the rules | 235,312 | 0 |
+| the same projects, chosen again with a shift | 147,080 | 0 |
+| CPython, Deno, nginx, Tokio: first looked at when the rules were final | 148,282 | 0 |
+
+Each is every n-th modified file of a history. Up to 41,160 edits are in both of the first two, so at least 489,514 are different ones. The samples were compared in the normal form or with `-u`, the last one in both and with `--minimal`, and 12,000 edits of the second in 31 forms. `test/real.py` does the same with any repository.
+
+An earlier hash let the length of a line cancel out its first letter. Two different lines then looked the same, and 3 of 382,392 edits came out in another of the shortest forms. The check of the result can't see that, because the edit is still right. Only comparing with the original did.

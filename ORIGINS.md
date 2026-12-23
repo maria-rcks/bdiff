@@ -9,14 +9,16 @@ Everything that was read to write bdiff, and what for. No source of GNU diffutil
 | E. Myers, "An O(ND) Difference Algorithm and Its Variations", 1986 | the comparison |
 | The manual of GNU diffutils, and `diff --help` | the options |
 | The output of GNU diff 3.10 as Debian 13 ships it, on made-up files and on public histories | everything else: which edit is picked, all formats, messages and exit codes. [docs/choices.md](docs/choices.md) has the experiments |
-| Blood 0.0.19 (MIT): `docs/guide`, `skills/blood/SKILL.md` and its references, signatures in `std`, single functions in `std/os/fd.blood`, `std/bytes/ops.blood`, `std/sys/fs/stat.blood` and lines of `pkg/jni` and `pkg/pty` | using the language |
+| Blood 0.0.19 (MIT): `docs/guide`, `skills/blood/SKILL.md` and its references, signatures in `std`, single functions in `std/os/fd.blood`, `std/bytes/ops.blood`, `std/sys/fs/stat.blood`, `std/vec.blood` and `std/hash_fast.blood`, lines of `pkg/jni` and `pkg/pty`, and in `std/rt/buf.blood` and `std/rt/arena.blood` how the runtime starts | using the language, and skipping its start-up checks |
 | `src/original.blood` of burl (MIT, same owner) | how to declare `execv` |
-| README and ORIGINS.md of brep, the file list of bernel | how a repository of this family looks |
+| Notes of the same owner on how small programs start quickly | the build and `src/memory.c`, which was written from them without the code they mention |
+| README and ORIGINS.md of brep, README, build script and license files of burl, the file list of bernel | how a repository of this family looks |
 
 ## Seen, and not opened
 
 - Blood ships a package `pkg/diff` and an app `apps/bdiff`. Both mention GNU in comments, and what they were written after isn't stated. Only their READMEs were read. The app is measured as a rival.
 - brep's code. Parts of it are written after GNU sources.
+- The sources of the rivals in docs/numbers.md. toybox, uutils and Blood's bdiff were built from source for the measurements, the others came as packages.
 - An earlier `diff` by another agent of the same owner, which had looked into GNU's source.
 
 ## What can't be excluded
