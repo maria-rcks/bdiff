@@ -40,6 +40,20 @@ A change of nothing but blank lines is left out by itself. With `-u` and `-c` it
 
 A zero byte in the first block makes a file binary. The block is the one `stat` reports, so it depends on the file system: 4,096 bytes on most, 1,024 in `/proc`, 2 MB on a tmpfs with huge pages. Each file is judged by its own block, before `--strip-trailing-cr` drops anything. Asked with a zero at different places on all three.
 
+## Where the right side of `-y` starts
+
+At a tab stop, three columns or more after the left side. Of all stops the one that shows the most of each line is taken, and of two that show the same the later one. That happens at the widths 21, 37, 53 and so on. Checked at every width from 1 to 800.
+
+A character that takes no room is still printed right after a full column, but not a zero byte, `\v` or `\f`. Checked with every byte at 18 places and with 360,000 lines of control characters.
+
+## Files that count as missing
+
+With `-N`, and with `-P` for the first of the two, an empty file without any permission counts as missing. As an operand it can also stand for a missing folder. A file of that kind which is found in a folder, because the other operand is a file of the same name, is opened like any other. In a tree nothing but files and folders is compared with something missing: a pipe or a device is only in one of the two. Checked with 2,340 pairs of operands and 891 pairs in trees.
+
+## Exclude patterns
+
+In a UTF-8 locale a name is excluded when it matches by characters or by bytes, and only by bytes when the name or the pattern isn't UTF-8. The C library still takes the longer forms of five and six bytes for characters. Checked with 1,859 names and 2,500 patterns.
+
 ## The order of names in English locales
 
 Letters and digits decide first, `$` before `0`. Then case, small before capital. Then the whole names from the left, with punctuation in the order of its bytes and before all letters and digits. Checked with 1.5 million pairs of random names against the C library, and with 1,000 folders. Where names are equal but for case and punctuation, and a letter follows a digit or `$`, 12% of 488,697 pairs were the other way round. By which rule isn't known, so the original decides.

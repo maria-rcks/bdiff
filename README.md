@@ -45,6 +45,8 @@ Without an original on the system, bdiff answers these with a right edit if it k
 - Files over 4 GB that differ: two plain files go to the original. In folders or through a pipe the call ends with an error.
 - When output and errors go to the same place, they can be mixed in another order.
 - One pipe under two names (`diff -y - /dev/stdin`): the original itself answers now one way and now another.
+- In an English locale a tree is read to its end before it is known that the original has to answer, and then takes longer than with the original alone: 2.1 instead of 1.4 seconds for 130,000 folders with one such name in the last of them.
+- `BDIFF_ORIGINAL` can name a script. One that leads back to bdiff is passed over, but not when it hides where it leads, as in `exec "$(cat name)"`: the two then start each other without end.
 - GNU's limit for very different files was not checked beyond 16 million lines.
 
 ## Speed
