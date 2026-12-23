@@ -50,6 +50,7 @@ fn line_end(text: [u8], at: u64, to: u64) -> u64 { std.num.min(std.bytes.find_by
 
 /// Adds the lines of `text[from..to]`, at most `most` of them. Where it stopped.
 fn add_lines(text: [u8], from: u64, to: u64, most: u64, g: Ignore, mut key: Vec<u8>, mut starts: Vec<u32>, mut hashes: Vec<u64>) -> u64 {
+    if g.nothing() { return add_plain(text, from, to, most, mut starts, mut hashes) }
     let at = from
     let n: u64 = 0
     while at < to && n < most {
@@ -60,6 +61,32 @@ fn add_lines(text: [u8], from: u64, to: u64, most: u64, g: Ignore, mut key: Vec<
         n += 1
     }
     at
+}
+
+/// `add_lines` with whole lines, 32 bytes at a time.
+fn add_plain(text: [u8], from: u64, to: u64, most: u64, mut starts: Vec<u32>, mut hashes: Vec<u64>) -> u64 {
+    let start = from
+    let at = from
+    let left = most
+    while at < to {
+        let found = feeds(text, at, to)
+        while found != 0 {
+            if left == 0 { return start }
+            let end = at + found.trailing_zeros().to_u64() + 1
+            starts.push(start.to_u32())
+            hashes.push(hash(text, start, end))
+            start = end
+            left -= 1
+            found = found & (found - 1)
+        }
+        at += 32
+    }
+    if start < to && left > 0 {
+        starts.push(start.to_u32())
+        hashes.push(hash(text, start, to))
+        start = to
+    }
+    start
 }
 
 /// Adds a stretch that is the same in both files: its first and last lines and a stand-in between.
@@ -126,7 +153,7 @@ fn cut(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, g: Ignore) -> Option
         if places > PLACES { return .None }
         // on to the next two lines in a row that are equal
         let found = (std.u64.MAX, 0u64)
-        for window in [26u64, 300] {
+        for window in [4u64, 26, 300] {
             if window == 300 { wide += 1 }
             if wide > 50 { return .None }
             xs.clear()
@@ -138,7 +165,7 @@ fn cut(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, g: Ignore) -> Option
             xe.push(x_to.to_u32())
             ye.push(y_to.to_u32())
             // the end of a window isn't the end of a file
-            found = pair_near(xs, x_to == a_end, ys, y_to == b_end, if window == 26 { 25 } else { 300 })
+            found = pair_near(xs, x_to == a_end, ys, y_to == b_end, if window == 300 { 300 } else { window - 1 })
             if found.0 != std.u64.MAX { break }
         }
         if found.0 == std.u64.MAX {
