@@ -7,8 +7,15 @@ pub struct Span { from: u32, to: u32 }
 
 fn Names.name(n: Names, i: u64) -> [u8] { n.text[n.spans[i].from.to_u64()..n.spans[i].to.to_u64()] }
 
-/// Whether `name` matches a pattern with `*` and `?`.
-fn matches(pattern: [u8], name: [u8]) -> bool {
+/// The bytes of the character at `at`, 1 where the text isn't UTF-8.
+fn char_len(s: [u8], at: u64) -> u64 {
+    let c = s[at]
+    let n: u64 = if c < 0xC2 || c > 0xF4 { 1 } else if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }
+    if at + n > s.len() || !std.bytes.is_valid_utf8_range(s, at, at + n) { 1 } else { n }
+}
+
+/// Whether `name` matches a pattern with `*` and `?`. In UTF-8, `?` is a whole character.
+fn matches(pattern: [u8], name: [u8], utf8: bool) -> bool {
     let p: u64 = 0
     let n: u64 = 0
     let star = std.u64.MAX
@@ -19,8 +26,8 @@ fn matches(pattern: [u8], name: [u8]) -> bool {
             back = n
             p += 1
         } else if p < pattern.len() && (pattern[p] == '?' || pattern[p] == name[n]) {
+            n += if utf8 && pattern[p] == '?' { char_len(name, n) } else { 1 }
             p += 1
-            n += 1
         } else if star != std.u64.MAX {
             p = star + 1
             back += 1
@@ -32,7 +39,7 @@ fn matches(pattern: [u8], name: [u8]) -> bool {
 }
 
 /// The names in a folder that no pattern of `-x` excludes, in no order.
-pub fn list(path: [u8], excludes: [std.bytes.Bytes]) -> Names needs { Sys } fails { std.os.Errno } {
+pub fn list(path: [u8], excludes: [std.bytes.Bytes], utf8: bool) -> Names needs { Sys } fails { std.os.Errno } {
     let names = Names { text: [], spans: [] }
     let fd = Sys.open(zero_ended(path), 0x90000)?
     let buf: Vec<u8> = Vec.zeroed_u8(32768)
@@ -48,7 +55,7 @@ pub fn list(path: [u8], excludes: [std.bytes.Bytes]) -> Names needs { Sys } fail
                 at = next
                 if name.eq(".") || name.eq("..") { continue }
                 let out = false
-                for x in excludes { if matches(x, name) { out = true } }
+                for x in excludes { if matches(x, name, utf8) { out = true } }
                 if out { continue }
                 let from = names.text.len().to_u32()
                 names.text.push_bytes(name)

@@ -201,10 +201,10 @@ pub fn read_options(args: [std.bytes.Bytes]) -> Options fails { Unsure } {
         }
     }
     if o.files.len() != 2 || o.labels.len() > 2 { fail Unsure { why: 9 } }
+    for x in o.excludes { for c in x.view_of() { if c == '[' || c == '\\' || c == '/' { fail Unsure { why: 13 } } } }
     // `-p` alone means a context diff, and so on: leave the rare mixtures to the original
     if o.functions && o.form != .Unified && o.form != .Context { fail Unsure { why: 10 } }
     if !o.blank_lines && !o.brief && o.form != .Normal { fail Unsure { why: 11 } }
     if o.color && o.form != .Normal && o.form != .Unified { fail Unsure { why: 12 } }
-    if o.form == .Ed || o.form == .Side { fail Unsure { why: 13 } }
     o
 }
