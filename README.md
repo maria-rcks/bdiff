@@ -34,6 +34,7 @@ These go to the original before anything is printed:
 - exclude patterns with `[`, `\` or `/`, and options with quotes or letters outside of ASCII
 - languages other than English, and locales with another order than bytes or English
 - in a UTF-8 locale, `-y` with letters outside of ASCII, and `-p` where such a letter begins a line
+- files over 2 GB, unless they are the same or `-q` is enough
 - `-w`, `-b` or `-Z` with context, when neither file ends in a line feed
 
 A folder whose names differ only in punctuation goes to the original in English locales; the rest of the tree doesn't. Without an original on the system, bdiff answers these with a correct edit if it knows the options.

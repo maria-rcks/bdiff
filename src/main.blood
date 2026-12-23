@@ -153,6 +153,10 @@ fn name_pair(mut r: Run, a: [u8], b: [u8]) {
     r.out.bytes.push_byte('\n')
 }
 
+/// Places in a text and numbers of lines have 32 bits, with room to spare. Longer files that differ go
+/// to the original.
+const LONGEST: u64 = 2000000000
+
 /// Compares two files. `deep` when they were found in folders. 0 same, 1 different, 2 trouble.
 fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
     let g = bdiff.edit.Ignore { space: r.o.space, any_case: r.o.any_case }
@@ -220,6 +224,15 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
     if !same && (binary || (r.o.brief && exact)) {
         say(mut r, if r.o.brief { "Files " } else { "Binary files " }, a.path, " and ", b.path, " differ\n")
         return 1
+    }
+    if !same && (x.len() > LONGEST || y.len() > LONGEST) {
+        r.original = find_original()
+        if r.original is .None {
+            complain(r.program, if x.len() > LONGEST { a.path } else { b.path }, reason(27))
+            return 2
+        }
+        if deep && !r.o.brief { name_pair(mut r, a.path, b.path) }
+        return ask_original(mut r, a, b)
     }
     let context = if r.o.form == .Unified || r.o.form == .Context { r.o.context } else { 0 }
     let list: Vec<bdiff.print.Change> = []
