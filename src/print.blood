@@ -198,8 +198,10 @@ fn function_line(mut out: std.bytes.Bytes, text: [u8], at: u64, mut f: Function)
         while start > 0 && text[start - 1] != '\n' { start -= 1 }
         let c = text[start]
         if c > 127 && !f.bytes_only { f.unsure = true }
-        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' {
-            let stop = std.num.min(end - 1, start + 40)
+        // the original searches a line without its last byte, even where that isn't a line feed
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'
+        if letter && end - 1 > start {
+            let stop = std.num.min(if text[end - 1] == '\n' { end - 1 } else { end }, start + 40)
             while stop > start && bdiff.edit.is_space(text[stop - 1]) { stop -= 1 }
             f.known.clear()
             f.known.push_byte(' ')
