@@ -166,7 +166,13 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
     let starts_a: Vec<u32> = [0]
     let starts_b: Vec<u32> = [0]
     if !same {
-        let s = bdiff.edit.compare(x, y, r.o.minimal, g, context)
+        let a_len = x.len()
+        let b_len = y.len()
+        x.resize_u8(a_len + bdiff.edit.PADDING, 0)
+        y.resize_u8(b_len + bdiff.edit.PADDING, 0)
+        let s = bdiff.edit.compare(x, a_len, y, b_len, r.o.minimal, g, context)
+        x.truncate(a_len)
+        y.truncate(b_len)
         list = bdiff.print.changes(s)
         let bdiff.edit.Script { a: side_a, b: side_b, before: lines_before } = move s
         let bdiff.edit.Side { starts: sa, .. } = move side_a
@@ -307,15 +313,16 @@ fn ask_original(mut r: Run, a: Input, b: Input) -> u8 needs { Sys } {
 
 fn compare_folders(mut r: Run, a: Input, b: Input) -> u8 needs { Sys, std.sys.Env } {
     let trouble = false
-    if a.stat is .Some(x) {
-        let loops = false
-        for f in r.inside { if f.a is .Some(y) { if x.same(y) { loops = true } } }
-        if loops { complain(r.program, a.path, "recursive directory loop"); return 2 }
+    // a link that leads back into a folder being compared ends here, unless the other side is new
+    let back_a = a.stat is .None
+    let back_b = b.stat is .None
+    for f in r.inside {
+        if a.stat is .Some(x) { if f.a is .Some(y) { if x.same(y) { back_a = true } } }
+        if b.stat is .Some(x) { if f.b is .Some(y) { if x.same(y) { back_b = true } } }
     }
-    if b.stat is .Some(x) {
-        let loops = false
-        for f in r.inside { if f.b is .Some(y) { if x.same(y) { loops = true } } }
-        if loops { complain(r.program, b.path, "recursive directory loop"); return 2 }
+    if back_a && back_b {
+        complain(r.program, if a.stat is .None { b.path } else { a.path }, "recursive directory loop")
+        return 2
     }
     let empty = Names { text: [], spans: [] }
     let x = if a.stat is .None { empty.clone() } else { try { list(a.path, r.o.excludes, !r.c_letters)? } catch { std.os.Errno { code } => { complain(r.program, a.path, reason(code)); trouble = true; empty.clone() } } }
