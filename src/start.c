@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -16,7 +17,10 @@ static volatile sig_atomic_t begun;
 
 /* The original starts afresh, unless something was printed or taken from a pipe. */
 _Noreturn static void give_up(const char *why) {
+  static atomic_flag first = ATOMIC_FLAG_INIT;
   const char *name = saved_words ? saved_words : "diff";
+  /* one thread does this for all, and ends the others with it */
+  if (atomic_flag_test_and_set(&first)) for (;;) pause();
   if (!begun && saved_words) bdiff_become(saved_words, saved_len);
   (void)!write(2, name, strlen(name));
   (void)!write(2, why, strlen(why));

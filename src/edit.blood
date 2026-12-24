@@ -43,6 +43,8 @@ const PAGE: u64 = 262144
 pub shareable extern service Memory {
     /// Brings `d[at]` closer to the processor. `at` may lie outside.
     fn fetch(@ptr d: [u64], at: u64) = "bdiff_fetch";
+    /// 1 where addresses are so few that more threads would cost the answer.
+    fn scarce() -> i32 = "bdiff_scarce";
 }
 
 fn pieces(len: u64, size: u64) -> Vec<u64> { [i * size for i in 0..(len + size - 1) / size] }
@@ -1383,7 +1385,7 @@ fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) 
     if xs.len() < MANY { take_out(mut xs, x_out) } else { xs = without(xs, x_out) }
     if ys.len() < MANY { take_out(mut ys, y_out) } else { ys = without(ys, y_out) }
     let s = Search { ahead: [], back: [], found: [], short: false, touched: false }
-    search(xs, ys, Box { al: 0, ah: xs.len().to_i64(), bl: 0, bh: ys.len().to_i64() }, mut s, shortest, true)
+    search(xs, ys, Box { al: 0, ah: xs.len().to_i64(), bl: 0, bh: ys.len().to_i64() }, mut s, shortest, Memory.scarce() == 0)
     for k in s.found { if k.second { mark(mut f.b, y_out, k.from, k.to) } else { mark(mut f.a, x_out, k.from, k.to) } }
     if f.a.len() + f.b.len() >= MANY * 2 {
         // Sliding only swaps lines that are equal, so the pairs can be checked at the same time.

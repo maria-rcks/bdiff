@@ -123,6 +123,11 @@ for g in "big1 big2" "mb1 mb2"; do for o in "" -w -e -y; do "$theirs" $o $g > ri
   s=0; (ulimit -v $m; PATH=$t/bin2 exec diff $o $g) > o2 2>&1 || s=$?; n=$((n+1)); cmp -s right o2 && [ $s = 1 ] && continue
   [ $s = 2 ] && [ "$(cat o2)" = "diff: memory exhausted" ] && continue; z=0; (ulimit -v $m; PATH=$t/bin1 exec diff $o $g) > o1 2>&1 || z=$?
   [ $s = $z ] && cmp -s o1 o2 && continue; bad=$((bad+1)); echo "DIFFERENT: diff $o $g with $m KB: exit $s, $(head -c 200 o2)"; done; done; done; rm mb1 mb2
+# no more of it than before the printing was shared out, where the original can't step in, and one word about it, not two
+seq 200000 | sed 's/$/ and some more words/' > short1; sed 's/[05] and/x and/' short1 > short2; awk '{ printf "%s", $1; for (i = 0; i < 30; i++) printf " word%05d", ($1 * 7 + i) % 99991; print "" }' short1 | head -100000 > long3; awk 'NR % 9 == 0 { $2 = "changed" } 1' long3 > long4
+for c in "-U0 short1 short2 49152" "-u long3 long4 131072"; do set -- $c; "$theirs" $1 --label x --label y - $3 < $2 > right; for m in 16384 32768 49152 65536 81920 98304 131072 163840 262144; do
+  s=0; (ulimit -v $m; PATH=$t/bin2 exec diff $1 --label x --label y - $3) < $2 > o2 2> e2 || s=$?; n=$((n+1)); [ $s = 1 ] && cmp -s right o2 && continue
+  [ $s = 2 ] && [ "$(cat e2)" = "diff: memory exhausted" ] && [ $m -lt $4 ] && continue; bad=$((bad+1)); echo "DIFFERENT: diff $1 - $3 with $m KB: exit $s, $(head -c 200 e2)"; done; done; rm long3 long4 short1 short2
 s=0; seq 300000 | (ulimit -v 6000; PATH=$t/bin2 exec diff big2 -) > o2 2>&1 || s=$?; n=$((n+1)); [ $s = 2 ] && [ "$(cat o2)" = "diff: memory exhausted" ] || { bad=$((bad+1)); echo "DIFFERENT: little memory and a pipe: exit $s, $(head -c 200 o2)"; }
 # files that are written to all the time. The answer may be any but "the same", a crash or an error
 timeout 60 python3 -c '

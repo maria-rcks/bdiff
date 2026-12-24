@@ -3,10 +3,12 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <immintrin.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -24,6 +26,26 @@ char *getenv(const char *name) {
   return 0;
 }
 __attribute__((constructor(101))) static void settle(void) { *(_Atomic uint32_t *)(__blood_rt_root + 8) = 0xA0000000u; }
+
+/* Whether addresses are scarce, as under `ulimit -v`. */
+int bdiff_scarce(void) {
+  static int known;
+  if (!known) { struct rlimit room; known = getrlimit(RLIMIT_AS, &room) || room.rlim_cur >= 2ul << 30 ? 1 : 2; }
+  return known == 2;
+}
+
+/* How many processors the runtime makes threads for. Each thread reserves nine megabytes of addresses, so where those
+   are scarce (`ulimit -v`) one does it all, and the rest is left for the texts. */
+int sched_getaffinity(pid_t pid, size_t size, cpu_set_t *set) {
+  long n = syscall(SYS_sched_getaffinity, pid, size, set);
+  if (n < 0) return -1;
+  unsigned char *b = (unsigned char *)set;
+  memset(b + n, 0, size - n);
+  if (!bdiff_scarce()) return 0;
+  int seen = 0;
+  for (long i = 0; i < n; i++) { b[i] = seen ? 0 : b[i] & -b[i]; seen |= b[i]; }
+  return 0;
+}
 
 /* What the runtime calls when it gets no memory, or is asked for more than there can be. Its own version, which
    build.sh takes out, ends the program with a status that means nothing to who asked for a diff. */
@@ -58,6 +80,7 @@ static void *place(char *block, size_t size, unsigned kind, size_t align) {
 #define JOB ((1ul << 20) + 64)
 static struct job { struct job *next; } *jobs;
 static int job_count;
+static int let_go(void);
 void *mmap(void *at, size_t len, int prot, int flags, int fd, off_t from) {
   if (len == JOB && !at && fd < 0) {
     lock();
@@ -66,7 +89,9 @@ void *mmap(void *at, size_t len, int prot, int flags, int fd, off_t from) {
     unlock();
     if (j) { memset((char *)j + JOB - 16, 0, 16); return j; }
   }
-  return (void *)syscall(SYS_mmap, at, len, prot, flags, fd, from);
+  void *p = (void *)syscall(SYS_mmap, at, len, prot, flags, fd, from);
+  if (p == MAP_FAILED && errno == ENOMEM && let_go()) p = (void *)syscall(SYS_mmap, at, len, prot, flags, fd, from);
+  return p;
 }
 int munmap(void *at, size_t len) {
   if (len == JOB) {
@@ -88,11 +113,9 @@ static int let_go(void) {
   return any;
 }
 static char *from_system(size_t len) {
-  for (;;) {
-    char *p = mmap(0, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p != MAP_FAILED) return p;
-    if (!let_go()) bdiff_no_memory();
-  }
+  char *p = mmap(0, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (p == MAP_FAILED) bdiff_no_memory();
+  return p;
 }
 
 static void *map(size_t size, size_t align) {
@@ -112,7 +135,8 @@ static void *map(size_t size, size_t align) {
 static char *wide, *wide_end;
 static void open_wide(void) {
   size_t len = 2 * HUGE;
-  char *p = mmap(0, len + HUGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  /* not our `mmap`, which may want the lock that is held here */
+  char *p = (char *)syscall(SYS_mmap, 0, len + HUGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (p == MAP_FAILED) return;
   wide = (char *)(((uintptr_t)p + HUGE - 1) & -HUGE);
   wide_end = wide + len;

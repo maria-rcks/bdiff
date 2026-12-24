@@ -26,8 +26,8 @@ build bites '$ a ssize_t read(int fd, void *to, size_t n) { return syscall(SYS_r
 build long 's/^    if compare_short(.*//' edit.blood &
 small="s/^const LARGE: u64 = .*/const LARGE: u64 = 64/; s/^const PIECE: u64 = .*/const PIECE: u64 = 32/; s/^const MANY: u64 = .*/const MANY: u64 = 4/; s/^const PORTION: u64 = .*/const PORTION: u64 = 3/; s/^const PAGE: u64 = .*/const PAGE: u64 = 5/; s/^const SHARE: i64 = .*/const SHARE: i64 = 3/; s/^const BLOCK: i64 = .*/const BLOCK: i64 = 4/; s/^const DEEP: i64 = .*/const DEEP: i64 = 4/"
 sames=$(sed -n "/^build weak/s/^build weak '\(.*\)' edit.blood 's.*/\1/p" test/hard.sh)
-build many 's/^    if compare_short(.*//' edit.blood "$small" edit.blood 's/^const TOGETHER: u64 = .*/const TOGETHER: u64 = 1/' print.blood &
-build both 's/^    if compare_short(.*//' edit.blood "$small" edit.blood "$sames" edit.blood 's/^const TOGETHER: u64 = .*/const TOGETHER: u64 = 1/' print.blood &
+build many 's/^    if compare_short(.*//' edit.blood "$small" edit.blood 's/^const MANY: u64 = .*/const MANY: u64 = 1/; s/^const PART: u64 = .*/const PART: u64 = 300/; s/^const ROUND: u64 = .*/const ROUND: u64 = 900/' print.blood &
+build both 's/^    if compare_short(.*//' edit.blood "$small" edit.blood "$sames" edit.blood 's/^const MANY: u64 = .*/const MANY: u64 = 1/; s/^const PART: u64 = .*/const PART: u64 = 300/; s/^const ROUND: u64 = .*/const ROUND: u64 = 900/' print.blood &
 build gaps 's/t->want - t->got, t->at/t->got ? 0 : t->want \/ 2, t->at/' start.c &
 build slow 's/^    let same: Option<bool> = if ma.len/    { let t = std.perf.now_ns(); while std.perf.now_ns() - t < 1000000000 {} }\n&/' files.blood &
 for j in $(jobs -p); do wait $j; done
