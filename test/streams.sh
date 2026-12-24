@@ -28,6 +28,9 @@ touch -d @1700000000 lw1 lw3; for o in '' -q -s -a -u -y; do for f in lw1 lw3; d
 check 'diff /proc/sys/net/ipv4/ip_forward /proc/sys/net/ipv4/tcp_sack'; check 'diff -r /proc/sys/net/ipv4/conf/lo /proc/sys/net/ipv4/conf/all'
 if mknod n5 c 1 3 2> /dev/null; then mkdir dv1 dv2; for i in 1 2; do mknod dv$i/n c 1 3; mknod dv$i/m c 1 $((i+2)); done; for o in "" -s -q -N; do check "diff -r $o dv1 dv2"; check "diff $o dv1/n dv2/n"; done; fi
 check 'diff -y big1 big1 > /dev/full'; check 'diff -y a a > /dev/full'
+# the same device, but for what else is compared: mode, owner, links and dates to the second
+if [ -e dv1/n ]; then for c in "touch -d @1000000001 N" "touch -d @1000000000.5 N" "chmod 600 N" "chown 5 N" "chgrp 5 N" "ln N N2"; do for o in -r -rs -rq "-r --no-dereference"; do check "rm -rf dw1 dw2; mkdir dw1 dw2; mknod dw1/n c 1 3; mknod dw2/n c 1 3; touch -d @1000000000 dw1/n dw2/n; (cd dw2; ${c//N/n}); rm -f dw2/n2; diff $o dw1 dw2"; done; done
+fi
 # a file that someone adds to between the look at its size and the reading
 if command -v strace > /dev/null; then for z in 5 100000; do for f in "g1x g2x" "g2x g1x"; do for o in "" -q; do check "seq $z > g1x; cp g1x g2x; (sleep .3; echo more >> g1x) & strace -f -qq -o /dev/null -P g1x -e trace=read,pread64 -e inject=read,pread64:delay_enter=600000:when=1 diff $o $f 2> /dev/null; echo \$?; wait"; done; done; done; fi
 # what can be read only once, where the answer comes from the original

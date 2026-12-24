@@ -44,9 +44,13 @@ pub fn Stat.is_absent(s: Stat) -> bool { s.kind() == .Regular && s.size() == 0 &
 pub fn Stat.is_null(s: Stat) -> bool { s.kind() == .Char && s.words[5] == 259 }
 pub fn Stat.seconds(s: Stat) -> i64 { s.words[11] }
 pub fn Stat.nanos(s: Stat) -> i64 { s.words[12] }
-/// Whether both are one file: also two names in different places for the same device.
+/// Whether both are one file. Two names in different places for the same device are one as well, but only when
+/// all else that the original compares is the same: mode, links, owner, group, size, and both dates to the second.
 pub fn Stat.same(s: Stat, o: Stat) -> bool {
-    (s.words[0] == o.words[0] && s.words[1] == o.words[1]) || (s.kind() is .Block | .Char && s.kind() == o.kind() && s.words[5] == o.words[5])
+    if s.words[0] == o.words[0] && s.words[1] == o.words[1] { return true }
+    if !(s.kind() is .Block | .Char) || s.words[5] != o.words[5] { return false }
+    for k in [2u64, 3, 4, 6, 11, 13] { if s.words[k] != o.words[k] { return false } }
+    true
 }
 pub fn Stat.empty() -> Stat { Stat { words: [0; 18] } }
 
