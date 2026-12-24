@@ -31,7 +31,8 @@ Start, the first version that was exact: two small files 0.9 ms, 1 MB with 20 ch
 ## Undone
 
 - Threads for files around 1 MB: reading both at once, collecting lines in two halves, counting each file by itself. Reading was level, the other two cost 1.3 to 2 ms, because the first use of the runtime's threads takes longer than they save.
-- Reading two files of 100 MB at once instead of one after the other, each with eight threads: level, 81 and 96 ms. The memory is the limit.
+- Reading two files of 100 MB at once instead of one after the other, each with eight threads: level, 81 and 96 ms on a busy machine.
+- Printing and checking the result on several threads, 100 MB with 30,000 changes: 18% and 10% faster, then 4% slower. Within the noise of a busy machine. Worth another look on a quiet one.
 - Pages fetched all at once (`MAP_POPULATE`), or large ones from 512 KB on, for the copies: within the noise.
 
 - Mapping each piece of a file with one call (`MADV_POPULATE_READ`): 100 MB with 30 changes became 50% slower.
@@ -40,4 +41,4 @@ Start, the first version that was exact: two small files 0.9 ms, 1 MB with 20 ch
 
 ## What holds the lost rows
 
-- **100 MB with 30,000 changes**, against Blood's bdiff, which needs about a third of the time. Where 490 ms went on a busy machine: reading 81, splitting and hashing both files 127, counting 54 to 88, the search 119, printing 28, checking the result 16, the rest 35. Reading and hashing alone take longer than all of Blood's bdiff, which looks closely only around the places that differ. That can't show which of several shortest edits GNU picks: how often a line occurs in the whole file decides what is left out, and where a deep search is split depends on all changes before. The stand-ins of the short way are a proof of that kind, but they need about 200 equal lines between two changes, and here there are 113.
+- **100 MB with 30,000 changes**, against Blood's bdiff. How far behind depends on the machine: about 190 ms against 155 while it was quiet, two to three times as long while other guests took much of the processors, because bdiff spreads the work over many threads and Blood's needs one. On the quiet machine the time went to the search (42 ms), splitting and hashing both files (39), reading (29), printing (20), counting (17), checking the result (12) and the rest (18). Blood's bdiff looks closely only around the places that differ. That alone can't show which of several shortest edits GNU picks: how often a line occurs in the whole file decides what is left out, and where a deep search is split depends on all changes before. The stand-ins of the short way are a proof of that kind, but they need about 200 equal lines between two changes, and here there are 113.
