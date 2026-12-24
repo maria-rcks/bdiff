@@ -19,7 +19,7 @@ Start, the first version that was exact: two small files 0.9 ms, 1 MB with 20 ch
 | looking at 4 lines instead of 26 where files part | 1 MB with 1,500 changes: 17% |
 | no copies without stand-ins, a smaller table | the same row: 9% |
 | large pages for the texts and lists of files around 1 MB: 165 page faults instead of 941 | 1 MB with 1,500 changes: 6.8 to 5.6 ms. 1 MB with 20 changes: 3.1 to 2.5 ms |
-| blocks up to 8 MB go back to a list and not to the system, which stopped all processors for a moment each time | shuffled lines: 277 to 244 ms. A fifth of the time had been such stops |
+| blocks up to 8 MB go back to a list and not to the system, which stopped all processors for a moment each time | shuffled lines: 277 to 244 ms, measured once on a busy machine. A fifth of the time had been such stops |
 | asking only for the counts that decide something, in one round, and counting lines that both files share once | 1 MB with 1,500 changes: the counting took 0.80 ms, now about 0.35. 100 MB with 30,000 changes: 88 to 54 ms |
 
 ## Given back
@@ -42,3 +42,4 @@ Start, the first version that was exact: two small files 0.9 ms, 1 MB with 20 ch
 ## What holds the lost rows
 
 - **100 MB with 30,000 changes**, against Blood's bdiff. How far behind depends on the machine: about 190 ms against 155 while it was quiet, two to three times as long while other guests took much of the processors, because bdiff spreads the work over many threads and Blood's needs one. On the quiet machine the time went to the search (42 ms), splitting and hashing both files (39), reading (29), printing (20), counting (17), checking the result (12) and the rest (18). Blood's bdiff looks closely only around the places that differ. That alone can't show which of several shortest edits GNU picks: how often a line occurs in the whole file decides what is left out, and where a deep search is split depends on all changes before. The stand-ins of the short way are a proof of that kind, but they need about 200 equal lines between two changes, and here there are 113.
+- **Shuffled lines and lines of 5 kinds** need a deep search, which bdiff does on several threads. On a machine whose processors are taken by others that wins nothing.
