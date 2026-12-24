@@ -19,7 +19,7 @@ Only programs that print the same edit. The diff that comes with Blood is ahead 
 ## Build
 
 ```sh
-./build.sh        # needs Blood 0.0.20, clang 16 or newer, lld and musl-dev; makes out/diff
+./build.sh        # needs Blood 0.0.22, clang 16 or newer, lld and musl-dev; makes out/diff
 ```
 
 Put it in a folder that comes first on `PATH`, and leave the original in `/usr/bin`.

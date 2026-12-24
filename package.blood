@@ -3,7 +3,7 @@ Package {
     name: "bdiff"
     src: "src"
     entry: "bdiff.main"
-    toolchain: "0.0.20"
+    toolchain: "0.0.22"
     ffi: Ffi {
         symbols: ["open", "close", "read", "lseek", "write", "fstat", "stat", "isatty", "getdents", "localtime_r", "clock_gettime", "bdiff_*"]
         linux: Link { c_sources: ["src/start.c"], c_flags: ["-O2"] }
