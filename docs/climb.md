@@ -21,6 +21,10 @@ Start, the first version that was exact: two small files 0.9 ms, 1 MB with 20 ch
 | large pages for the texts and lists of files around 1 MB: 165 page faults instead of 941 | 1 MB with 1,500 changes: 6.8 to 5.6 ms. 1 MB with 20 changes: 3.1 to 2.5 ms |
 | blocks up to 8 MB go back to a list and not to the system, which stopped all processors for a moment each time | shuffled lines: 277 to 244 ms, measured once on a busy machine. A fifth of the time had been such stops |
 | asking only for the counts that decide something, in one round, and counting lines that both files share once | 1 MB with 1,500 changes: the counting took 0.80 ms, now about 0.35. 100 MB with 30,000 changes: 88 to 54 ms |
+| sharing each direction of the search among up to four threads: each works on its own diagonals and a margin as wide as the block has steps, now 128 | 100 MB with 30,000 changes: 99 to 91 ms, with the longer blocks 85 |
+| printing and checking on several threads, the checking beside the sliding | the same row: 120 to 109 ms, later 93 to 92 |
+| shortening the lists on several threads, writing to the counters' pages once before many threads come, room for the lines the context adds | the same row: 107 to 100 ms |
+| keeping the megabyte that the runtime maps and unmaps for each job of a thread. Each time all processors stopped, and in a virtual machine one of them now and then let the others wait for a tenth of a second | the slowest of 90 runs of that row: 264 to 133 ms. 100 MB with 30 changes: 24 to 20 ms |
 
 ## Given back
 
@@ -32,7 +36,9 @@ Start, the first version that was exact: two small files 0.9 ms, 1 MB with 20 ch
 
 - Threads for files around 1 MB: reading both at once, collecting lines in two halves, counting each file by itself. Reading was level, the other two cost 1.3 to 2 ms, because the first use of the runtime's threads takes longer than they save.
 - Reading two files of 100 MB at once instead of one after the other, each with eight threads: level, 81 and 96 ms on a busy machine.
-- Printing and checking the result on several threads, 100 MB with 30,000 changes: 18% and 10% faster, then 4% slower. Within the noise of a busy machine. Worth another look on a quiet one.
+- Splitting and hashing the lines of a large file in one pass over the text instead of three: level.
+- Six, eight or twelve threads for each direction of the search: slower than four.
+- Keeping large blocks that were given back, for the next that needs one: level.
 - Pages fetched all at once (`MAP_POPULATE`), or large ones from 512 KB on, for the copies: within the noise.
 
 - Mapping each piece of a file with one call (`MADV_POPULATE_READ`): 100 MB with 30 changes became 50% slower.
@@ -41,5 +47,5 @@ Start, the first version that was exact: two small files 0.9 ms, 1 MB with 20 ch
 
 ## What holds the lost rows
 
-- **100 MB with 30,000 changes**, against Blood's bdiff. How far behind depends on the machine: about 190 ms against 155 at best, on most machines two to three times as long, more so while other guests took much of the processors, because bdiff spreads the work over many threads and Blood's needs one. On the quiet machine the time went to the search (42 ms), splitting and hashing both files (39), reading (29), printing (20), counting (17), checking the result (12) and the rest (18). Blood's bdiff looks closely only around the places that differ. That alone can't show which of several shortest edits GNU picks: how often a line occurs in the whole file decides what is left out, and where a deep search is split depends on all changes before. The stand-ins of the short way are a proof of that kind, but they need about 200 equal lines between two changes, and here there are 113.
+- **100 MB with 30,000 changes**, against Blood's bdiff. By itself it is won now, 86 against 93 ms. In the table it is lost, because programs that use gigabytes run in between, and the virtual machine gives what they free back to its host: see [numbers.md](numbers.md). bdiff needs 300 MB of fresh memory for this row, two thirds of it for the copies of both files. Without them what is printed could be other text than what was compared. The time goes to the search (28 ms), splitting and hashing both files (17), reading and the end of the program (13), checking and sliding (8), counting (7), printing (5) and the rest (11). Blood's bdiff looks closely only around the places that differ. That alone can't show which of several shortest edits GNU picks: how often a line occurs in the whole file decides what is left out, and where a deep search is split depends on all changes before. The stand-ins of the short way are a proof of that kind, but they need about 200 equal lines between two changes, and here there are 113.
 - **Shuffled lines and lines of 5 kinds** need a deep search, which bdiff does on several threads. On a machine whose processors are taken by others that wins nothing.
