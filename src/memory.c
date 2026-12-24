@@ -1,5 +1,5 @@
-/* Memory for a program that starts often and lives briefly: small blocks come from a list per size,
-   large ones straight from the system. Also copying and comparing, where musl's versions are slow. */
+/* Memory for a program that starts often and lives briefly: blocks come from a list per size, the largest
+   straight from the system. Also copying and comparing, where musl's versions are slow. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <immintrin.h>
@@ -26,7 +26,10 @@ __attribute__((constructor(101))) static void settle(void) { *(_Atomic uint32_t 
 
 /* Before every block: which size it has and how far its beginning is. */
 struct head { uint64_t size; uint32_t kind, back; };
-enum { SMALLEST = 5, LARGEST = 17, MAPPED = 99 };
+/* Up to 1 << LARGEST a block goes back to its list. Giving it back to the system instead would stop every
+   processor that runs a thread of this program for a moment, and a deep search does that thousands of times.
+   From 1 << SHARED on each has a map of its own. */
+enum { SMALLEST = 5, SHARED = 17, LARGEST = 23, MAPPED = 99 };
 #define HUGE (2ul << 20)
 
 static struct free_block { struct free_block *next; } *lists[LARGEST + 1];
@@ -62,6 +65,17 @@ static void *map(size_t size, size_t align) {
   return place(a, len, MAPPED, align);
 }
 
+/* Two large pages. They are cleared at once, where small ones interrupt the program a thousand times. */
+static char *wide, *wide_end;
+static void open_wide(void) {
+  size_t len = 2 * HUGE;
+  char *p = mmap(0, len + HUGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (p == MAP_FAILED) return;
+  wide = (char *)(((uintptr_t)p + HUGE - 1) & -HUGE);
+  wide_end = wide + len;
+  madvise(wide, len, MADV_HUGEPAGE);
+}
+
 static void *get(size_t size, size_t align, int zero) {
   size_t need = size + align + sizeof(struct head) - 16;
   if (need < size || need > 1ul << LARGEST) return map(size, align);
@@ -72,6 +86,19 @@ static void *get(size_t size, size_t align, int zero) {
   if (lists[k]) { block = (char *)lists[k]; lists[k] = lists[k]->next; }
   else {
     zero = 0; /* memory from the system is zero already */
+    if (k > SHARED) {
+      /* the first of these that is half a megabyte or more opens a region of large pages for all that fit */
+      if (k >= SHARED + 3 && !wide_end) open_wide();
+      if ((size_t)(wide_end - wide) >= full) {
+        block = wide; wide += full;
+        unlock();
+        return place(block, full, k, align);
+      }
+      unlock();
+      block = mmap(0, full, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (block == MAP_FAILED) bdiff_no_memory();
+      return place(block, full, k, align);
+    }
     if ((size_t)(spare_end - spare) < full) {
       size_t len = 1 << 20;
       char *p = mmap(0, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

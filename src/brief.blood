@@ -23,6 +23,10 @@ fn is_stand_in(h: u64) -> bool { h >= STAND_IN }
 @derive(Copy)
 pub struct Skip { pub at: u64, pub lines: u64 }
 
+/// Lines `from..to` of the first list that are the same in the second one, somewhere.
+@derive(Copy)
+struct Twins { from: u64, to: u64 }
+
 /// Text behind a stand-in, by its place in the first file.
 @derive(Copy)
 struct Gap { from: u64, to: u64, at_a: u64, at_b: u64 }
@@ -34,6 +38,15 @@ struct Short {
     b: Vec<u64>
     alone: Alone
     gaps: Vec<Gap>
+    /// All lines but those of `alone`.
+    twins: Vec<Twins>
+}
+
+/// Counts all lines of both lists. Those they share are looked up once for both.
+fn Short.count(s: Short, c: Counts) {
+    for t in s.twins { for h in s.a[t.from..t.to] { c.note(h, false) } }
+    for k in s.alone.a { c.note_one(c.in_a, s.a[k.to_u64()]) }
+    for k in s.alone.b { c.note_one(c.in_b, s.b[k.to_u64()]) }
 }
 
 /// Hashes the part of a line that counts.
@@ -94,6 +107,7 @@ fn add_plain(text: [u8], from: u64, to: u64, most: u64, mut starts: Vec<u32>, mu
 }
 
 /// Adds a stretch that is the same in both files: its first and last lines and a stand-in between.
+@overflow(wrap)
 fn Short.add_same(mut s: Short, a: [u8], from: u64, to: u64, b_from: u64, kept: u64, g: Ignore, mut key: Vec<u8>) {
     let first = s.a.len()
     let at = add_lines(a, from, to, kept, g, mut key, mut s.a_starts, mut s.a)
@@ -114,10 +128,9 @@ fn Short.add_same(mut s: Short, a: [u8], from: u64, to: u64, b_from: u64, kept: 
         at = back
     }
     add_lines(a, at, to, std.u64.MAX, g, mut key, mut s.a_starts, mut s.a)
-    for i in first..s.a.len() {
-        s.b_starts.push((s.a_starts[i].to_u64() - from + b_from).to_u32())
-        s.b.push(s.a[i])
-    }
+    for h in s.a.view_of()[first..] { s.b.push(h) }
+    let by = b_from.to_u32() - from.to_u32()
+    for i in s.a_starts.view_of()[first..] { s.b_starts.push(i + by) }
 }
 
 /// How far the lines from `p` and `q` on are the same, in whole lines.
@@ -207,12 +220,22 @@ fn shorten(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, usual: u64, g: I
         if (a_end - head) + (b_end - head) > LARGE { return .None }
         kept = std.u64.MAX
     }
-    let s = Short { a_starts: [], a: [], b_starts: [], b: [], alone: Alone { a: [], b: [] }, gaps: [] }
+    let s = Short { a_starts: [], a: [], b_starts: [], b: [], alone: Alone { a: [], b: [] }, gaps: [], twins: [] }
+    if kept == std.u64.MAX {
+        // all lines are listed: about as many as there usually are, so that the lists don't move while they grow
+        let guess = (a_end - head) / 24 + 16
+        s.a_starts.reserve(guess)
+        s.a.reserve(guess)
+        s.b_starts.reserve(guess)
+        s.b.reserve(guess)
+    }
     let key: Vec<u8> = []
     for c in segments {
         if c.same {
             // with white space or case ignored a single pair of lines can have other bytes
+            let from = s.a.len()
             s.add_same(a, c.a_from, c.a_to, c.b_from, kept, g, mut key)
+            s.twins.push(Twins { from, to: s.a.len() })
             continue
         }
         let i = s.a.len()
@@ -287,6 +310,13 @@ fn Counts.note(c: Counts, h: u64, shared: bool) {
     c.bump(c.in_b, at, shared)
 }
 
+/// One line of one file.
+@inline(always)
+fn Counts.note_one(c: Counts, n: [std.sync.Atomic<u32>], h: u64) {
+    let at = c.slot(h)
+    if at != std.u64.MAX { c.bump(n, at, false) }
+}
+
 @inline(always)
 fn Counts.bump(c: Counts, n: [std.sync.Atomic<u32>], at: u64, shared: bool) {
     let seen = n[at].load(.Relaxed)
@@ -296,6 +326,24 @@ fn Counts.bump(c: Counts, n: [std.sync.Atomic<u32>], at: u64, shared: bool) {
         return
     }
     n[at].store(seen + 1, .Relaxed)
+}
+
+/// The lines whose number of occurrences decides what is left out, as far as one can tell before counting:
+/// those without a partner, and the ones behind them up to the first that isn't short. Short lines are often
+/// frequent, and then the next one matters too. What is missing after all takes another round.
+fn want(mut wanted: Vec<u64>, d: [u64], starts: [u32], alone: [u32]) {
+    let next: u64 = 0
+    for k in alone {
+        let from = k.to_u64()
+        let z = std.num.max(from, next)
+        let end = std.num.min(from + 16, d.len())
+        while z < end {
+            wanted.push(d[z])
+            z += 1
+            if z > from + 1 && starts[z] - starts[z - 1] > 12 { break }
+        }
+        next = std.num.max(next, z)
+    }
 }
 
 /// Compares the short way. `.None` when that isn't certain to give the same answer.
@@ -311,8 +359,8 @@ fn compare_short(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, shortest: 
     let reach: u64 = 4
     let wanted: Vec<u64> = []
     if !shortest {
-        for k in s.alone.a { for z in k.to_u64()..std.num.min(k.to_u64() + reach, s.a.len()) { wanted.push(s.a[z]) } }
-        for k in s.alone.b { for z in k.to_u64()..std.num.min(k.to_u64() + reach, s.b.len()) { wanted.push(s.b[z]) } }
+        want(mut wanted, s.a, s.a_starts, s.alone.a)
+        want(mut wanted, s.b, s.b_starts, s.alone.b)
     }
     // a stand-in is no line: left uncounted, it ends the short way when a decision reaches it
     wanted.retain() { h => !is_stand_in(h) }
@@ -325,8 +373,7 @@ fn compare_short(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, shortest: 
         // the limit for frequent lines depends on how many there are, which the first count tells:
         // count far enough
         let c = Counts.of(wanted, often((a_end - head) + (b_end - head)))
-        c.scan_part(s.a, false, false)
-        c.scan_part(s.b, true, false)
+        s.count(c)
         let counts: Vec<u64> = []
         let gaps: [Gap] = s.gaps
         if hidden < LARGE {

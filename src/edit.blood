@@ -1225,8 +1225,8 @@ fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) 
         let alone = quick_pairs(x, y)
         let wanted: Vec<u64> = []
         let reach: u64 = 4
-        for k in alone.a { for z in k.to_u64()..std.num.min(k.to_u64() + reach, x.len()) { wanted.push(x[z]) } }
-        for k in alone.b { for z in k.to_u64()..std.num.min(k.to_u64() + reach, y.len()) { wanted.push(y[z]) } }
+        want(mut wanted, x, a.starts, alone.a)
+        want(mut wanted, y, b.starts, alone.b)
         let rounds: Vec<Counts> = []
         let enough = std.num.max(often(x.len()), often(y.len()))
         while wanted.len() > 0 {
