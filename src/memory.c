@@ -3,7 +3,6 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <immintrin.h>
-#include <sched.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
@@ -27,24 +26,12 @@ char *getenv(const char *name) {
 }
 __attribute__((constructor(101))) static void settle(void) { *(_Atomic uint32_t *)(__blood_rt_root + 8) = 0xA0000000u; }
 
-/* Whether addresses are scarce, as under `ulimit -v`. */
+/* Whether addresses are scarce, as under `ulimit -v` or `ulimit -d`, which counts the stacks of threads too. */
+static int under(int what) { struct rlimit room; return !getrlimit(what, &room) && room.rlim_cur < 2ul << 30; }
 int bdiff_scarce(void) {
   static int known;
-  if (!known) { struct rlimit room; known = getrlimit(RLIMIT_AS, &room) || room.rlim_cur >= 2ul << 30 ? 1 : 2; }
+  if (!known) known = under(RLIMIT_AS) || under(RLIMIT_DATA) ? 2 : 1;
   return known == 2;
-}
-
-/* How many processors the runtime makes threads for. Each thread reserves nine megabytes of addresses, so where those
-   are scarce (`ulimit -v`) one does it all, and the rest is left for the texts. */
-int sched_getaffinity(pid_t pid, size_t size, cpu_set_t *set) {
-  long n = syscall(SYS_sched_getaffinity, pid, size, set);
-  if (n < 0) return -1;
-  unsigned char *b = (unsigned char *)set;
-  memset(b + n, 0, size - n);
-  if (!bdiff_scarce()) return 0;
-  int seen = 0;
-  for (long i = 0; i < n; i++) { b[i] = seen ? 0 : b[i] & -b[i]; seen |= b[i]; }
-  return 0;
 }
 
 /* What the runtime calls when it gets no memory, or is asked for more than there can be. Its own version, which

@@ -332,7 +332,7 @@ pub struct Tree { pairs: Vec<Pair>, sure: bool }
 
 /// Reads a whole tree ahead, one level after the other, each on all processors. Whatever can't be
 /// read is left out here and complained about in its turn. `place` tells which of the two folders are there.
-pub fn read_tree(a: [u8], b: [u8], move first: Pair, place: u8, excludes: [std.bytes.Bytes], w: Walk) -> Tree needs { Sys, std.tasks.Tasks } {
+pub fn read_tree(a: [u8], b: [u8], move first: Pair, place: u8, excludes: [std.bytes.Bytes], w: Walk) -> Tree needs { Sys, std.tasks.Tasks, bdiff.edit.Memory } {
     let root = found(move first, a, b, true, w)
     let level: Vec<Visit> = []
     visits(root.pair, 0, a, b, w.alone, mut level)
@@ -370,8 +370,8 @@ pub fn read_tree(a: [u8], b: [u8], move first: Pair, place: u8, excludes: [std.b
 /// Fewer folders than this aren't worth waking other threads.
 const FEW: u64 = 8
 
-fn look_into_all(level: [Visit], excludes: [std.bytes.Bytes], w: Walk) -> Vec<Option<Found>> needs { Sys, std.tasks.Tasks } {
-    if level.len() < FEW {
+fn look_into_all(level: [Visit], excludes: [std.bytes.Bytes], w: Walk) -> Vec<Option<Found>> needs { Sys, std.tasks.Tasks, bdiff.edit.Memory } {
+    if !bdiff.edit.spread(level.len() >= FEW) {
         let few = w
         few.look = false
         return [look_into(v, excludes, few) for v in level]
@@ -428,7 +428,7 @@ fn visits(p: Pair, at: u32, a: [u8], b: [u8], alone: u8, mut out: Vec<Visit>) {
 
 /// Whether the order of names is certain in the folders behind links too. Links can go in circles, but the
 /// same two folders have the same names each time.
-fn is_sure(move level: Vec<Visit>, excludes: [std.bytes.Bytes], w: Walk) -> bool needs { Sys, std.tasks.Tasks } {
+fn is_sure(move level: Vec<Visit>, excludes: [std.bytes.Bytes], w: Walk) -> bool needs { Sys, std.tasks.Tasks, bdiff.edit.Memory } {
     let seen: Set<Place> = Set.new()
     let names_only = w
     names_only.look = false

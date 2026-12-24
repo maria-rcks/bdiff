@@ -47,6 +47,11 @@ pub shareable extern service Memory {
     fn scarce() -> i32 = "bdiff_scarce";
 }
 
+/// Whether several threads share some work: only when there is much of it, and when addresses aren't scarce. Each
+/// thread reserves 8 MB for its stack, and under a limit the texts need them more.
+@inline
+pub fn spread(much: bool) -> bool needs { Memory } { much && Memory.scarce() == 0 }
+
 fn pieces(len: u64, size: u64) -> Vec<u64> { [i * size for i in 0..(len + size - 1) / size] }
 
 /// How many bytes `a` and `b` begin with that are the same.
@@ -54,11 +59,12 @@ pub fn same_start(a: [u8], b: [u8]) -> u64 needs { std.tasks.Tasks, Memory } {
     let n = std.num.min(a.len(), b.len())
     let done: u64 = 0
     // the first piece alone, then more and more at once
-    let next: u64 = if n < LARGE { n } else { PIECE }
+    let shared = spread(n >= LARGE)
+    let next: u64 = if shared { PIECE } else { n }
     while done < n {
         let end = std.num.min(n, done + next)
         let from = done
-        if end - done <= PIECE || n < LARGE {
+        if end - done <= PIECE || !shared {
             let k = std.bytes.common_prefix_len(a[from..end], b[from..end])
             if k < end - from { return from + k }
         } else {
@@ -76,7 +82,8 @@ pub fn same_start(a: [u8], b: [u8]) -> u64 needs { std.tasks.Tasks, Memory } {
 
 /// How many bytes at the end of `a` and `b` are the same, at most `most`.
 fn same_end(a: [u8], b: [u8], most: u64) -> u64 needs { std.tasks.Tasks, Memory } {
-    let n = same_end_near(a, b, std.num.min(most, PIECE))
+    if !spread(most > PIECE) { return same_end_near(a, b, most) }
+    let n = same_end_near(a, b, PIECE)
     let next = PIECE * 8
     // whole pieces from the end on, several at once
     while n % PIECE == 0 && n + PIECE <= most && n > 0 {
@@ -109,7 +116,7 @@ fn same_end_near(a: [u8], b: [u8], most: u64) -> u64 {
 }
 
 fn count_lines(text: [u8]) -> u64 needs { std.tasks.Tasks, Memory } {
-    if text.len() < LARGE { return std.bytes.count_byte(text, '\n') }
+    if !spread(text.len() >= LARGE) { return std.bytes.count_byte(text, '\n') }
     let n: u64 = 0
     let counts = std.tasks.par_map_dynamic(pieces(text.len(), PIECE), 1) { p => std.bytes.count_byte(text[p..std.num.min(p + PIECE, text.len())], '\n') }
     for k in counts { n += k }
@@ -165,10 +172,12 @@ fn feeds(text: [u8], at: u64, to: u64) -> u32 {
 
 /// Splits `text[from..to]` into lines and hashes what counts of them.
 fn lines_of(text: [u8], from: u64, to: u64, g: Ignore) -> Hashed needs { std.tasks.Tasks, Memory } {
-    if to - from >= LARGE { return lines_of_large(text, from, to, g) }
+    if spread(to - from >= LARGE) { return lines_of_large(text, from, to, g) }
     let key: Vec<u8> = []
-    let guess = (to - from) / 24 + 16
-    let starts: Vec<u32> = Vec.with_capacity(guess)
+    // Lists that grow need twice their room for a moment, so for a large text the lines are counted first. A few more
+    // may come for the context.
+    let guess = if to - from >= LARGE { std.bytes.count_byte(text[from..to], '\n') + 2 } else { (to - from) / 24 + 16 }
+    let starts: Vec<u32> = Vec.with_capacity(guess + 64)
     let hashes: Vec<u64> = Vec.with_capacity(guess)
     let start = from
     let at = from
@@ -249,7 +258,7 @@ fn lines_of_large(text: [u8], from: u64, to: u64, g: Ignore) -> Hashed needs { s
 fn hash_lines(text: [u8], starts: [u32], g: Ignore) -> Vec<u64> needs { std.tasks.Tasks, Memory } {
     let n = starts.len() - 1
     let out: Vec<u64> = Vec.filled(n, 0u64)
-    if n < MANY {
+    if !spread(n >= MANY) {
         let key: Vec<u8> = []
         for i in 0..n { out[i] = hash_line(text, starts[i].to_u64(), starts[i + 1].to_u64(), g, mut key) }
         return out
@@ -526,7 +535,7 @@ fn Counts.slot(c: Counts, h: u64) -> u64 {
 }
 
 fn Counts.scan(c: Counts, d: [u64], second: bool) needs { std.tasks.Tasks, Memory } {
-    if d.len() < MANY {
+    if !spread(d.len() >= MANY) {
         c.scan_part(d, second, false)
         return
     }
@@ -611,8 +620,8 @@ fn left_out_apart(d: [u64], real: u64, alone: [u32], c: [Counts], second: bool, 
     LeftOut { lines: move lines, missing: move missing }
 }
 
-fn both_left_out(x: [u64], x_real: u64, x_alone: [u32], y: [u64], y_real: u64, y_alone: [u32], c: [Counts], reach: u64) -> (LeftOut, LeftOut) needs { std.tasks.Tasks } {
-    if x_alone.len() + y_alone.len() < 20000 {
+fn both_left_out(x: [u64], x_real: u64, x_alone: [u32], y: [u64], y_real: u64, y_alone: [u32], c: [Counts], reach: u64) -> (LeftOut, LeftOut) needs { std.tasks.Tasks, Memory } {
+    if !spread(x_alone.len() + y_alone.len() >= 20000) {
         return (left_out_apart(x, x_real, x_alone, c, false, reach), left_out_apart(y, y_real, y_alone, c, true, reach))
     }
     all { left_out_apart(x, x_real, x_alone, c, false, reach), left_out_apart(y, y_real, y_alone, c, true, reach) }
@@ -1308,6 +1317,7 @@ fn holds(a: Keys, x: [u8], b: Keys, y: [u8]) -> bool needs { std.tasks.Tasks, Me
     let i: u64 = 0
     let j: u64 = 0
     let long: Vec<Shared> = []
+    let shared = spread(n >= MANY)
     while i < n || j < m {
         while i < n && x[i] == 1 { i += 1 }
         while j < m && y[j] == 1 { j += 1 }
@@ -1318,7 +1328,7 @@ fn holds(a: Keys, x: [u8], b: Keys, y: [u8]) -> bool needs { std.tasks.Tasks, Me
             break
         }
         // of large files the short ones too are left to several threads
-        if step < PORTION && n < MANY { if !(Shared { i, j, count: step }).holds(a, b) { return false } }
+        if !shared { if !(Shared { i, j, count: step }).holds(a, b) { return false } }
         else { for k in pieces(step, PORTION) { long.push(Shared { i: i + k, j: j + k, count: std.num.min(PORTION, step - k) }) } }
         i += step
         j += step
@@ -1382,12 +1392,12 @@ fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) 
     for k in y_out { f.b[k.to_u64()] = 1 }
     let xs = move x
     let ys = move y
-    if xs.len() < MANY { take_out(mut xs, x_out) } else { xs = without(xs, x_out) }
-    if ys.len() < MANY { take_out(mut ys, y_out) } else { ys = without(ys, y_out) }
+    if spread(xs.len() >= MANY) { xs = without(xs, x_out) } else { take_out(mut xs, x_out) }
+    if spread(ys.len() >= MANY) { ys = without(ys, y_out) } else { take_out(mut ys, y_out) }
     let s = Search { ahead: [], back: [], found: [], short: false, touched: false }
-    search(xs, ys, Box { al: 0, ah: xs.len().to_i64(), bl: 0, bh: ys.len().to_i64() }, mut s, shortest, Memory.scarce() == 0)
+    search(xs, ys, Box { al: 0, ah: xs.len().to_i64(), bl: 0, bh: ys.len().to_i64() }, mut s, shortest, spread(true))
     for k in s.found { if k.second { mark(mut f.b, y_out, k.from, k.to) } else { mark(mut f.a, x_out, k.from, k.to) } }
-    if f.a.len() + f.b.len() >= MANY * 2 {
+    if spread(f.a.len() + f.b.len() >= MANY * 2) {
         // Sliding only swaps lines that are equal, so the pairs can be checked at the same time.
         let (slid, sure) = all { slide_both(a, b, f.a, f.b), holds(a, f.a, b, f.b) }
         let Flags { a: fa, b: fb, .. } = move slid

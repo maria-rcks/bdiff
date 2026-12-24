@@ -228,7 +228,7 @@ pub fn unified(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [C
     let done: u64 = 0
     // Many are printed by several threads, each some blocks in a row, and go out in their order. Only a few megabytes
     // at a time: all of them could be as long as both files.
-    while !functions && bdiff.edit.Memory.scarce() == 0 && all.len() - done >= MANY && to.broken == 0 {
+    while !functions && bdiff.edit.spread(all.len() - done >= MANY) && to.broken == 0 {
         let parts: Vec<Row> = []
         let sum: u64 = 0
         while done < all.len() && sum < ROUND {

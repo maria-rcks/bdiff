@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 void bdiff_become(const char *words, size_t len);
+int bdiff_scarce(void);
 static const char *saved_words;
 static size_t saved_len;
 static volatile sig_atomic_t begun;
@@ -66,7 +67,7 @@ static void *read_part(void *p) {
 ssize_t pread(int fd, void *to, size_t want, off_t at) {
   enum { PARTS = 8 };
   const size_t large = 2u << 20;
-  if (want < 4 * large) return syscall(SYS_pread64, fd, to, want, at);
+  if (want < 4 * large || bdiff_scarce()) return syscall(SYS_pread64, fd, to, want, at);
   struct part part[PARTS];
   pthread_t thread[PARTS];
   int started[PARTS] = {0};

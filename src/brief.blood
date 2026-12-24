@@ -376,7 +376,7 @@ fn compare_short(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, shortest: 
         s.count(c)
         let counts: Vec<u64> = []
         let gaps: [Gap] = s.gaps
-        if hidden < LARGE {
+        if !spread(hidden >= LARGE) {
             for p in parts { counts.push(count_part(c, a[..gaps[p.gap].to], p, p.from == gaps[p.gap].from, g, false)) }
         } else {
             counts = std.tasks.par_map_dynamic(parts, 1) { p => count_part(c, a[..gaps[p.gap].to], p, p.from == gaps[p.gap].from, g, true) }
@@ -407,7 +407,7 @@ fn compare_short(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, shortest: 
     take_out(mut ys, y_out)
     let work = Search { ahead: [], back: [], found: [], touched: false, short: s.gaps.len() > 0 }
     // without a stand-in these are the whole files, and any depth will do
-    search(xs, ys, Box { al: 0, ah: xs.len().to_i64(), bl: 0, bh: ys.len().to_i64() }, mut work, shortest, s.gaps.len() == 0 && Memory.scarce() == 0)
+    search(xs, ys, Box { al: 0, ah: xs.len().to_i64(), bl: 0, bh: ys.len().to_i64() }, mut work, shortest, spread(s.gaps.len() == 0))
     if work.touched { return .None }
     for k in work.found {
         if k.second { mark(mut fb, y_out, k.from, k.to) } else { mark(mut fa, x_out, k.from, k.to) }
