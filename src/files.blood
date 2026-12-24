@@ -268,12 +268,32 @@ fn is_large(f: Input) -> bool {
     !f.standard && st.kind() == .Regular && st.size() >= LARGE
 }
 
+/// A file that says it is longer than this is looked at block by block first, and memory is only taken for what is
+/// really read: `/proc/kcore` says 128 TB.
+const HUGE: u64 = 268435456
+
+/// Whether a file says that it is that long.
+pub fn is_huge(f: Input) -> bool { if f.stat is .Some(s) { !f.standard && s.kind() == .Regular && s.size() > HUGE } else { false } }
+
+/// Back to the beginning, after `begin_both` looked into a file that can be read again.
+pub fn rewind(f: Input, fd: i32, mut t: Text) needs { Sys } {
+    if fd <= 0 || f.is_stream() { return }
+    t.reset()
+    let _ = try { Sys.lseek(fd, 0, 0)? } catch { std.os.Errno { .. } => 0 }
+}
+
 /// Up to `size` bytes from the beginning of an open file.
 fn read_whole(fd: i32, size: u64) -> Vec<u8> needs { std.os.Libc } fails { std.os.Errno } {
-    let data: Vec<u8> = Vec.with_capacity(size)
+    let room = std.num.min(size, HUGE)
+    let data: Vec<u8> = Vec.with_capacity(room)
     while data.len() < size {
         let n = data.len()
-        let got: Option<u64> = try { .Some(data.read_at(fd, n, size - n)?) } catch { std.os.Errno { code } => if code == 4 { .None } else { fail std.os.Errno { code } } }
+        if n == room {
+            let more = std.num.min(size - n, room)
+            data.reserve(more)
+            room += more
+        }
+        let got: Option<u64> = try { .Some(data.read_at(fd, n, room - n)?) } catch { std.os.Errno { code } => if code == 4 { .None } else { fail std.os.Errno { code } } }
         if got is .Some(k) { if k == 0 { return data } }
     }
     // someone may have added to it meanwhile

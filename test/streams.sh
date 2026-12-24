@@ -33,6 +33,9 @@ if [ -e dv1/n ]; then for c in "touch -d @1000000001 N" "touch -d @1000000000.5 
   mknod nodev b 1 3; check 'diff nodev a'; check 'diff a nodev'; fi
 # an end that was seen stays the end, also on a terminal, which would go on behind it
 for o in "" -u -w -a -q -y -s; do for f in "- a" "a -"; do check "(sleep .4; printf 'a\nb\n\004'; sleep .3; printf 'next\nmore\n\004'; sleep .1) | timeout 5 script -qc 'stty -echo; diff $o $f; echo status \$?; head -1' /dev/null | tr -d '\r'"; done; done
+# files that say they are longer than any memory
+if [ -r /proc/kcore ]; then for o in "" -q -s -a\ -q; do check "timeout 20 diff $o /proc/kcore a"; check "timeout 20 diff $o a /proc/kcore"; check "timeout 20 diff $o -N nothere /proc/kcore"; check "timeout 20 diff $o /proc/kcore /dev/null"; done; mkdir kc1 kc2; ln -s /proc/kcore kc1/k; echo 1 > kc2/k; check 'timeout 20 diff -r kc1 kc2'; check 'timeout 20 diff -rq kc2 kc1'; fi
+truncate -s 5G sparse; cp a a5; for o in "" -q -s; do check "timeout 20 diff $o sparse a5"; check "timeout 20 diff $o -N nothere sparse"; done; rm sparse
 # a file that someone adds to between the look at its size and the reading
 if command -v strace > /dev/null; then for z in 5 100000; do for f in "g1x g2x" "g2x g1x"; do for o in "" -q; do check "seq $z > g1x; cp g1x g2x; (sleep .3; echo more >> g1x) & strace -f -qq -o /dev/null -P g1x -e trace=read,pread64 -e inject=read,pread64:delay_enter=600000:when=1 diff $o $f 2> /dev/null; echo \$?; wait"; done; done; done; fi
 # what can be read only once, where the answer comes from the original

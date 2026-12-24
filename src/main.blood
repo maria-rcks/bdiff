@@ -136,6 +136,8 @@ fn name_pair(mut r: Run, a: [u8], b: [u8]) {
 /// Places in a text have 32 bits. Longer files that differ go to the original.
 const LONGEST: u64 = 4000000000
 
+fn is_too_long(f: Input) -> bool { is_huge(f) && (if f.stat is .Some(s) { s.size() > LONGEST } else { false }) }
+
 /// Whether the text of two files can show that their answer isn't certain here.
 fn Run.may_ask(r: Run) -> bool {
     !r.o.brief && !r.c_letters && (r.o.functions || r.o.form == .Side)
@@ -211,7 +213,8 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
             return 0
         }
     }
-    if stream && !trouble && !one_file {
+    let huge = is_huge(a) || is_huge(b)
+    if (stream || huge) && !trouble && !one_file {
         let start = begin_both(a, fa, mut ta, b, fb, mut tb, r.o.brief && exact, r.o.text)
         if start is .Broken { second, code } {
             complain(r.program, if second { b.path } else { a.path }, reason(code))
@@ -227,6 +230,13 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
             }
             if r.o.say_same { say(mut r, "Files ", a.path, " and ", b.path, " are identical\n") }
             return 0
+        }
+        rewind(a, fa, mut ta)
+        rewind(b, fb, mut tb)
+        if !trouble && (is_too_long(a) || is_too_long(b)) {
+            if !deep && !stream { r.hand_over() }
+            complain(r.program, if is_too_long(a) { a.path } else { b.path }, reason(27))
+            trouble = true
         }
     }
     if !trouble { load_or_say(r.program, a, fa, mut ta, mut trouble) }
