@@ -12,7 +12,7 @@ How GNU diff picks was found out by asking it, not by reading its source.
 
 ## Build
 
-You need Blood 0.0.20, clang 16 or newer, lld and musl-dev.
+You need Blood 0.0.22, clang 16 or newer, lld and musl-dev.
 
 ```sh
 ./build.sh        # makes out/diff

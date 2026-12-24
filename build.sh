@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds out/diff, a static program for Linux on x86-64-v3 processors.
-# Needs Blood 0.0.20, clang 16 or newer, lld and musl-dev. MUSL names the folder with musl's libc.a.
+# Needs Blood 0.0.22, clang 16 or newer, lld and musl-dev. MUSL names the folder with musl's libc.a.
 set -eu
 cd "$(dirname "$0")"
 musl=${MUSL:-/usr/lib/x86_64-linux-musl}
