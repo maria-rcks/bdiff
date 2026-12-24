@@ -164,8 +164,15 @@ pub fn reason(code: i32) -> str {
     }
 }
 
-/// A file's text in memory, `data[..len]`.
-pub struct Text { data: Vec<u8>, len: u64 }
+/// A file's text in memory, `data[..len]`. `ended` when its end was seen: a terminal would go on behind it, with
+/// what is meant for the next program.
+pub struct Text { data: Vec<u8>, len: u64, ended: bool = false }
+
+/// Empty, for the next file. The memory stays.
+pub fn Text.reset(mut t: Text) {
+    t.len = 0
+    t.ended = false
+}
 
 pub fn Text.view(t: Text) -> [u8] { t.data[..t.len] }
 
@@ -208,9 +215,9 @@ fn read_all(fd: i32, size: u64, mut t: Text) needs { Sys } fails { std.os.Errno 
 pub fn fill(fd: i32, want: u64, mut t: Text) -> i32 needs { Sys } {
     if fd < 0 { return 0 }
     t.reserve(want)
-    while t.len < want {
+    while t.len < want && !t.ended {
         let got = try { read_some(fd, mut t.data.slice_mut(t.len, want))? } catch { std.os.Errno { code } => { return code } }
-        if got == 0 { return 0 }
+        t.ended = got == 0
         t.len += got
     }
     0
@@ -322,7 +329,7 @@ pub fn are_same(a: Input, fa: i32, b: Input, fb: i32) -> Option<bool> needs { Sy
 /// Reads an open file, or the rest of one that `begin_both` began with.
 pub fn load(f: Input, fd: i32, mut t: Text) needs { Sys, std.os.Libc } fails { std.os.Errno } {
     let .Some(st) = f.stat else { return }
-    if fd < 0 { return }
+    if fd < 0 || t.ended { return }
     let size = if !f.standard && st.kind() == .Regular { st.size() } else { 0 }
     if size < OWN || t.len > 0 {
         read_all(fd, size, mut t)?

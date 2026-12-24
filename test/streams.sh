@@ -31,6 +31,8 @@ check 'diff -y big1 big1 > /dev/full'; check 'diff -y a a > /dev/full'
 # the same device, but for what else is compared: mode, owner, links and dates to the second
 if [ -e dv1/n ]; then for c in "touch -d @1000000001 N" "touch -d @1000000000.5 N" "chmod 600 N" "chown 5 N" "chgrp 5 N" "ln N N2"; do for o in -r -rs -rq "-r --no-dereference"; do check "rm -rf dw1 dw2; mkdir dw1 dw2; mknod dw1/n c 1 3; mknod dw2/n c 1 3; touch -d @1000000000 dw1/n dw2/n; (cd dw2; ${c//N/n}); rm -f dw2/n2; diff $o dw1 dw2"; done; done
   mknod nodev b 1 3; check 'diff nodev a'; check 'diff a nodev'; fi
+# an end that was seen stays the end, also on a terminal, which would go on behind it
+for o in "" -u -w -a -q -y -s; do for f in "- a" "a -"; do check "(sleep .4; printf 'a\nb\n\004'; sleep .3; printf 'next\nmore\n\004'; sleep .1) | timeout 5 script -qc 'stty -echo; diff $o $f; echo status \$?; head -1' /dev/null | tr -d '\r'"; done; done
 # a file that someone adds to between the look at its size and the reading
 if command -v strace > /dev/null; then for z in 5 100000; do for f in "g1x g2x" "g2x g1x"; do for o in "" -q; do check "seq $z > g1x; cp g1x g2x; (sleep .3; echo more >> g1x) & strace -f -qq -o /dev/null -P g1x -e trace=read,pread64 -e inject=read,pread64:delay_enter=600000:when=1 diff $o $f 2> /dev/null; echo \$?; wait"; done; done; done; fi
 # what can be read only once, where the answer comes from the original

@@ -198,8 +198,8 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
     // the buffers of the last pair are used again
     let ta = std.mem.replace(mut r.text_a, Text { data: [], len: 0 })
     let tb = std.mem.replace(mut r.text_b, Text { data: [], len: 0 })
-    ta.len = 0
-    tb.len = 0
+    ta.reset()
+    tb.reset()
     if stream && !trouble && one_file {
         // a binary file is told by its first block and not printed
         let code = fill(fa, if a.stat is .Some(x) { x.block() } else { 4096 }, mut ta)
