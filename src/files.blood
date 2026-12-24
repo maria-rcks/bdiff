@@ -69,18 +69,69 @@ fn read_some(fd: i32, mut spot: [u8]) -> u64 needs { Sys } fails { std.os.Errno 
     }
 }
 
-/// Reads an open file from where it stands. `size` is what `stat` said, 0 when that says nothing.
+/// Reads an open file from where it stands to its end, behind what `t` holds. `size` is what `stat` said, 0 when
+/// that says nothing. Someone may be adding to the file, so its end is where nothing more comes. The first read
+/// asks for a whole block: files under `/proc/sys` answer once, and a short read loses the rest.
 fn read_all(fd: i32, size: u64, mut t: Text) needs { Sys } fails { std.os.Errno } {
-    t.len = 0
-    t.reserve(std.num.max(size, 1))
+    t.reserve(std.num.max(std.num.max(size, t.len) + 1, 4096))
     loop () {
         if t.len == t.data.len() { t.reserve(t.data.len() + 65536) }
         let end = t.data.len()
         let got = read_some(fd, mut t.data.slice_mut(t.len, end))?
         if got == 0 { return }
         t.len += got
-        // a regular file ends where `stat` said
-        if t.len == size { return }
+        continue()
+    }
+}
+
+/// Reads on until `t` holds `want` bytes or the file ends. 0, or why it can't be read.
+pub fn fill(fd: i32, want: u64, mut t: Text) -> i32 needs { Sys } {
+    if fd < 0 { return 0 }
+    t.reserve(want)
+    while t.len < want {
+        let got = try { read_some(fd, mut t.data.slice_mut(t.len, want))? } catch { std.os.Errno { code } => { return code } }
+        if got == 0 { return 0 }
+        t.len += got
+    }
+    0
+}
+
+/// What reading the first blocks of two files showed.
+pub enum Start { Text, Differ, Same, Broken { second: bool, code: i32 } }
+
+/// Reads the beginning of two files of which one can be read only once, in the original's order and amounts:
+/// what it leaves in a pipe or in standard input is there for whoever reads on. A file is binary by its first
+/// block, and the second isn't looked at when the first one is. Binary files, and with `quick` all others, are
+/// compared block by block up to the first difference. For `Text` both hold what was read so far.
+pub fn begin_both(a: Input, fa: i32, mut ta: Text, b: Input, fb: i32, mut tb: Text, quick: bool, text: bool) -> Start needs { Sys } {
+    let p: u64 = if a.stat is .Some(s) { s.block() } else { 4096 }
+    let q: u64 = if b.stat is .Some(s) { s.block() } else { 4096 }
+    let code: i32 = 0
+    if !quick {
+        code = fill(fa, p, mut ta)
+        if code != 0 { return .Broken { second: false, code } }
+        let binary = !text && has_zero(a, ta.view())
+        if !binary {
+            code = fill(fb, q, mut tb)
+            if code != 0 { return .Broken { second: true, code } }
+            binary = !text && has_zero(b, tb.view())
+        }
+        if !binary { return .Text }
+    }
+    if a.stat is .Some(x) {
+        if b.stat is .Some(y) { if x.kind() == .Regular && y.kind() == .Regular && x.size() != y.size() && x.size() > 0 && y.size() > 0 { return .Differ } }
+    }
+    let block = p
+    while block % q != 0 { block += p }
+    loop () {
+        code = fill(fa, block, mut ta)
+        if code != 0 { return .Broken { second: false, code } }
+        code = fill(fb, block, mut tb)
+        if code != 0 { return .Broken { second: true, code } }
+        if !std.bytes.eq(ta.view(), tb.view()) { return .Differ }
+        if ta.len < block { return .Same }
+        ta.len = 0
+        tb.len = 0
         continue()
     }
 }
@@ -96,9 +147,16 @@ fn read_whole(fd: i32, size: u64) -> Vec<u8> needs { std.os.Libc } fails { std.o
     while data.len() < size {
         let n = data.len()
         let got: Option<u64> = try { .Some(data.read_at(fd, n, size - n)?) } catch { std.os.Errno { code } => if code == 4 { .None } else { fail std.os.Errno { code } } }
-        if got is .Some(k) { if k == 0 { break } }
+        if got is .Some(k) { if k == 0 { return data } }
     }
-    data
+    // someone may have added to it meanwhile
+    loop () {
+        let more: Vec<u8> = Vec.with_capacity(OWN)
+        let k: u64 = try { more.read_at(fd, data.len(), OWN)? } catch { std.os.Errno { code } => { if code != 4 { fail std.os.Errno { code } }; continue() } }
+        if k == 0 { return data }
+        data.push_bytes(more)
+        continue()
+    }
 }
 
 /// Opens a file for `are_same` and `load`. -1 for one that isn't there. Both files are opened before either
@@ -113,10 +171,15 @@ pub fn open_input(f: Input) -> i32 needs { Sys } fails { std.os.Errno } {
 
 pub fn close_input(f: Input, fd: i32) needs { Sys } { if fd > 0 && !f.standard { let _ = Sys.close(fd) } }
 
+fn still_has(fd: i32, size: u64) -> bool needs { Sys } {
+    let st = Stat.empty()
+    try { Sys.fstat(fd, mut st.words)?; st.size() == size } catch { std.os.Errno { .. } => false }
+}
+
 /// Whether two large files of the same size are the same, without a copy of them. `.None` when that has
 /// to be found out by reading them. Nothing else is done with a map: someone may be writing to the file,
 /// and then its text isn't the same each time one looks.
-pub fn are_same(a: Input, fa: i32, b: Input, fb: i32) -> Option<bool> needs { std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
+pub fn are_same(a: Input, fa: i32, b: Input, fb: i32) -> Option<bool> needs { Sys, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
     if !is_large(a) || !is_large(b) { return .None }
     let .Some(x) = a.stat else { return .None }
     let .Some(y) = b.stat else { return .None }
@@ -131,16 +194,17 @@ pub fn are_same(a: Input, fa: i32, b: Input, fb: i32) -> Option<bool> needs { st
     let same: Option<bool> = if ma.len() == 0 || mb.len() == 0 { .None } else { .Some(bdiff.edit.same_start(ma.view_of(), mb.view_of()) == x.size()) }
     try { std.ReadMap.close(move ma)? } catch { std.os.Errno { .. } => {} }
     try { std.ReadMap.close(move mb)? } catch { std.os.Errno { .. } => {} }
+    // one that has another length by now is read after all
+    if same == .Some(true) && !(still_has(fa, x.size()) && still_has(fb, y.size())) { return .None }
     same
 }
 
-/// Reads an open file.
+/// Reads an open file, or the rest of one that `begin_both` began with.
 pub fn load(f: Input, fd: i32, mut t: Text) needs { Sys, std.os.Libc } fails { std.os.Errno } {
-    t.len = 0
     let .Some(st) = f.stat else { return }
     if fd < 0 { return }
     let size = if !f.standard && st.kind() == .Regular { st.size() } else { 0 }
-    if size < OWN {
+    if size < OWN || t.len > 0 {
         read_all(fd, size, mut t)?
         return
     }
@@ -153,6 +217,9 @@ pub struct Out {
     bytes: std.bytes.Bytes
     /// The error that ended all output, or 0.
     broken: i32
+    /// Whether that was in the middle of a file that was printed because it had no difference. The original has
+    /// other words for it.
+    in_copy: bool = false
 }
 
 pub fn Out.flush(mut out: Out) needs { Sys } {
@@ -174,7 +241,7 @@ pub fn complain(program: [u8], path: [u8], text: str) needs { Sys } {
     m.push_bytes(program)
     m.push_str(": ")
     m.push_bytes(path)
-    m.push_str(": ")
+    if text.len() > 0 { m.push_str(": ") }
     m.push_str(text)
     m.push_byte('\n')
     Sys.begin()

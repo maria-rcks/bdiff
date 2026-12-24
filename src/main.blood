@@ -154,8 +154,9 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
     let one_file = false
     if a.stat is .Some(x) {
         if b.stat is .Some(y) {
-            // `-` can also have another name, but not once some of it was read
-            one_file = x.same(y) && (a.standard == b.standard || standard_at() == 0)
+            // `-` can also have another name. The original gives it the present time and compares that as well, so it
+            // reads it like any other file, unless that one was changed within this second.
+            one_file = x.same(y) && (a.standard == b.standard || (standard_at() == 0 && (if a.standard { y } else { x }).seconds() == this_second()))
             if !one_file && exact && r.o.brief && x.kind() == .Regular && y.kind() == .Regular && x.size() != y.size() && x.size() > 0 && y.size() > 0 {
                 say(mut r, "Files ", a.path, " and ", b.path, " differ\n")
                 return 1
@@ -199,6 +200,35 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
     let tb = std.mem.replace(mut r.text_b, Text { data: [], len: 0 })
     ta.len = 0
     tb.len = 0
+    if stream && !trouble && one_file {
+        // a binary file is told by its first block and not printed
+        let code = fill(fa, if a.stat is .Some(x) { x.block() } else { 4096 }, mut ta)
+        if code == 0 && !r.o.text && has_zero(a, ta.view()) {
+            close_input(a, fa)
+            r.text_a = move ta
+            r.text_b = move tb
+            if r.o.say_same { say(mut r, "Files ", a.path, " and ", b.path, " are identical\n") }
+            return 0
+        }
+    }
+    if stream && !trouble && !one_file {
+        let start = begin_both(a, fa, mut ta, b, fb, mut tb, r.o.brief && exact, r.o.text)
+        if start is .Broken { second, code } {
+            complain(r.program, if second { b.path } else { a.path }, reason(code))
+            trouble = true
+        } else if !(start is .Text) {
+            close_input(a, fa)
+            close_input(b, fb)
+            r.text_a = move ta
+            r.text_b = move tb
+            if start is .Differ {
+                say(mut r, if r.o.brief { "Files " } else { "Binary files " }, a.path, " and ", b.path, " differ\n")
+                return 1
+            }
+            if r.o.say_same { say(mut r, "Files ", a.path, " and ", b.path, " are identical\n") }
+            return 0
+        }
+    }
     if !trouble { load_or_say(r.program, a, fa, mut ta, mut trouble) }
     if !trouble { load_or_say(r.program, b, fb, mut tb, mut trouble) }
     close_input(a, fa)
@@ -324,7 +354,13 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
                 bdiff.print.context(mut r.out.bytes, x, p, y, q, list, context, mut f, r.o.functions)
             },
             .Ed => bdiff.print.ed(mut r.out.bytes, p, y, q, list),
-            .Side => bdiff.print.side(mut r.out.bytes, x, p, y, q, list, r.o.width, r.o.left_column, r.o.only_changes),
+            .Side => {
+                bdiff.print.side(mut r.out.bytes, x, p, y, q, list, r.o.width, r.o.left_column, r.o.only_changes)
+                if same && r.out.broken == 0 && r.out.bytes.len() - start > 4096 {
+                    r.out.flush()
+                    r.out.in_copy = r.out.broken != 0
+                }
+            },
             .Rcs => bdiff.print.rcs(mut r.out.bytes, p, y, q, list),
             .Normal => bdiff.print.normal(mut r.out, x, p, y, q, list, color),
         }
@@ -334,6 +370,12 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
     if status == 0 && r.o.say_same { say(mut r, "Files ", a.path, " and ", b.path, " are identical\n") }
     r.out.settle()
     status
+}
+
+fn this_second() -> i64 needs { Sys } {
+    let t: [i64; 2] = [0, 0]
+    let _ = Sys.now(0, mut t)
+    t[0]
 }
 
 fn kind_name(s: Stat) -> str {
@@ -607,7 +649,7 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, 
     let status = compare_operands(mut r)
     r.out.flush()
     if r.out.broken != 0 {
-        complain(r.program, "standard output", reason(r.out.broken))
+        if r.out.in_copy { complain(r.program, "write failed", "") } else { complain(r.program, "standard output", reason(r.out.broken)) }
         return 2
     }
     status

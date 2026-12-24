@@ -18,6 +18,18 @@ check 'diff a b >&-'; check 'diff big1 big2 > /dev/full'; check 'diff a b > /dev
 check 'diff a shut'; check 'diff shut a'; check 'diff self a'; check 'diff a link'; check 'diff link b'; check 'diff a d'; check 'diff d a'; check 'diff d a/'; check 'diff a/x b'; check 'diff -r d shutdir'; check 'diff -N a nope'
 check 'diff a empty'; check 'diff empty a'; check 'diff empty empty'; check 'diff empty /dev/null'; check 'diff /dev/null b'; check 'diff -u /dev/null b'; check 'diff dash d2'; check 'diff -- a b'; check 'diff a b --'; check 'diff ./a ././b'
 check 'diff "" a'; check 'diff a '"$long"; check 'diff big1 big2'; check 'diff -u big1 big2'; check 'diff -y big1 big2'; check 'cd d; diff a ../a'; check 'diff -q shut shut'; check 'diff shut shut'; check 'diff -r . . '; check 'diff /proc/self/status /dev/null | wc -l'; check 'diff /proc/version a | tail -3'
+# what is left in a pipe and in standard input for whoever reads on: binary files and -q end at the first difference
+seq 60000 > lw1; (seq 30000; echo X; seq 30002 60000) > lw2; (head -c 5000 /dev/zero; cat lw1) > lw3; cp lw3 lw4; printf Q | dd of=lw4 bs=1 seek=200000 conv=notrunc 2> /dev/null
+for o in "" -q -s -a -qw; do for f in lw1 lw3; do for g in lw1 lw2 lw3 lw4 empty; do touch -d @1700000000 $f; check "(diff $o - $g; echo \$?; wc -c) < $f"; check "cat $f | (diff $o $g -; echo \$?; wc -c)"; check "(read x; diff $o - $g; echo \$?; wc -c) < $f"; done; done; done
+check 'timeout 5 diff /dev/zero lw1'; check 'timeout 5 diff -q lw1 /dev/zero'; check '(head -c 100 lw3; sleep .1; tail -c +101 lw3) | (diff - lw4; wc -c)'
+# standard input that also has a name: it is read, unless the file was changed within the same second
+touch -d @1700000000 lw1 lw3; for o in '' -q -s -a -u -y; do for f in lw1 lw3; do check "(diff $o - $f; echo \$?; wc -c) < $f"; check "(diff $o $f -; echo \$?; wc -c) < $f"; check "(diff $o - -; echo \$?; wc -c) < $f"; done; done
+# files that answer once, whatever is asked for, and one device under two names
+check 'diff /proc/sys/net/ipv4/ip_forward /proc/sys/net/ipv4/tcp_sack'; check 'diff -r /proc/sys/net/ipv4/conf/lo /proc/sys/net/ipv4/conf/all'
+if mknod n5 c 1 3 2> /dev/null; then mkdir dv1 dv2; for i in 1 2; do mknod dv$i/n c 1 3; mknod dv$i/m c 1 $((i+2)); done; for o in "" -s -q -N; do check "diff -r $o dv1 dv2"; check "diff $o dv1/n dv2/n"; done; fi
+check 'diff -y big1 big1 > /dev/full'; check 'diff -y a a > /dev/full'
+# a file that someone adds to between the look at its size and the reading
+if command -v strace > /dev/null; then for z in 5 100000; do for f in "g1x g2x" "g2x g1x"; do for o in "" -q; do check "seq $z > g1x; cp g1x g2x; (sleep .3; echo more >> g1x) & strace -f -qq -o /dev/null -P g1x -e trace=read,pread64 -e inject=read,pread64:delay_enter=600000:when=1 diff $o $f 2> /dev/null; echo \$?; wait"; done; done; done; fi
 # what can be read only once, where the answer comes from the original
 printf a > na; printf b > nb; mkdir g1 g2; echo 1 > g1/a.b; echo 2 > g2/a.b; : > g1/ab; : > g2/ab
 check 'diff -ub <(printf a) <(printf b)'; check 'printf a | diff -ub - nb'; check 'printf a | diff -cw nb -'; check 'diff -uZ - nb < na'; check 'LC_ALL=en_US.UTF-8 diff -y <(echo é) <(echo a)'

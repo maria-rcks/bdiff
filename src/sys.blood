@@ -44,7 +44,10 @@ pub fn Stat.is_absent(s: Stat) -> bool { s.kind() == .Regular && s.size() == 0 &
 pub fn Stat.is_null(s: Stat) -> bool { s.kind() == .Char && s.words[5] == 259 }
 pub fn Stat.seconds(s: Stat) -> i64 { s.words[11] }
 pub fn Stat.nanos(s: Stat) -> i64 { s.words[12] }
-pub fn Stat.same(s: Stat, o: Stat) -> bool { s.words[0] == o.words[0] && s.words[1] == o.words[1] }
+/// Whether both are one file: also two names in different places for the same device.
+pub fn Stat.same(s: Stat, o: Stat) -> bool {
+    (s.words[0] == o.words[0] && s.words[1] == o.words[1]) || (s.kind() is .Block | .Char && s.kind() == o.kind() && s.words[5] == o.words[5])
+}
 pub fn Stat.empty() -> Stat { Stat { words: [0; 18] } }
 
 /// `path` with the zero that ends it for the system.
