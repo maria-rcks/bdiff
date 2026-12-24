@@ -36,6 +36,11 @@ for o in "" -u -w -a -q -y -s; do for f in "- a" "a -"; do check "(sleep .4; pri
 # an ed script comes before the word about a missing line feed, also when both go to one place
 printf 'a\nb' > ne1; printf 'a\nc' > ne2; (cat lw1; printf x) > ne3; (cat lw2; printf y) > ne4; mkdir nd1 nd2; cp ne1 ne3 nd1; cp ne2 nd2/ne1; cp ne4 nd2/ne3
 for o in -e -f -n -es -ew "-e --label L"; do for f in "ne1 ne2" "ne3 ne4" "ne4 lw1" "a ne1" "ne1 ne1"; do check "diff $o $f 2>&1"; check "diff $o $f > /dev/full"; done; done; check 'diff -re nd1 nd2 2>&1'; check 'diff -reN nd1 nd2 2>&1'
+# numbers as C reads them: by eights and sixteens, with signs, blanks and letters, and past what fits
+seq 60 | sed 's/^/a\tb /' > nu1; sed 's/ 30$/x/;s/ 40$/y/' nu1 > nu2; mkdir nud1 nud2; cp nu1 nud1/f; cp nu2 nud2/f
+for f in "-U N" -UN --unified=N "-C N" -CN --context=N "-u -U N" "-y -W N" "-y -WN" "-y --width=N" "-y --width N" "-t --tabsize=N" "-y --tabsize=N" "--tabsize N -T" --horizon-lines=N "--horizon-lines N -u" -Nu -uN -Nc "-r -U N"; do
+  for v in 3 03 003 0x3 0X3 +3 ' 3' '3 ' 017 0x11 -3 3x 3.0 3k 0 00 -0 '' ' ' x 08 1e1 0b1 2147483648 4294967296 4294967299 9223372036854775807 9223372036854775808 18446744073709551615 18446744073709551619 99999999999999999999999 $'\u0663'; do
+    w=${f//N/"'$v'"}; case $f in -Nu) w="'-${v}u'";; -Nc) w="'-${v}c'";; esac; g="nu1 nu2"; [[ $f = -r* ]] && g="nud1 nud2"; check "timeout 10 diff $w $g 2>&1 | head -c 60000; echo \${PIPESTATUS[0]}"; done; done
 # files that say they are longer than any memory
 if [ -r /proc/kcore ]; then for o in "" -q -s -a\ -q; do check "timeout 20 diff $o /proc/kcore a"; check "timeout 20 diff $o a /proc/kcore"; check "timeout 20 diff $o -N nothere /proc/kcore"; check "timeout 20 diff $o /proc/kcore /dev/null"; done; mkdir kc1 kc2; ln -s /proc/kcore kc1/k; echo 1 > kc2/k; check 'timeout 20 diff -r kc1 kc2'; check 'timeout 20 diff -rq kc2 kc1'; fi
 truncate -s 5G sparse; cp a a5; for o in "" -q -s; do check "timeout 20 diff $o sparse a5"; check "timeout 20 diff $o -N nothere sparse"; done; rm sparse

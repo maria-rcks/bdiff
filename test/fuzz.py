@@ -3,7 +3,7 @@
 Calls that this diff hands over are compared too. Files also come through pipes and standard input.
 
 usage: fuzz.py SEED COUNT [files|folders]     DIFF and ORIGINAL name the two programs."""
-import os, random, re, shutil, stat, subprocess, sys, tempfile, threading
+import os, random, re, shutil, stat, subprocess, sys, tempfile, threading, time
 
 OURS = os.path.abspath(os.environ.get("DIFF", "out/diff"))
 THEIRS = os.environ.get("ORIGINAL", "/usr/bin/diff")
@@ -158,13 +158,14 @@ def odd(path):
 STREAMS = ["-", "/dev/stdin", "/dev/fd/63", "/dev/fd/62", "fifo1", "fifo2"]
 
 
-def feed(fd, d):
+def feed(fd, d, stay=0):
     try: os.write(fd, d)
     except BrokenPipeError: pass
+    time.sleep(stay)
     os.close(fd)
 
 
-def call(program, args, env, streams):
+def call(program, args, env, streams, stay=0.15):
     """`streams` has the text for each of STREAMS in use. `-` can also be a regular file."""
     open_fds, pass_fds, stdin = [], [], subprocess.DEVNULL
     for name, (d, regular) in streams.items():
@@ -176,9 +177,9 @@ def call(program, args, env, streams):
             w = os.open(name, os.O_WRONLY)
             if len(d) < 60000:
                 os.write(w, d)
-                # the writer has to stay until the reader is there
-                threading.Timer(0.15, os.close, [w]).start()
-            else: threading.Thread(target=feed, args=(w, d), daemon=True).start()
+                # the writer has to stay until the reader is there, or that one waits for ever
+                threading.Timer(stay, os.close, [w]).start()
+            else: threading.Thread(target=feed, args=(w, d, stay), daemon=True).start()
             continue
         if regular:
             with open("stdin", "wb") as f: f.write(d)
@@ -199,10 +200,12 @@ def call(program, args, env, streams):
         if streams: out = re.sub(rb"(?m)^((?:\x1b\[1m)?(?:---|\+\+\+|\*\*\*) (?:-|/dev/stdin|/dev/fd/6[23]|fifo[12])\t)[^\x1b\n]*", rb"\1NOW", out)
         # the stand-in is a shell script, and bash has its own word about a missing locale
         return r.returncode, out, re.sub(rb"(?m)^/bin/bash: warning: .*locale.*\n", b"", r.stderr)
-    except subprocess.TimeoutExpired:
-        return "too slow", b"", b""
+    except subprocess.TimeoutExpired: pass
     finally:
         for fd in open_fds: os.close(fd)
+    # on a busy machine the writer may have left too early. What really hangs does so again
+    if stay < 1 and any(n.startswith("fifo") for n in streams): return call(program, args, env, streams, 3)
+    return "too slow", b"", b""
 
 
 os.mkfifo("pipe"); os.makedirs("shared/s")
