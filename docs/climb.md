@@ -25,6 +25,7 @@ Start, the first version that was exact: two small files 0.9 ms, 1 MB with 20 ch
 | printing and checking on several threads, the checking beside the sliding | the same row: 120 to 109 ms, later 93 to 92 |
 | shortening the lists on several threads, writing to the counters' pages once before many threads come, room for the lines the context adds | the same row: 107 to 100 ms |
 | keeping the megabyte that the runtime maps and unmaps for each job of a thread. Each time all processors stopped, and in a virtual machine one of them now and then let the others wait for a tenth of a second | the slowest of 90 runs of that row: 264 to 133 ms. 100 MB with 30 changes: 24 to 20 ms |
+| what small calls run and the small variables close together, as `src/order.txt` lists them, and no `crti.o` | `-u` on two equal files of 12 bytes: 23 page faults to 17, 140 to 122 µs, of which 93 are the kernel's for starting and ending this program |
 
 ## Given back
 

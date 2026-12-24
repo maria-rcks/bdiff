@@ -20,8 +20,11 @@ clang $flags -flto -c src/start.c -o out/ir/start.o
 clang $flags -fno-builtin -c src/memory.c -o out/ir/memory.o
 # for every x86-64, because it finds out what the processor can do
 clang --target=x86_64-linux-musl -O2 -march=x86-64 -ffreestanding -fno-builtin -fno-vectorize -fno-slp-vectorize -fcf-protection=none -c src/gate.c -o out/ir/gate.o
-clang --target=x86_64-linux-musl -O2 -march=x86-64-v3 -flto -fuse-ld=lld -static -nostdlib -Wl,-e,kit_start,--gc-sections,--icf=all,-s,-z,norelro,-z,noseparate-code,--build-id=none \
-  "$musl/crt1.o" "$musl/crti.o" out/ir/*.o "$musl/libc.a" "$musl/crtn.o" -o out/diff
+# What small calls run comes first and close together, as src/order.txt lists it: a start then needs few pages of the
+# program. The compiler ends names with a sum, so each is looked up without it. An old list only costs time.
+grep -hoE '^define[^@]*@"?[^"(]+' out/ir/*.ll | sed 's/.*@"\?//' | sort -u | awk '{ n = $0; sub(/[_$][0-9a-f]+$/, "", n) } NR == FNR { full[n] = full[n] $0 "\n"; next } { if ($0 in full) printf "%s", full[$0]; else print }' - src/order.txt > out/ir/order
+clang --target=x86_64-linux-musl -O2 -march=x86-64-v3 -flto -fuse-ld=lld -static -nostdlib -Wl,-e,kit_start,--gc-sections,--icf=all,-s,-z,norelro,-z,noseparate-code,--build-id=none,--symbol-ordering-file=out/ir/order,--no-warn-symbol-ordering \
+  "$musl/crt1.o" out/ir/*.o "$musl/libc.a" -o out/diff
 rm -rf out/ir
 # the mark by which our tools know each other has to be where they look
 head -c 1024 out/diff | grep -aq blood-tool || { echo "the mark isn't at the beginning of the program" >&2; rm out/diff; exit 1; }
