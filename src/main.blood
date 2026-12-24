@@ -98,14 +98,22 @@ fn strip_cr(mut t: Text) {
     t.len = to
 }
 
-/// An ed script can't leave out the last line feed. Says so and adds it. Whether it was missing.
-fn end_line(program: [u8], path: [u8], mut t: Text) -> bool needs { Sys } {
+/// An ed script can't leave out the last line feed. Adds it. Whether it was missing.
+fn end_line(mut t: Text) -> bool {
     if t.len == 0 || t.data[t.len - 1] == '\n' { return false }
-    complain(program, path, "No newline at end of file\n")
     t.data.truncate(t.len)
     t.data.push('\n')
     t.len += 1
     true
+}
+
+/// Says so, behind the script of the pair. What was printed goes out before, and if that fails the original has
+/// other words for it in the end.
+fn say_unended(mut r: Run, i: u64, path: [u8]) needs { Sys } {
+    let was = r.out.broken
+    r.out.flush()
+    if was == 0 && r.out.broken != 0 { r.out.in_copy = true }
+    complain(r.program, shown(r, i, path), "No newline at end of file\n")
 }
 
 fn is_blank(text: [u8], from: u32, to: u32, g: bdiff.edit.Ignore) -> bool {
@@ -245,7 +253,8 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
     close_input(b, fb)
     let status: u8 = 2
     if !trouble {
-        let unended = false
+        let a_unended = false
+        let b_unended = false
         // decided by the files as they are, before anything is dropped from them
         let binary = !r.o.text && (has_zero(a, ta.view()) || (!one_file && has_zero(b, tb.view())))
         if r.o.strip_cr && !binary {
@@ -253,10 +262,12 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
             strip_cr(mut tb)
         }
         if r.o.form == .Ed && !(r.o.brief && exact) && !binary {
-            unended = end_line(r.program, shown(r, 0, a.path), mut ta)
-            if end_line(r.program, shown(r, 1, b.path), mut tb) { unended = true }
+            a_unended = end_line(mut ta)
+            b_unended = end_line(mut tb)
         }
-        status = compare_texts(mut r, a, b, deep, ta.view(), if one_file { ta.view() } else { tb.view() }, g, unended, binary)
+        status = compare_texts(mut r, a, b, deep, ta.view(), if one_file { ta.view() } else { tb.view() }, g, a_unended || b_unended, binary)
+        if a_unended { say_unended(mut r, 0, a.path) }
+        if b_unended { say_unended(mut r, 1, b.path) }
     }
     r.text_a = move ta
     r.text_b = move tb

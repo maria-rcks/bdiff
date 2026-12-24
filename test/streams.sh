@@ -33,6 +33,9 @@ if [ -e dv1/n ]; then for c in "touch -d @1000000001 N" "touch -d @1000000000.5 
   mknod nodev b 1 3; check 'diff nodev a'; check 'diff a nodev'; fi
 # an end that was seen stays the end, also on a terminal, which would go on behind it
 for o in "" -u -w -a -q -y -s; do for f in "- a" "a -"; do check "(sleep .4; printf 'a\nb\n\004'; sleep .3; printf 'next\nmore\n\004'; sleep .1) | timeout 5 script -qc 'stty -echo; diff $o $f; echo status \$?; head -1' /dev/null | tr -d '\r'"; done; done
+# an ed script comes before the word about a missing line feed, also when both go to one place
+printf 'a\nb' > ne1; printf 'a\nc' > ne2; (cat lw1; printf x) > ne3; (cat lw2; printf y) > ne4; mkdir nd1 nd2; cp ne1 ne3 nd1; cp ne2 nd2/ne1; cp ne4 nd2/ne3
+for o in -e -f -n -es -ew "-e --label L"; do for f in "ne1 ne2" "ne3 ne4" "ne4 lw1" "a ne1" "ne1 ne1"; do check "diff $o $f 2>&1"; check "diff $o $f > /dev/full"; done; done; check 'diff -re nd1 nd2 2>&1'; check 'diff -reN nd1 nd2 2>&1'
 # files that say they are longer than any memory
 if [ -r /proc/kcore ]; then for o in "" -q -s -a\ -q; do check "timeout 20 diff $o /proc/kcore a"; check "timeout 20 diff $o a /proc/kcore"; check "timeout 20 diff $o -N nothere /proc/kcore"; check "timeout 20 diff $o /proc/kcore /dev/null"; done; mkdir kc1 kc2; ln -s /proc/kcore kc1/k; echo 1 > kc2/k; check 'timeout 20 diff -r kc1 kc2'; check 'timeout 20 diff -rq kc2 kc1'; fi
 truncate -s 5G sparse; cp a a5; for o in "" -q -s; do check "timeout 20 diff $o sparse a5"; check "timeout 20 diff $o -N nothere sparse"; done; rm sparse
