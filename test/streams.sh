@@ -113,10 +113,11 @@ for o in "" -q -s; do check "diff $o /proc/$sleeper/environ a"; done; kill $slee
 # a large file that is the beginning of another
 seq 1500000 > long1; (cat long1; echo more) > long2; for o in "" -q -s -u -a; do check "diff $o long1 long2"; check "diff $o long2 long1"; done
 # little memory: the right answer, or the original's under the same limit, or its words for that
-for o in "" -w -e -y; do "$theirs" $o big1 big2 > right 2>&1; for m in 1500 3000 5000 7000 9000 12000 16000 20000 25000 30000 40000 60000; do
-  s=0; (ulimit -v $m; PATH=$t/bin2 exec diff $o big1 big2) > o2 2>&1 || s=$?; n=$((n+1)); cmp -s right o2 && [ $s = 1 ] && continue
-  [ $s = 2 ] && [ "$(cat o2)" = "diff: memory exhausted" ] && continue; z=0; (ulimit -v $m; PATH=$t/bin1 exec diff $o big1 big2) > o1 2>&1 || z=$?
-  [ $s = $z ] && cmp -s o1 o2 && continue; bad=$((bad+1)); echo "DIFFERENT: diff $o with $m KB: exit $s, $(head -c 200 o2)"; done; done
+seq 2700000 > mb1; sed "s/77\$/x/" mb1 > mb2
+for g in "big1 big2" "mb1 mb2"; do for o in "" -w -e -y; do "$theirs" $o $g > right 2>&1; for m in 1500 3000 5000 7000 9000 12000 16000 20000 25000 30000 40000 60000 $([ "$g" = "big1 big2" ] || echo 120000 300000); do
+  s=0; (ulimit -v $m; PATH=$t/bin2 exec diff $o $g) > o2 2>&1 || s=$?; n=$((n+1)); cmp -s right o2 && [ $s = 1 ] && continue
+  [ $s = 2 ] && [ "$(cat o2)" = "diff: memory exhausted" ] && continue; z=0; (ulimit -v $m; PATH=$t/bin1 exec diff $o $g) > o1 2>&1 || z=$?
+  [ $s = $z ] && cmp -s o1 o2 && continue; bad=$((bad+1)); echo "DIFFERENT: diff $o $g with $m KB: exit $s, $(head -c 200 o2)"; done; done; done; rm mb1 mb2
 s=0; seq 300000 | (ulimit -v 6000; PATH=$t/bin2 exec diff big2 -) > o2 2>&1 || s=$?; n=$((n+1)); [ $s = 2 ] && [ "$(cat o2)" = "diff: memory exhausted" ] || { bad=$((bad+1)); echo "DIFFERENT: little memory and a pipe: exit $s, $(head -c 200 o2)"; }
 # files that are written to all the time. The answer may be any but "the same", a crash or an error
 timeout 60 python3 -c '

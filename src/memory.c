@@ -24,6 +24,10 @@ char *getenv(const char *name) {
 }
 __attribute__((constructor(101))) static void settle(void) { *(_Atomic uint32_t *)(__blood_rt_root + 8) = 0xA0000000u; }
 
+/* What the runtime calls when it gets no memory, or is asked for more than there can be. Its own version, which
+   build.sh takes out, ends the program with a status that means nothing to who asked for a diff. */
+_Noreturn void __blood_trap_arena_out_of_memory(void *site) { (void)site; bdiff_no_memory(); }
+
 /* Before every block: which size it has and how far its beginning is. */
 struct head { uint64_t size; uint32_t kind, back; };
 /* Up to 1 << LARGEST a block goes back to its list. Giving it back to the system instead would stop every
