@@ -6,6 +6,8 @@
 #   bites   gets no more than 4 KB from the system at once, as on some network file systems
 #   long    never takes the short way, also with made-up calls of test/fuzz.py
 #   gaps    has threads that each read only half of their part of a large file
+#   many    takes every way that is meant for large files also for the smallest: threads, shared searches
+#   both    the same with hashes that are often the same
 #   slow    waits after mapping large files, so that they can be cut off at that moment
 # usage: test/hard.sh [SEEDS]     ORIGINAL names GNU diff
 set -eu
@@ -22,6 +24,10 @@ build 3 's/^const KEPT: u64 = .*/const KEPT: u64 = 3/' brief.blood &
 build weak 's/^fn hash(text: \[u8\], from: u64, to: u64) -> u64 {$/fn hash(text: [u8], from: u64, to: u64) -> u64 { full_hash(text, from, to) \& 0x300000003 }\n@inline(always)\n@overflow(wrap)\nfn full_hash(text: [u8], from: u64, to: u64) -> u64 {/' edit.blood 's/^const KEPT: u64 = .*/const KEPT: u64 = 1/' brief.blood &
 build bites '$ a ssize_t read(int fd, void *to, size_t n) { return syscall(SYS_read, fd, to, n > 4096 ? 4096 : n); }' start.c 's/SYS_pread64, fd, to, want, at/SYS_pread64, fd, to, want > 4096 ? 4096 : want, at/' start.c &
 build long 's/^    if compare_short(.*//' edit.blood &
+small="s/^const LARGE: u64 = .*/const LARGE: u64 = 64/; s/^const PIECE: u64 = .*/const PIECE: u64 = 32/; s/^const MANY: u64 = .*/const MANY: u64 = 4/; s/^const PORTION: u64 = .*/const PORTION: u64 = 3/; s/^const PAGE: u64 = .*/const PAGE: u64 = 5/; s/^const SHARE: i64 = .*/const SHARE: i64 = 3/; s/^const BLOCK: i64 = .*/const BLOCK: i64 = 4/; s/^const DEEP: i64 = .*/const DEEP: i64 = 4/"
+sames=$(sed -n "/^build weak/s/^build weak '\(.*\)' edit.blood 's.*/\1/p" test/hard.sh)
+build many 's/^    if compare_short(.*//' edit.blood "$small" edit.blood 's/^const TOGETHER: u64 = .*/const TOGETHER: u64 = 1/' print.blood &
+build both 's/^    if compare_short(.*//' edit.blood "$small" edit.blood "$sames" edit.blood 's/^const TOGETHER: u64 = .*/const TOGETHER: u64 = 1/' print.blood &
 build gaps 's/t->want - t->got, t->at/t->got ? 0 : t->want \/ 2, t->at/' start.c &
 build slow 's/^    let same: Option<bool> = if ma.len/    { let t = std.perf.now_ns(); while std.perf.now_ns() - t < 1000000000 {} }\n&/' files.blood &
 for j in $(jobs -p); do wait $j; done
@@ -39,6 +45,6 @@ for case in "1 $t/x/2 $t/y/2" "2 -r $t/x $t/y"; do
   [ $want = 1 ] || [ "$(grep -c "No such file" "$t/err")" = 2 ] || s="$s, and complaints: $(wc -l < "$t/err")"
   if [ "$s" = $want ]; then echo "a file cut off: exit $s"; else echo "DIFFERENT: a file cut off, diff $*: exit $s"; bad=1; fi
 done
-for s in $seeds; do for d in out/diff "$t/1/out/diff" "$t/3/out/diff" "$t/weak/out/diff" "$t/bites/out/diff" "$t/long/out/diff"; do echo "$d $s"; done; echo "fuzz $s"; done |
-  t=$t xargs -P 8 -L 1 sh -c '[ $0 != fuzz ] || { DIFF=$t/long/out/diff exec python3 test/fuzz.py $1 1500 files; }; case $0 in */weak/*) export VALID=1;; esac; DIFF=$0 python3 test/hard.py $1 || exit 1' || bad=1
+for s in $seeds; do for d in out/diff "$t/1/out/diff" "$t/3/out/diff" "$t/weak/out/diff" "$t/bites/out/diff" "$t/long/out/diff" "$t/many/out/diff" "$t/both/out/diff"; do echo "$d $s"; done; echo "fuzz $s"; echo "fuzzmany $s"; done |
+  t=$t xargs -P 8 -L 1 sh -c '[ $0 != fuzzmany ] || { DIFF=$t/many/out/diff exec python3 test/fuzz.py 7$1 1500 files; }; [ $0 != fuzz ] || { DIFF=$t/long/out/diff exec python3 test/fuzz.py $1 1500 files; }; case $0 in */weak/*|*/both/*) export VALID=1;; esac; DIFF=$0 python3 test/hard.py $1 || exit 1' || bad=1
 exit $bad

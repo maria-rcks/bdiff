@@ -9,6 +9,11 @@ blood build bdiff.main --target x86_64-linux-musl --emit ir -o out/ir
 # When memory runs out the original takes over, or says so: src/memory.c has the runtime's function for that.
 grep -q '^define hidden void @__blood_trap_arena_out_of_memory(' out/ir/*.ll || { echo "the runtime ends in another way without memory; check build.sh" >&2; exit 1; }
 sed -i 's/^define hidden void @__blood_trap_arena_out_of_memory(\(.*\)$/declare hidden void @__blood_trap_arena_out_of_memory(ptr) cold noreturn nounwind\ndefine hidden void @bdiff_unused_trap(\1/' out/ir/*.ll
+# A cleared block comes from calloc, which knows when the system's memory is clear already. The runtime does it by
+# hand, on one thread, when its block cache is off (0x20000000), as it is here: src/memory.c.
+n=$(cat out/ir/*.ll | awk '/^define hidden.*std\.rt\.buf_alloc_zeroed_buf_aligned/ { in_it = 1 } in_it && / = and i64 %r_[0-9]*, 1610612737$/ { n++ } /^}/ { in_it = 0 } END { print n + 0 }')
+[ "$n" = 1 ] || { echo "the runtime clears memory in another way; check build.sh" >&2; exit 1; }
+sed -i '/^define hidden.*std\.rt\.buf_alloc_zeroed_buf_aligned/,/^}/s/\( = and i64 %r_[0-9]*\), 1610612737$/\1, 1073741825/' out/ir/*.ll
 flags="--target=x86_64-linux-musl -O2 -march=x86-64-v3 -ffunction-sections -fdata-sections -Wno-override-module"
 printf '%s\n' out/ir/*.ll | xargs -P 8 -I{} clang $flags -flto -c {} -o {}.o
 clang $flags -flto -c src/start.c -o out/ir/start.o

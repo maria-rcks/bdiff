@@ -37,6 +37,8 @@ const PIECE: u64 = 262144
 /// The same for lists of lines.
 const MANY: u64 = 131072
 const PORTION: u64 = 16384
+/// So many hashes fill a large page.
+const PAGE: u64 = 262144
 
 pub shareable extern service Memory {
     /// Brings `d[at]` closer to the processor. `at` may lie outside.
@@ -187,6 +189,11 @@ fn lines_of(text: [u8], from: u64, to: u64, g: Ignore) -> Hashed needs { std.tas
     Hashed { starts: move starts, hashes: move hashes }
 }
 
+/// Has each large page of new lists made ready by one thread. Many that come to the same page at once would clear
+/// a copy of it each.
+fn touch_u64(mut v: Vec<u64>) needs { std.tasks.Tasks } { std.tasks.par_for_chunks_mut(mut v.view_of_mut(), PAGE) { _, mut part => part[0] = 0 } }
+fn touch_u32(mut v: Vec<u32>) needs { std.tasks.Tasks } { std.tasks.par_for_chunks_mut(mut v.view_of_mut(), PAGE * 2) { _, mut part => part[0] = 0 } }
+
 /// The same on several threads: count the line feeds of each piece, then every thread knows which
 /// lines are its own.
 fn lines_of_large(text: [u8], from: u64, to: u64, g: Ignore) -> Hashed needs { std.tasks.Tasks, Memory } {
@@ -196,7 +203,10 @@ fn lines_of_large(text: [u8], from: u64, to: u64, g: Ignore) -> Hashed needs { s
     for c in counts { sums.push(sums[sums.len() - 1] + c) }
     let n = sums[sums.len() - 1] + if text[to - 1] == '\n' { 0 } else { 1 }
     // starts[i + 1] is behind the i-th line feed
-    let starts: Vec<u32> = Vec.filled(n + 1, 0u32)
+    // with room for the lines that the context adds later, or all would have to move then
+    let starts: Vec<u32> = Vec.filled(n + 65, 0u32)
+    starts.truncate(n + 1)
+    touch_u32(mut starts)
     starts[0] = from.to_u32()
     std.tasks.par_for_chunks_mut(mut starts.slice_mut(1, n + 1), PORTION) { k, mut out =>
         let skip = k * PORTION
@@ -242,6 +252,7 @@ fn hash_lines(text: [u8], starts: [u32], g: Ignore) -> Vec<u64> needs { std.task
         for i in 0..n { out[i] = hash_line(text, starts[i].to_u64(), starts[i + 1].to_u64(), g, mut key) }
         return out
     }
+    touch_u64(mut out)
     std.tasks.par_for_chunks_mut(mut out.view_of_mut(), PORTION) { k, mut part =>
         let key: Vec<u8> = []
         for i in 0..part.len() {
@@ -487,6 +498,9 @@ fn Counts.of(wanted: [u64], enough: u32) -> Counts {
     // many of them are the same lines
     while size * 3 < wanted.len() * 4 { size *= 2 }
     let c = Counts { keys: Vec.filled(size, 0u64), used: Vec.zeroed_u8(size), in_a: Vec.zeroed_atomic_u32(size), in_b: Vec.zeroed_atomic_u32(size), filter: Vec.filled(size / 4, 0u64), enough }
+    // Written to once, so that the pages are there. Many threads that first read and then write a new page make
+    // all processors stop for it.
+    for n: [std.sync.Atomic<u32>] in [c.in_a.view_of(), c.in_b.view_of()] { for i in 0..(size + 1023) / 1024 { n[i * 1024].store(0, .Relaxed) } }
     let mask = size - 1
     let bits = c.filter.len() - 1
     for h in wanted {
@@ -602,6 +616,33 @@ fn both_left_out(x: [u64], x_real: u64, x_alone: [u32], y: [u64], y_real: u64, y
     all { left_out_apart(x, x_real, x_alone, c, false, reach), left_out_apart(y, y_real, y_alone, c, true, reach) }
 }
 
+/// What `take_out` leaves of `d`, as a new list that several threads fill.
+fn without(d: [u64], out: [u32]) -> Vec<u64> needs { std.tasks.Tasks } {
+    let left: Vec<u64> = Vec.filled(d.len() - out.len(), 0u64)
+    std.tasks.par_for_chunks_mut(mut left.view_of_mut(), PAGE) { k, mut part =>
+        // how many are gone before the first line of this part
+        let first = k * PAGE
+        let lo: u64 = 0
+        let hi = out.len()
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if out[mid].to_u64() - mid <= first { lo = mid + 1 } else { hi = mid }
+        }
+        let at: u64 = 0
+        while at < part.len() {
+            let from = first + at + lo
+            let end = if lo < out.len() { out[lo].to_u64() } else { d.len() }
+            let len = std.num.min(end - from, part.len() - at)
+            copy_lines(mut part, at, d[from..from + len])
+            at += len
+            lo += 1
+        }
+    }
+    left
+}
+
+fn copy_lines(mut to: [u64], at: u64, from: [u64]) { for i in 0..from.len() { to[at + i] = from[i] } }
+
 /// Takes the lines at `out` from `d`.
 fn take_out(mut d: Vec<u64>, out: [u32]) {
     if out.len() == 0 { return }
@@ -715,8 +756,18 @@ struct Band { lo: i64, hi: i64 }
 @inline(always)
 @overflow(wrap)
 fn Band.step(mut b: Band, mut reach: [i32], zero: i64, least: i64, most: i64, edge: i32) {
-    if b.lo > least { b.lo -= 1; reach[(b.lo - 1 + zero).to_u64()] = edge } else { b.lo += 1 }
-    if b.hi < most { b.hi += 1; reach[(b.hi + 1 + zero).to_u64()] = edge } else { b.hi -= 1 }
+    // a part of the diagonals, see `MARGIN`, may end before that
+    if b.lo > least { b.lo -= 1; let at = (b.lo - 1 + zero).to_u64(); if at < reach.len() { reach[at] = edge } } else { b.lo += 1 }
+    if b.hi < most { b.hi += 1; let at = (b.hi + 1 + zero).to_u64(); if at < reach.len() { reach[at] = edge } } else { b.hi -= 1 }
+}
+
+/// Those of the diagonals that one thread does in step `i` of a block.
+@inline(always)
+@overflow(wrap)
+fn Band.within(b: Band, own: Band, i: i64) -> Band {
+    let lo = std.num.max(b.lo, own.lo + i)
+    let hi = std.num.min(b.hi, own.hi - i)
+    Band { lo: lo + ((lo ^ b.lo) & 1), hi: hi - ((hi ^ b.hi) & 1) }
 }
 
 /// The band after a block of steps.
@@ -730,7 +781,46 @@ fn Band.after(from: Band, least: i64, most: i64) -> Band {
     b
 }
 
-fn copy_part(mut to: Vec<i32>, from: [i32], at: u64) { for i in 0..to.len() { to[i] = from[at + i] } }
+/// The diagonals that a block of steps may write to.
+fn Band.near(b: Band) -> Band { Band { lo: b.lo - BLOCK - 1, hi: b.hi + BLOCK + 1 } }
+
+/// Several threads can share a block of steps. A step on a diagonal needs its two neighbours, so what a thread has
+/// to know for its own diagonals after a block lies within as many diagonals on either side as there are steps. It
+/// works on a copy with that margin, does fewer of the margin at each step, and at the end its own are right.
+const MARGIN: i64 = BLOCK + 1
+/// From how many diagonals on another thread is worth it.
+const SHARE: i64 = 1024
+
+/// How a block of steps is shared out: both searches in `some` parts of `core` diagonals each.
+@derive(Copy)
+struct Shares { f: Band, b: Band, f_lo: i64, b_lo: i64, some: i64, core: i64, zero: i64 }
+
+/// Does part `i` in `part`. The second half of the parts belongs to the search from the lower corner.
+@overflow(wrap)
+fn Shares.run(v: Shares, i: i64, xs: [u64], ys: [u64], c: Box, ahead: [i32], back: [i32], mut part: [i32]) needs { Memory } {
+    let first = i < v.some
+    let at = if first { v.f_lo + v.core * i } else { v.b_lo + v.core * (i - v.some) }
+    load_part(mut part, if first { ahead } else { back }, at - MARGIN + v.zero)
+    let own = Band { lo: at - BLOCK, hi: at + v.core - 1 + BLOCK }
+    if first { run_ahead(xs, ys, c, mut part, MARGIN - at, v.f, own) } else { run_back(xs, ys, c, mut part, MARGIN - at, v.b, own) }
+}
+
+/// Fills `part` with what `from` has from `at` on. There may be nothing on either side of it.
+fn load_part(mut part: [i32], from: [i32], at: i64) {
+    let skip = std.num.max(0i64 - at, 0)
+    let len = std.num.min(part.len().to_i64(), from.len().to_i64() - at)
+    let i = skip
+    if i >= len { return }
+    let source = from[(at + skip).to_u64()..(at + len).to_u64()]
+    let start = skip.to_u64()
+    for z in 0..source.len() { part[start + z] = source[z] }
+}
+
+/// Puts a part back at `at`, nothing behind `last`.
+fn save_part(mut to: Vec<i32>, part: [i32], at: i64, last: i64) {
+    let start = at.to_u64()
+    for z in 0..std.num.max(std.num.min(part.len().to_i64(), last + 1 - at), 0).to_u64() { to[start + z] = part[z] }
+}
 
 /// Makes room for more diagonals on both sides.
 fn widen(mut v: Vec<i32>, by: u64) {
@@ -741,7 +831,7 @@ fn widen(mut v: Vec<i32>, by: u64) {
 }
 
 /// Searches deeper than this many steps go on in blocks of as many.
-const BLOCK: i64 = 64
+const BLOCK: i64 = 128
 /// From this depth on a block is worth a second thread.
 const DEEP: i64 = 512
 
@@ -790,28 +880,38 @@ fn middle(xs: [u64], ys: [u64], c: Box, mut s: Search, shortest: bool, threads: 
         if !careful {
             // Both searches only ever get further, so once they have met it shows at the end of the
             // block too. Then the block is done again, step by step, for the first place they meet.
-            let size = s.ahead.len()
-            both.clear()
-            both.append_copy(s.ahead)
-            both.append_copy(s.back)
+            let f_all = f.near()
+            let b_all = b.near()
+            let wide = std.num.max(f_all.hi - f_all.lo, b_all.hi - b_all.lo) + 1
+            let some: i64 = if threads && d >= DEEP { std.num.min(wide / SHARE + 1, 4) } else { 1 }
+            let core = (wide + some - 1) / some
+            let size = (core + MARGIN * 2).to_u64()
+            if both.len() < size * some.to_u64() * 2 { both = Vec.filled(size * some.to_u64() * 2, 0i32) }
             let f_old = f
             let b_old = b
-            if threads && d >= DEEP {
-                std.tasks.par_for_chunks_mut(mut both.view_of_mut(), size) { i, mut part =>
-                    if i == 0 { run_ahead(xs, ys, c, mut part, zero, f_old) } else { run_back(xs, ys, c, mut part, zero, b_old) }
-                }
+            let v = Shares { f, b, f_lo: f_all.lo, b_lo: b_all.lo, some, core, zero }
+            let used = size * some.to_u64() * 2
+            if some > 1 || (threads && d >= DEEP) {
+                let ahead: [i32] = s.ahead
+                let back: [i32] = s.back
+                std.tasks.par_for_chunks_mut(mut both.slice_mut(0, used), size) { i, mut part => v.run(i.to_i64(), xs, ys, c, ahead, back, mut part) }
             } else {
-                run_ahead(xs, ys, c, mut both.slice_mut(0, size), zero, f_old)
-                run_back(xs, ys, c, mut both.slice_mut(size, size * 2), zero, b_old)
+                v.run(0, xs, ys, c, s.ahead, s.back, mut both.slice_mut(0, size))
+                v.run(1, xs, ys, c, s.ahead, s.back, mut both.slice_mut(size, size * 2))
             }
-            let lo = std.num.max(least, std.num.max(f_mid, b_mid) - d - BLOCK)
-            let hi = std.num.min(most, std.num.min(f_mid, b_mid) + d + BLOCK)
-            careful = have_met(both.view_of()[0..size], both.view_of()[size..], zero, lo, hi)
-            if !careful {
-                copy_part(mut s.ahead, both, 0)
-                copy_part(mut s.back, both, size)
-                f = f_old.after(least, most)
-                b = b_old.after(least, most)
+            f = f_old.after(least, most)
+            b = b_old.after(least, most)
+            careful = have_met(both, size, core, some, f_all.lo, b_all.lo, std.num.max(f_all.lo, b_all.lo), std.num.min(f_all.hi, b_all.hi))
+            if careful {
+                f = f_old
+                b = b_old
+            } else {
+                for i in 0..some {
+                    let from = i.to_u64() * size + MARGIN.to_u64()
+                    save_part(mut s.ahead, both.view_of()[from..from + core.to_u64()], f_all.lo + core * i + zero, f_all.hi + zero)
+                    let from = (some + i).to_u64() * size + MARGIN.to_u64()
+                    save_part(mut s.back, both.view_of()[from..from + core.to_u64()], b_all.lo + core * i + zero, b_all.hi + zero)
+                }
             }
         }
         if careful {
@@ -885,14 +985,25 @@ fn furthest(c: Box, ahead: [i32], back: [i32], zero: i64, f: Band, b: Band, step
     Split { x: b_x, y: b_best - b_x, steps }
 }
 
+/// Whether the two searches have met on one of the diagonals `lo..=hi`. Both lie in parts, see `MARGIN`, those of the
+/// first from diagonal `a_lo` on, `core` in each, those of the second from `b_lo` on.
 @overflow(wrap)
-fn have_met(ahead: [i32], back: [i32], zero: i64, lo: i64, hi: i64) -> bool {
-    if lo > hi { return false }
-    let p = ahead[(lo + zero).to_u64()..(hi + zero + 1).to_u64()]
-    let q = back[(lo + zero).to_u64()..(hi + zero + 1).to_u64()]
-    let met: u32 = 0
-    for i in 0..p.len() { if p[i] >= q[i] { met = met | 1 } }
-    met != 0
+fn have_met(both: [i32], size: u64, core: i64, some: i64, a_lo: i64, b_lo: i64, lo: i64, hi: i64) -> bool {
+    let k = lo
+    while k <= hi {
+        let i = (k - a_lo) / core
+        let j = (k - b_lo) / core
+        let n = std.num.min(std.num.min(a_lo + core * (i + 1), b_lo + core * (j + 1)), hi + 1) - k
+        let from = (i.to_u64()) * size + (k - a_lo - core * i + MARGIN).to_u64()
+        let p = both[from..from + n.to_u64()]
+        let from = (some + j).to_u64() * size + (k - b_lo - core * j + MARGIN).to_u64()
+        let q = both[from..from + n.to_u64()]
+        let met: u32 = 0
+        for z in 0..p.len() { if p[z] >= q[z] { met = met | 1 } }
+        if met != 0 { return true }
+        k += n
+    }
+    false
 }
 
 /// So many diagonals are looked at together.
@@ -987,16 +1098,17 @@ fn step_back(xs: [u64], ys: [u64], far: bool, mut window: [i32], y_less: u64, al
 /// The slices end where the rectangle does, so one comparison both ends a run of equal lines and
 /// keeps the access in bounds.
 @overflow(wrap)
-fn run_ahead(all_xs: [u64], all_ys: [u64], c: Box, mut ahead: [i32], zero: i64, from: Band) needs { Memory } {
+fn run_ahead(all_xs: [u64], all_ys: [u64], c: Box, mut ahead: [i32], zero: i64, from: Band, own: Band) needs { Memory } {
     let xs = all_xs[..c.ah.to_u64()]
     let ys = all_ys[..c.bh.to_u64()]
     let far = ys.len() > MANY
     let f = from
     for i in 0..BLOCK {
         f.step(mut ahead, zero, c.al - c.bh, c.ah - c.bl, -1)
-        let k = f.hi
-        while k >= f.lo {
-            let n = std.num.min(TOGETHER, ((k - f.lo) / 2 + 1).to_u64())
+        let now = f.within(own, i)
+        let k = now.hi
+        while k >= now.lo {
+            let n = std.num.min(TOGETHER, ((k - now.lo) / 2 + 1).to_u64())
             step_ahead(xs, ys, far, mut ahead[(k + zero).to_u64() + 1 - n * 2..(k + zero).to_u64() + 2], k.to_u64(), n)
             k -= n.to_i64() * 2
         }
@@ -1005,7 +1117,7 @@ fn run_ahead(all_xs: [u64], all_ys: [u64], c: Box, mut ahead: [i32], zero: i64, 
 
 /// The same from the lower corner.
 @overflow(wrap)
-fn run_back(all_xs: [u64], all_ys: [u64], c: Box, mut back: [i32], zero: i64, from: Band) needs { Memory } {
+fn run_back(all_xs: [u64], all_ys: [u64], c: Box, mut back: [i32], zero: i64, from: Band, own: Band) needs { Memory } {
     let xs = all_xs[c.al.to_u64()..]
     let ys = all_ys[c.bl.to_u64()..]
     let al = c.al.to_u64()
@@ -1014,9 +1126,10 @@ fn run_back(all_xs: [u64], all_ys: [u64], c: Box, mut back: [i32], zero: i64, fr
     let b = from
     for i in 0..BLOCK {
         b.step(mut back, zero, c.al - c.bh, c.ah - c.bl, FAR)
-        let k = b.hi
-        while k >= b.lo {
-            let n = std.num.min(TOGETHER, ((k - b.lo) / 2 + 1).to_u64())
+        let now = b.within(own, i)
+        let k = now.hi
+        while k >= now.lo {
+            let n = std.num.min(TOGETHER, ((k - now.lo) / 2 + 1).to_u64())
             // how much further the second file's line is than the first one's, from the rectangle's corner
             step_back(xs, ys, far, mut back[(k + zero).to_u64() + 1 - n * 2..(k + zero).to_u64() + 2], k.to_u64() + bl - al, al, n)
             k -= n.to_i64() * 2
@@ -1202,7 +1315,8 @@ fn holds(a: Keys, x: [u8], b: Keys, y: [u8]) -> bool needs { std.tasks.Tasks, Me
             // both end in a change; the long pieces still have to be looked at
             break
         }
-        if step < PORTION { if !(Shared { i, j, count: step }).holds(a, b) { return false } }
+        // of large files the short ones too are left to several threads
+        if step < PORTION && n < MANY { if !(Shared { i, j, count: step }).holds(a, b) { return false } }
         else { for k in pieces(step, PORTION) { long.push(Shared { i: i + k, j: j + k, count: std.num.min(PORTION, step - k) }) } }
         i += step
         j += step
@@ -1211,17 +1325,30 @@ fn holds(a: Keys, x: [u8], b: Keys, y: [u8]) -> bool needs { std.tasks.Tasks, Me
         for s in long { if !s.holds(a, b) { return false } }
         return true
     }
-    let same = std.tasks.par_map_dynamic(long, 1) { s => s.holds(a, b) }
+    let some = std.num.max(long.len() / 256, 1)
+    let same = std.tasks.par_map_dynamic(pieces(long.len(), some), 1) { k =>
+        let ok = true
+        for s in long[k..std.num.min(k + some, long.len())] { if ok && !s.holds(a, b) { ok = false } }
+        ok
+    }
     for ok in same { if !ok { return false } }
     true
 }
 
 /// What `decide` finds: 1 for each line that changed.
-struct Flags { a: Vec<u8>, b: Vec<u8> }
+struct Flags { a: Vec<u8>, b: Vec<u8>, sure: bool }
+
+/// Moves the changes of both files as far down as they go.
+fn slide_both(a: Keys, b: Keys, x: Vec<u8>, y: Vec<u8>) -> Flags {
+    let f = Flags { a: x.clone(), b: y.clone(), sure: false }
+    slide(mut f.a, f.b) { i, j => same_key(a.line(i), a.line(j), a.g) }
+    slide(mut f.b, f.a) { i, j => same_key(b.line(i), b.line(j), b.g) }
+    f
+}
 
 /// Finds what changed, going by the hashes alone.
 fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) -> Flags needs { std.tasks.Tasks, Memory } {
-    let f = Flags { a: Vec.zeroed_u8(x.len()), b: Vec.zeroed_u8(y.len()) }
+    let f = Flags { a: Vec.zeroed_u8(x.len()), b: Vec.zeroed_u8(y.len()), sure: false }
     // the lines that are left out of each file
     let x_out: Vec<u32> = []
     let y_out: Vec<u32> = []
@@ -1253,20 +1380,27 @@ fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) 
     for k in y_out { f.b[k.to_u64()] = 1 }
     let xs = move x
     let ys = move y
-    take_out(mut xs, x_out)
-    take_out(mut ys, y_out)
+    if xs.len() < MANY { take_out(mut xs, x_out) } else { xs = without(xs, x_out) }
+    if ys.len() < MANY { take_out(mut ys, y_out) } else { ys = without(ys, y_out) }
     let s = Search { ahead: [], back: [], found: [], short: false, touched: false }
     search(xs, ys, Box { al: 0, ah: xs.len().to_i64(), bl: 0, bh: ys.len().to_i64() }, mut s, shortest, true)
     for k in s.found { if k.second { mark(mut f.b, y_out, k.from, k.to) } else { mark(mut f.a, x_out, k.from, k.to) } }
+    if f.a.len() + f.b.len() >= MANY * 2 {
+        // Sliding only swaps lines that are equal, so the pairs can be checked at the same time.
+        let (slid, sure) = all { slide_both(a, b, f.a, f.b), holds(a, f.a, b, f.b) }
+        let Flags { a: fa, b: fb, .. } = move slid
+        return Flags { a: move fa, b: move fb, sure }
+    }
     slide(mut f.a, f.b) { i, j => same_key(a.line(i), a.line(j), a.g) }
     slide(mut f.b, f.a) { i, j => same_key(b.line(i), b.line(j), b.g) }
+    f.sure = holds(a, f.a, b, f.b)
     f
 }
 
 /// Decides with hashes, and once more with numbers if the hashes were wrong.
 fn decide_surely(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) -> Flags needs { std.tasks.Tasks, Memory } {
     let f = decide(a, move x, b, move y, shortest)
-    if holds(a, f.a, b, f.b) { return f }
+    if f.sure { return f }
     // equal numbers mean equal lines without any doubt
     let n = a.starts.len() + b.starts.len()
     let size: u64 = 16
@@ -1308,6 +1442,6 @@ pub fn compare(a: [u8], b: [u8], same: u64, shortest: bool, g: Ignore, keep: u64
     let Hashed { starts: xs, hashes: xh } = lines_of(a, head, a.len() - tail, g)
     let Hashed { starts: ys, hashes: yh } = lines_of(b, head, b.len() - tail, g)
     let f = decide_surely(Keys { text: a, starts: xs, g }, move xh, Keys { text: b, starts: ys, g }, move yh, shortest)
-    let Flags { a: fa, b: fb } = move f
+    let Flags { a: fa, b: fb, .. } = move f
     Script { a: Side { starts: move xs, changed: move fa, skips: [] }, b: Side { starts: move ys, changed: move fb, skips: [] }, before: count_lines(a[0..head]) }
 }

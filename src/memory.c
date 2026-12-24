@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -51,17 +52,55 @@ static void *place(char *block, size_t size, unsigned kind, size_t align) {
   return p;
 }
 
+/* The runtime maps a megabyte for each job of a thread and unmaps it right after, and each time all processors that
+   run a thread of this program are stopped. So some of these pieces are kept. All it wants of a new one is that its
+   last 16 bytes are zero: std/rt/arena.blood, arena_block_new. */
+#define JOB ((1ul << 20) + 64)
+static struct job { struct job *next; } *jobs;
+static int job_count;
+void *mmap(void *at, size_t len, int prot, int flags, int fd, off_t from) {
+  if (len == JOB && !at && fd < 0) {
+    lock();
+    struct job *j = jobs;
+    if (j) { jobs = j->next; job_count--; }
+    unlock();
+    if (j) { memset((char *)j + JOB - 16, 0, 16); return j; }
+  }
+  return (void *)syscall(SYS_mmap, at, len, prot, flags, fd, from);
+}
+int munmap(void *at, size_t len) {
+  if (len == JOB) {
+    lock();
+    int keep = job_count < 32;
+    if (keep) { ((struct job *)at)->next = jobs; jobs = at; job_count++; }
+    unlock();
+    if (keep) return 0;
+  }
+  return syscall(SYS_munmap, at, len);
+}
+
+/* When the system has no memory left. Whether there was something to give back. */
+static int let_go(void) {
+  int any = 0;
+  lock();
+  while (jobs) { struct job *j = jobs; jobs = j->next; job_count--; syscall(SYS_munmap, j, JOB); any = 1; }
+  unlock();
+  return any;
+}
+static char *from_system(size_t len) {
+  for (;;) {
+    char *p = mmap(0, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p != MAP_FAILED) return p;
+    if (!let_go()) bdiff_no_memory();
+  }
+}
+
 static void *map(size_t size, size_t align) {
   size_t len = (size + align + sizeof(struct head) + 4095) & -4096ul;
   if (len < size) bdiff_no_memory();
-  if (len < 2 * HUGE) {
-    char *p = mmap(0, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p == MAP_FAILED) bdiff_no_memory();
-    return place(p, len, MAPPED, align);
-  }
+  if (len < 2 * HUGE) return place(from_system(len), len, MAPPED, align);
   /* large pages are only used where they fit whole */
-  char *p = mmap(0, len + HUGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (p == MAP_FAILED) bdiff_no_memory();
+  char *p = from_system(len + HUGE);
   char *a = (char *)(((uintptr_t)p + HUGE - 1) & -HUGE);
   if (a > p) munmap(p, a - p);
   munmap(a + len, p + HUGE - a);
@@ -99,14 +138,14 @@ static void *get(size_t size, size_t align, int zero) {
         return place(block, full, k, align);
       }
       unlock();
-      block = mmap(0, full, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-      if (block == MAP_FAILED) bdiff_no_memory();
+      block = from_system(full);
       return place(block, full, k, align);
     }
     if ((size_t)(spare_end - spare) < full) {
       size_t len = 1 << 20;
-      char *p = mmap(0, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-      if (p == MAP_FAILED) bdiff_no_memory();
+      unlock();
+      char *p = from_system(len);
+      lock();
       spare = p; spare_end = p + len;
     }
     block = spare; spare += full;
@@ -135,8 +174,8 @@ void *realloc(void *p, size_t n) {
   if (n <= have && (h->kind != MAPPED || n > have / 2)) return p;
   if (h->kind == MAPPED && h->back == 16 && n > have) {
     size_t len = (n + 16 + 4095) & -4096ul;
-    char *q = mremap((char *)p - 16, h->size, len, MREMAP_MAYMOVE);
-    if (q == MAP_FAILED) bdiff_no_memory();
+    char *q;
+    while ((q = mremap((char *)p - 16, h->size, len, MREMAP_MAYMOVE)) == MAP_FAILED) if (!let_go()) bdiff_no_memory();
     ((struct head *)q)->size = len;
     return q + 16;
   }

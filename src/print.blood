@@ -223,30 +223,63 @@ fn span(mut out: std.bytes.Bytes, from: u64, len: u64) {
     }
 }
 
-pub fn unified(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], context: u64, mut f: Function, functions: bool, color: bool) needs { bdiff.Sys } {
-    let old: [u8] = if color { RED } else { "" }
-    let new: [u8] = if color { GREEN } else { "" }
-    for k in blocks(x, y, list, context) {
+pub fn unified(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], context: u64, mut f: Function, functions: bool, color: bool) needs { bdiff.Sys, std.tasks.Tasks } {
+    let all = blocks(x, y, list, context)
+    let done: u64 = 0
+    // Many are printed by several threads, each some blocks in a row, and go out in their order. Not all at once: that
+    // could be as long as both files.
+    while !functions && all.len() - done >= TOGETHER * 8 && to.broken == 0 {
+        let parts = [done + k * TOGETHER for k in 0..std.num.min((all.len() - done) / TOGETHER, 128)]
+        let texts = std.tasks.par_map_dynamic(parts, 1) { from =>
+            let out = std.bytes.Bytes.with_capacity(262144)
+            for k in all[from..from + TOGETHER] { unified_head(mut out, x, y, k, color); unified_body(mut out, a, x, b, y, list, k, color) }
+            out
+        }
+        to.flush()
+        for t in mut texts {
+            to.bytes = std.mem.take(mut t)
+            to.flush()
+        }
+        done += parts.len() * TOGETHER
+    }
+    for k in all[done..] {
         // the search for a function's name may still end with a question to the original
         if !functions { to.settle() }
-        colored(mut to.bytes, color, CYAN)
-        to.bytes.push_str("@@ -")
-        span(mut to.bytes, x.number(k.a_from), k.a_to - k.a_from)
-        to.bytes.push_str(" +")
-        span(mut to.bytes, y.number(k.b_from), k.b_to - k.b_from)
-        to.bytes.push_str(" @@")
-        colored(mut to.bytes, color, PLAIN)
-        if functions { function_line(mut to.bytes, a, x.starts[k.a_from].to_u64(), mut f) }
-        to.bytes.push_byte('\n')
-        let i = k.a_from
-        for c in list[k.from..k.to] {
-            same_lines(mut to.bytes, a, x, i, c.a_from)
-            for z in c.a_from..c.a_to { line(mut to.bytes, a, x, z, "-", old) }
-            for z in c.b_from..c.b_to { line(mut to.bytes, b, y, z, "+", new) }
-            i = c.a_to
+        unified_head(mut to.bytes, x, y, k, color)
+        if functions {
+            to.bytes.truncate(to.bytes.len() - 1)
+            function_line(mut to.bytes, a, x.starts[k.a_from].to_u64(), mut f)
+            to.bytes.push_byte('\n')
         }
-        same_lines(mut to.bytes, a, x, i, k.a_to)
+        unified_body(mut to.bytes, a, x, b, y, list, k, color)
     }
+}
+
+/// So many blocks in a row are printed by one thread.
+const TOGETHER: u64 = 256
+
+fn unified_head(mut out: std.bytes.Bytes, x: Lines, y: Lines, k: Block, color: bool) {
+    colored(mut out, color, CYAN)
+    out.push_str("@@ -")
+    span(mut out, x.number(k.a_from), k.a_to - k.a_from)
+    out.push_str(" +")
+    span(mut out, y.number(k.b_from), k.b_to - k.b_from)
+    out.push_str(" @@")
+    colored(mut out, color, PLAIN)
+    out.push_byte('\n')
+}
+
+fn unified_body(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], k: Block, color: bool) {
+    let old: [u8] = if color { RED } else { "" }
+    let new: [u8] = if color { GREEN } else { "" }
+    let i = k.a_from
+    for c in list[k.from..k.to] {
+        same_lines(mut out, a, x, i, c.a_from)
+        for z in c.a_from..c.a_to { line(mut out, a, x, z, "-", old) }
+        for z in c.b_from..c.b_to { line(mut out, b, y, z, "+", new) }
+        i = c.a_to
+    }
+    same_lines(mut out, a, x, i, k.a_to)
 }
 
 fn same_lines(mut out: std.bytes.Bytes, a: [u8], x: Lines, from: u64, to: u64) {
