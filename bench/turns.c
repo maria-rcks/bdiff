@@ -25,7 +25,14 @@ int main(int argc, char **argv) {
   posix_spawn_file_actions_t f; posix_spawn_file_actions_init(&f);
   posix_spawn_file_actions_addopen(&f, 1, argv[2], O_WRONLY | O_CREAT | O_TRUNC, 0600);
   posix_spawn_file_actions_addopen(&f, 2, "/dev/null", O_WRONLY, 0);
-  for (int r = 0; r < rounds; r++) for (int i = 0; i < n; i++) {
+  /* Each round has an order of its own, the same ones in every run: what ran just before decides how warm the caches
+     are, so no command may always follow the same one. */
+  int order_of[64]; unsigned long dice = 88172645463325252ul;
+  for (int k = 0; k < n; k++) order_of[k] = k;
+  for (int r = 0; r < rounds; r++) for (int k = 0; k < n; k++) {
+    dice ^= dice << 13; dice ^= dice >> 7; dice ^= dice << 17;
+    int from = k + (int)(dice % (unsigned long)(n - k)), i = order_of[from];
+    order_of[from] = order_of[k]; order_of[k] = i;
     /* who needs seconds gets fewer rounds */
     if ((slow[i] > 2e6 && r >= 3) || (r && code[i] > 1)) continue;
     pid_t p; int s; struct rusage u; double a = now();

@@ -635,6 +635,10 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, 
             return 127
         }
     }
+    // with standard input closed the next file takes its number, and what `/dev/stdin` means then is the original's affair
+    let zero = Stat.empty()
+    let closed = try { Sys.fstat(0, mut zero.words)?; false } catch { std.os.Errno { code } => code == 9 }
+    if closed { Sys.become(whole) }
     let english = !is_plain(order)
     // two C libraries, two readings of when summer time was
     if (o.form == .Unified || o.form == .Context) && o.labels.len() < 2 && !o.brief && has_summer_rule(std.os.env_bytes("TZ") ?? std.bytes.Bytes.new()) { sure = false }
