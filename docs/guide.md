@@ -1,6 +1,6 @@
 # bdiff in detail
 
-GNU `diff` for Linux, rewritten in [Blood](https://blood-lang.org): it prints what GNU diff 3.10 prints, in less time, and hands over the calls it isn't sure about.
+A standalone Linux `diff` written in [Blood](https://blood-lang.org), with optional fallback to GNU diff 3.10.
 
 It is checked against GNU diffutils 3.10 as Debian 13 ships it. An independent check of 4956ea7 found no wrong output and no wrong exit code in 64,000 real edits, about 284,000 made-up pairs and more than 150,000 folders. For x86-64 only. `patch`, `diff3` and `sdiff` are to follow.
 
@@ -18,32 +18,33 @@ You need Blood 0.0.22, clang 16 or newer, lld and musl-dev.
 ./build.sh        # makes out/diff
 ```
 
-Put it in a folder that comes first on `PATH`. The original has to stay at `/usr/bin/diff`, or `BDIFF_ORIGINAL` names it. On a processor without AVX2 every call goes to the original.
+Run `out/diff` on x86-64-v3. It never searches for another diff. To opt into GNU compatibility, use an absolute path, for example `BDIFF_ORIGINAL=/usr/bin/diff out/diff -I pattern a b`.
 
-## What it answers itself
+## Native support
 
-- **Forms:** normal, `-u`, `-U`, `-c`, `-C`, `-e`, `-n`, `-y` with `-W`, `--left-column` and `--suppress-common-lines`, `-q`, `-s`
-- **Folders:** `-r`, `-N`, `-P`, `-x`
-- **What to ignore:** `-w`, `-b`, `-Z`, `-i`, `-B`, `--strip-trailing-cr`
-- **The rest:** `-a`, `-d`, `-p`, `--label`, `--color`, standard input, pipes, binary files, missing last line feeds
+- Output includes normal, unified (`-u`, `-U`), context (`-c`, `-C`), numeric context (`-u1`), `-p`, `-e`, `-f`, `-n`, `-q` and `-s`. Side by side (`-y`) supports `-W`, `-B`, `--left-column` and `--suppress-common-lines`.
+- Formatting includes `-t`, `-T`, `--tabsize`, `--suppress-blank-empty`, `--label` and color for normal and unified output.
+- Compare directories with `-r`, `-N`, `-P`, `-x` and `-S`. Use `--from-file` or `--to-file` to compare a fixed operand with each of the others.
+- Comparison options include `-a`, `-d`, `-w`, `-b`, `-Z`, `-i`, `-B` and `--strip-trailing-cr`. Standard input, pipes, binary files and missing final line feeds are supported.
 
-## What goes to the original
+## Optional fallback
 
-A call goes there as a whole or not at all, and before anything is printed or read from a pipe:
+With `BDIFF_ORIGINAL` set, bdiff can restart the whole command before writing output or consuming stream input. It cannot restart after an earlier pair has done so. These cases may use the configured program.
 
-- all other options, such as `-I`, `-F`, `-D`, `-E`, `-t`, `-T`, `-l`, `-X`, `-S`, `--from-file` and the `--*-format` ones, abbreviated long options, wrong calls, `--help` and `--version`
-- `-B` with `-y`, `-p` without `-u` or `-c`, `--color` with other forms than normal and `-u`, and `--color=auto` on a terminal
-- exclude patterns with `[`, `\` or `/`, and options with quotes or letters outside of ASCII
+- unsupported options such as `-I`, `-F`, `-D`, `-E`, `-l`, `-X`, `--horizon-lines` and custom formats, abbreviated long options, invalid calls, help and version requests
+- expansion beyond 65,536 columns per tab, a fixed standard input against multiple files, most color combinations outside normal and unified output, automatic color on a terminal
+- exclude patterns with `[`, `\` or `/`, and `-S` outside byte order
 - languages other than English, locales with another order than bytes or English, and with `-u` or `-c` time zones written out with summer time, such as `CET-1CEST,M3.5.0,M10.5.0/3`
 - in a UTF-8 locale `-y` and `-p` with folders and pipes, and with files where a letter outside of ASCII matters
 - in an English locale folders with names that have letters outside of ASCII, or that differ only in case and punctuation and have a letter after a digit or `$`
 - when memory runs out, because the original needs less in some cases
 
-Without an original on the system, bdiff answers these with a right edit if it knows the options, and ends with 127 if it doesn't.
+Standalone `--help` and `--version` identify bdiff's interface. Invalid or unsupported arguments exit 2. A configured fallback that cannot run for those arguments exits 127. A processor lacking the required features needs the fallback or the program exits 127.
 
 ## Known differences
 
-- Files over 4 GB that differ: two plain files go to the original. In folders or through a pipe the call ends with an error.
+- Without fallback, locale-sensitive output can differ in language, directory order, character widths, function names and timestamps. Use `LC_ALL=C TZ=UTC` for predictable byte order and dates.
+- Differing text files over 4,000,000,000 bytes need the fallback. In folders, on streams or without fallback, bdiff reports an error.
 - When output and errors go to the same place, they can be mixed in another order.
 - One pipe under two names (`diff -y - /dev/stdin`): the original itself answers now one way and now another.
 - In an English locale a tree is read to its end before it is known that the original has to answer, and then takes longer than with the original alone: 2.1 instead of 1.4 seconds for 130,000 folders with one such name in the last of them.

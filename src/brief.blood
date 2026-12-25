@@ -12,6 +12,7 @@ namespace bdiff.edit
 const KEPT: u64 = 100
 /// More places than this are too many.
 const PLACES: u64 = 2000
+const SEGMENTS: u64 = 300
 
 /// Stand-ins have hashes from here on. A real line with such a hash only costs a detour.
 const STAND_IN: u64 = 0xFFFFFFFF00000000
@@ -158,7 +159,10 @@ fn cut(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, g: Ignore) -> Option
     let ys: Vec<u64> = []
     let xe: Vec<u32> = []
     let ye: Vec<u32> = []
+    // Stop as soon as shorten would discard these segments.
+    let large = (a_end - head) + (b_end - head) > LARGE
     while p < a_end && q < b_end {
+        if large && out.len() > SEGMENTS { return .None }
         let same = same_lines_from(a, p, a_end, b, q, b_end)
         if same > 0 {
             out.push(Segment { a_from: p, a_to: p + same, b_from: q, b_to: q + same, same: true })
@@ -216,7 +220,7 @@ fn shorten(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, usual: u64, g: I
     // Many places need a deep search, which stand-ins don't allow. Then nothing is left out, as long as
     // one thread can read it all.
     let kept = usual
-    if segments.len() > 300 {
+    if segments.len() > SEGMENTS {
         if (a_end - head) + (b_end - head) > LARGE { return .None }
         kept = std.u64.MAX
     }
@@ -352,7 +356,12 @@ fn compare_short(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, shortest: 
     let parts: Vec<Part> = []
     for i in 0..s.gaps.len() {
         let gap = s.gaps[i]
-        for k in pieces(gap.to - gap.from, PIECE) { parts.push(Part { gap: i, from: gap.from + k, to: std.num.min(gap.from + k + PIECE, gap.to) }) }
+        let at = gap.from
+        while at < gap.to {
+            let end = std.num.min(at + PIECE, gap.to)
+            parts.push(Part { gap: i, from: at, to: end })
+            at = end
+        }
     }
     let hidden: u64 = 0
     for gap in s.gaps { hidden += gap.to - gap.from }

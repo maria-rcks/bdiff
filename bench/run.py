@@ -4,7 +4,7 @@
 usage: run.py [--second] [--rows WORDS] [--only NAMES] [--save FILE]
 RIVALS names a file with lines `name<TAB>how to call it`; `{}` stands for options and files.
 --second uses other inputs, to see whether a win is real."""
-import argparse, json, os, platform, random, subprocess, sys, time
+import argparse, hashlib, json, os, platform, random, shutil, subprocess, sys, time
 
 p = argparse.ArgumentParser()
 p.add_argument("--second", action="store_true"); p.add_argument("--rows", default=""); p.add_argument("--only", default=""); p.add_argument("--save"); p.add_argument("--quick", action="store_true")
@@ -21,10 +21,24 @@ GIT = {"-ru": ["-r", "-u"], "-uw": ["-u", "-w"], "-rq": ["-r", "--name-only"], "
 
 
 def answer(words):
-    """What a command prints, without headers, which every program words in its own way."""
-    try: out = subprocess.run(words, capture_output=True, timeout=20, env=dict(os.environ, LC_ALL="C.UTF-8", HOME=work)).stdout
-    except subprocess.TimeoutExpired: return None
-    return hash(b"\n".join(l for l in out.split(b"\n") if not l.startswith((b"--- ", b"+++ ", b"diff ", b"index "))).replace(b"@@ ", b"@@\n", 0))
+    """Status, edit digest and full output digest. Reject errors and diagnostics."""
+    try:
+        r = subprocess.run(words, capture_output=True, timeout=20, env=env)
+    except subprocess.TimeoutExpired:
+        return None
+    if r.returncode not in (0, 1) or r.stderr: return None
+    exact = hashlib.sha256(r.stdout).hexdigest()
+    body = r.stdout
+    # Ignore only the initial file headers of a unified diff. Keep hunk labels,
+    # coordinates and all edit lines, including deletions beginning with "--- ".
+    if body.startswith(b"diff --git "):
+        preamble = body.split(b"\n", 2)
+        if len(preamble) == 3 and preamble[1].startswith(b"index "):
+            body = preamble[2]
+    first = body.split(b"\n", 2)
+    if len(first) == 3 and first[0].startswith(b"--- ") and first[1].startswith(b"+++ ") and first[2].startswith(b"@@ -"):
+        body = first[2]
+    return r.returncode, hashlib.sha256(body).hexdigest(), exact
 
 
 def lines(rnd, n):
@@ -67,7 +81,10 @@ def inputs():
     open(work + "/done", "w").close()
 
 
-ROWS = [("two small files, same", 400, [], ("small1", "small3")), ("two small files", 400, [], ("small1", "small2")), ("two small files, -u", 400, ["-u"], ("small1", "small2")),
+ROWS = [("100 KB, zero context", 31, ["-U0"], ("source1", "source2")),
+        ("1 MB, dense, zero context", 11, ["-U0"], ("mb1", "mbmany2")),
+        ("100 MB, dense, zero context", 7, ["-U0"], ("big1", "bigmany2")),
+        ("two small files, same", 400, [], ("small1", "small3")), ("two small files", 400, [], ("small1", "small2")), ("two small files, -u", 400, ["-u"], ("small1", "small2")),
         ("100 KB, 12 changes, -u", 200, ["-u"], ("source1", "source2")), ("1 MB, 20 changes, -u", 100, ["-u"], ("mb1", "mb2")), ("1 MB, 20 changes, -uw", 60, ["-uw"], ("mb1", "mb2")), ("1 MB, 1500 changes, -u", 60, ["-u"], ("mb1", "mbmany2")),
         ("1 MB, shuffled lines", 5, ["-u"], ("mb1", "shuffled2")), ("20,000 lines of 5 kinds", 7, ["-u"], ("repeat1", "repeat2")),
         ("100 MB, same", 11, [], ("big1", "bigsame")), ("100 MB, last line, -q", 11, ["-q"], ("big1", "bigend2")), ("100 MB, 30 changes, -u", 9, ["-u"], ("big1", "bigfew2")), ("100 MB, 30,000 changes, -u", 5, ["-u"], ("big1", "bigmany2")),
@@ -77,6 +94,9 @@ rivals = [l.rstrip("\n").split("\t") for l in open(os.environ["RIVALS"]) if l.st
 if o.only: rivals = [r for r in rivals if any(w in r[0] for w in o.only.split(","))]
 result = {"machine": next((l.split(":")[1].strip() for l in open("/proc/cpuinfo") if "model name" in l), platform.machine()), "cpus": os.cpu_count(), "date": time.strftime("%Y-%m-%d"),
           "commit": subprocess.run(["git", "-C", here, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip(), "second": o.second, "rows": {}}
+env = dict(os.environ, LC_ALL="C.UTF-8", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", HOME=work)
+env.pop("BDIFF_ORIGINAL", None)
+result["bytes"] = {n: os.path.getsize(shutil.which(how.split()[0])) for n, how in rivals}
 print("* prints another edit or another form than GNU diff\n" + f"{'':32}" + "".join(f"{n:>15}" for n, _ in rivals))
 for name, rounds, opts, files in ROWS:
     if o.rows and not any(w in name for w in o.rows.split("|")): continue
@@ -89,15 +109,19 @@ for name, rounds, opts, files in ROWS:
             words += (sum((GIT.get(c, [c]) for c in call), []) if n == "git" else call) if w == "{}" else [w]
         full.append(words)
         text += "\t".join(words) + "\n"
-    r = subprocess.run([work + "/turns", str(max(3, rounds // 4) if o.quick else rounds), work + "/out"], input=text, capture_output=True, text=True, env=dict(os.environ, LC_ALL="C.UTF-8", GIT_CONFIG_NOSYSTEM="1", HOME=work)).stdout.split("\n")
+    r = subprocess.run([work + "/turns", str(max(3, rounds // 4) if o.quick else rounds), work + "/out"], input=text, capture_output=True, text=True, env=env, check=True).stdout.split("\n")
     row = {}
     for (n, _), l in zip(rivals, r):
-        a, b, m, c = l.split(); row[n] = {"us": float(a), "best": float(b), "kib": int(m), "exit": int(c)}
-    if not name.startswith("100 MB") or o.save:
-        want = answer(["/usr/bin/diff" if "ORIGINAL" not in os.environ else os.environ["ORIGINAL"]] + call)
-        for (n, _), w in zip(rivals, full): row[n]["same"] = row[n]["exit"] < 2 and answer(w) == want
+        a, b, z, m, c, runs = l.split()
+        row[n] = {"runs": int(runs), "us": float(a), "best": float(b), "worst": float(z), "kib": int(m), "exit": int(c)}
+    want = answer([os.environ.get("ORIGINAL", "/usr/bin/diff")] + call)
+    if want is None: sys.exit(f"{name}: reference failed")
+    for (n, _), w in zip(rivals, full):
+        got = answer(w) if row[n]["exit"] in (0, 1) else None
+        row[n]["same"] = row[n]["exit"] == want[0] and got is not None and got[:2] == want[:2]
+        row[n]["exact"] = row[n]["same"] and got == want
     result["rows"][name] = row
     show = lambda u: f"{u / 1e3:.2f} ms" if u < 1e6 else f"{u / 1e6:.2f} s"
-    print(f"{name:32}" + "".join(f"{show(v['us']) + ('' if v.get('same', True) else ' *') if v['exit'] < 2 else 'over 10 s' if v['exit'] == 137 else 'no answer':>15}" for v in row.values()), flush=True)
-    print(f"{'  memory':32}" + "".join(f"{v['kib'] / 1024:>12.1f} MB" for v in row.values()), flush=True)
+    print(f"{name:32}" + "".join(f"{show(v['us']) + ('' if v.get('same', True) else ' *') if v['exit'] < 2 else 'killed' if v['exit'] == 137 else 'no answer':>15}" for v in row.values()), flush=True)
+    print(f"{'  memory':32}" + "".join(f"{v['kib'] / 1024:>12.1f} MiB" for v in row.values()), flush=True)
 if o.save: json.dump(result, open(o.save, "w"), indent=1)

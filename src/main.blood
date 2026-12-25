@@ -17,8 +17,6 @@ struct Run {
     inside: Vec<Folders>
     /// Folders and small files looked at ahead, see folder.blood.
     tree: Vec<Pair>
-    /// The whole call, for the original.
-    whole: std.bytes.Bytes
     text_a: Text
     text_b: Text
     out: Out
@@ -141,7 +139,7 @@ fn name_pair(mut r: Run, a: [u8], b: [u8]) {
     r.out.bytes.push_byte('\n')
 }
 
-/// Places in a text have 32 bits. Longer files that differ go to the original.
+/// Places in a text have 32 bits. Longer files that differ need a configured fallback.
 const LONGEST: u64 = 4000000000
 
 fn is_too_long(f: Input) -> bool { is_huge(f) && (if f.stat is .Some(s) { s.size() > LONGEST } else { false }) }
@@ -150,11 +148,6 @@ fn is_too_long(f: Input) -> bool { is_huge(f) && (if f.stat is .Some(s) { s.size
 fn Run.may_ask(r: Run) -> bool {
     !r.o.brief && !r.c_letters && (r.o.functions || r.o.form == .Side)
 }
-
-/// Gives the whole call to the original, if there is one. Only while nothing was printed, and nothing was
-/// read that can't be read again: after that there is no original any more. Goes on if there is none, with
-/// an answer that is right, if maybe not the original's.
-fn Run.hand_over(r: Run) needs { Sys } { Sys.become(r.whole) }
 
 /// Compares two files. `deep` when they were found in folders. 0 same, 1 different, 2 trouble.
 fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
@@ -180,7 +173,7 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
         return 0
     }
     // one pipe under two names, which the original may read twice
-    if one_file && a.standard != b.standard && a.is_stream() { r.hand_over() }
+    if one_file && a.standard != b.standard && a.is_stream() { Sys.become() }
     if one_file && r.o.brief {
         // nothing to say, but the original opens it
         let trouble = false
@@ -188,14 +181,15 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
         if !trouble && r.o.say_same { say(mut r, "Files ", a.path, " and ", b.path, " are identical\n") }
         return if trouble { 2 } else { 0 }
     }
+    let script = r.o.form == .Ed || r.o.form == .Forward
     let stream = a.is_stream() || b.is_stream()
     // what can be read only once can't be handed over later
-    if stream && r.may_ask() { r.hand_over() }
+    if stream && r.may_ask() { Sys.become() }
     let trouble = false
     let fa = open_or_say(r.program, a, mut trouble)
     let fb = if one_file { -1 } else { open_or_say(r.program, b, mut trouble) }
     // an ed script has something to say about files that are the same, too
-    if !trouble && !all && (r.o.form != .Ed || (r.o.brief && exact)) && is_large(a) && is_large(b) {
+    if !trouble && !all && (!script || (r.o.brief && exact)) && is_large(a) && is_large(b) {
         if are_same(a, fa, b, fb) is .Some(same) {
             if same || (r.o.brief && exact) {
                 close_input(a, fa)
@@ -242,7 +236,7 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
         rewind(a, fa, mut ta)
         rewind(b, fb, mut tb)
         if !trouble && (is_too_long(a) || is_too_long(b)) {
-            if !deep && !stream { r.hand_over() }
+            if !deep && !stream { Sys.become() }
             complain(r.program, if is_too_long(a) { a.path } else { b.path }, reason(27))
             trouble = true
         }
@@ -261,7 +255,7 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
             strip_cr(mut ta)
             strip_cr(mut tb)
         }
-        if r.o.form == .Ed && !(r.o.brief && exact) && !binary {
+        if script && !(r.o.brief && exact) && !binary {
             a_unended = end_line(mut ta)
             b_unended = end_line(mut tb)
         }
@@ -304,7 +298,7 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
         return 1
     }
     if !same && (x.len() > LONGEST || y.len() > LONGEST) {
-        if !deep && !stream { r.hand_over() }
+        if !deep && !stream { Sys.become() }
         complain(r.program, if a.is_stream() || (!b.is_stream() && x.len() > LONGEST) { a.path } else { b.path }, reason(27))
         return 2
     }
@@ -360,33 +354,35 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
         let start = r.out.bytes.len()
         let f = bdiff.print.Function.new(r.c_letters)
         let color = r.o.color
+        let style = r.o.style
         // how wide a letter outside of ASCII is depends on the locale
-        if r.o.form == .Side && !r.c_letters && !(std.bytes.is_ascii(x) && std.bytes.is_ascii(y)) && !deep && !stream { r.hand_over() }
+        if r.o.form == .Side && !r.c_letters && !(std.bytes.is_ascii(x) && std.bytes.is_ascii(y)) && !deep && !stream { Sys.become() }
         // until this pair is certain nothing of it goes out, see `print.unified`
         match r.o.form {
             .Unified => {
                 header(mut r.out.bytes, r.o, 0, a, "---", false)
                 header(mut r.out.bytes, r.o, 1, b, "+++", false)
-                bdiff.print.unified(mut r.out, x, p, y, q, list, context, mut f, r.o.functions, color)
+                bdiff.print.unified(mut r.out, x, p, y, q, list, context, mut f, r.o.functions, color, style)
             },
             .Context => {
                 header(mut r.out.bytes, r.o, 0, a, "***", r.old_dates)
                 header(mut r.out.bytes, r.o, 1, b, "---", r.old_dates)
-                bdiff.print.context(mut r.out.bytes, x, p, y, q, list, context, mut f, r.o.functions)
+                bdiff.print.context(mut r.out.bytes, x, p, y, q, list, context, mut f, r.o.functions, style)
             },
-            .Ed => bdiff.print.ed(mut r.out.bytes, p, y, q, list),
+            .Ed => bdiff.print.ed(mut r.out.bytes, p, y, q, list, style),
+            .Forward => bdiff.print.forward(mut r.out.bytes, p, y, q, list, style),
             .Side => {
-                bdiff.print.side(mut r.out.bytes, x, p, y, q, list, r.o.width, r.o.left_column, r.o.only_changes)
+                bdiff.print.side(mut r.out.bytes, x, p, y, q, list, r.o.width, r.o.left_column, r.o.only_changes, style)
                 if same && r.out.broken == 0 && r.out.bytes.len() - start > 4096 {
                     r.out.flush()
                     r.out.in_copy = r.out.broken != 0
                 }
             },
-            .Rcs => bdiff.print.rcs(mut r.out.bytes, p, y, q, list),
-            .Normal => bdiff.print.normal(mut r.out, x, p, y, q, list, color),
+            .Rcs => bdiff.print.rcs(mut r.out.bytes, p, y, q, list, style),
+            .Normal => bdiff.print.normal(mut r.out, x, p, y, q, list, color, style),
         }
         // nothing of this went out yet, see `print.unified`
-        if f.unsure && !deep && !stream { r.hand_over() }
+        if f.unsure && !deep && !stream { Sys.become() }
     }
     if status == 0 && r.o.say_same { say(mut r, "Files ", a.path, " and ", b.path, " are identical\n") }
     r.out.settle()
@@ -472,11 +468,6 @@ fn compare_entry(mut r: Run, a: Input, b: Input, name: [u8], in_a: bool, in_b: b
     compare_files(mut r, p, q, true)
 }
 
-fn push_arg(mut words: std.bytes.Bytes, w: [u8]) {
-    words.push_bytes(w)
-    words.push_byte(0)
-}
-
 /// Compares two folders. `at` is their place in the tree that was read ahead, or `UNREAD`.
 fn compare_folders(mut r: Run, a: Input, b: Input, at: u64) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
     // a link that leads back into a folder being compared ends here, unless the other side is new
@@ -506,18 +497,24 @@ fn compare_folders(mut r: Run, a: Input, b: Input, at: u64) -> u8 needs { Sys, s
             if r.o.recursive && (sure || !ask) {
                 let place: u8 = (if a.stat is .Some(_) { 1u8 } else { 0u8 }) + (if b.stat is .Some(_) { 2u8 } else { 0u8 })
                 let alone: u8 = if r.o.new_file { 3 } else if r.o.first_new_file { 2 } else { 0 }
-                let t = read_tree(a.path, b.path, move pair, place, r.o.excludes, Walk { utf8: !r.c_letters, alone, look: !prints_all(r.o) && r.o.form != .Ed, english, ask })
+                let t = read_tree(a.path, b.path, move pair, place, r.o.excludes, Walk { utf8: !r.c_letters, alone, look: !prints_all(r.o) && r.o.form != .Ed && r.o.form != .Forward, english, ask })
                 sure = t.sure
                 r.tree = move t.pairs
                 pair = std.mem.replace(mut r.tree[0], Pair.empty())
             }
-            if ask && !sure { r.hand_over() }
+            if ask && !sure { Sys.become() }
         }
     }
     r.inside.push(Folders { a: a.stat, b: b.stat })
     let status: u8 = 0
     for k in 0..pair.place.len() {
         let name = pair.names.name(k)
+        // -S applies only to the outermost pair of directories.
+        if r.inside.len() == 1 && r.o.start.len() > 0 {
+            if r.order == .English {
+                if english(name, r.o.start) < 0 { continue }
+            } else if std.bytes.cmp(name, r.o.start) is .Less { continue }
+        }
         if pair.same[k] == 1 {
             if r.o.say_same { say(mut r, "Files ", join(a.path, name), " and ", join(b.path, name), " are identical\n") }
             continue
@@ -576,13 +573,13 @@ fn base_name(path: [u8]) -> [u8] {
     path[start..end]
 }
 
-fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
+fn compare_operands(mut r: Run, first: std.bytes.Bytes, second: std.bytes.Bytes) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
     let no_a = false
     let no_b = false
     let trouble = false
     let derived = false
-    let a = find(r, r.o.files[0], mut no_a, mut trouble)
-    let b = find(r, r.o.files[1], mut no_b, mut trouble)
+    let a = find(r, first, mut no_a, mut trouble)
+    let b = find(r, second, mut no_b, mut trouble)
     // only as they were given: one that is found in a folder counts as it is
     r.o.drop_absent(mut a, mut b)
     if a.is_folder() != b.is_folder() && a.stat is .Some(_) && b.stat is .Some(_) && !trouble {
@@ -613,7 +610,7 @@ fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std
             if a.stat is .Some(x) { if b.stat is .Some(y) { if x.same(y) && !prints_all(r.o) { return 0 } } }
             r.settle_locale()
             // what a file in there holds is seen too late
-            if r.may_ask() { r.hand_over() }
+            if r.may_ask() { Sys.become() }
             return compare_folders(mut r, a, b, UNREAD)
         }
         // a folder has a folder of the file's name in it
@@ -636,42 +633,69 @@ fn has_summer_rule(zone: [u8]) -> bool {
 fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
     let messages = locale("LC_MESSAGES")
     let order = locale("LC_COLLATE")
-    let sure = std.os.env_bytes("POSIXLY_CORRECT") is .None
+    let sure = true
     if !is_plain(messages) {
         if !begins(messages, "en") { sure = false }
         if std.os.env_bytes("LANGUAGE") is .Some(l) { if l.len() > 0 && !begins(l, "en") { sure = false } }
     }
     let program = std.os.argv0_bytes() ?? std.bytes.Bytes.from_vec(std.bytes.of_str("diff"))
-    let whole = std.bytes.Bytes.new()
-    push_arg(mut whole, program)
-    for a in args { push_arg(mut whole, a) }
-    let o = try { read_options(args)? } catch {
+    let o = try { read_options(args, std.os.env_bytes("POSIXLY_CORRECT") is .Some(_))? } catch {
         Unsure { .. } => {
-            Sys.become(whole)
-            let text = std.bytes.Bytes.new()
-            text.push_bytes(program)
-            text.push_str(": cannot start the original diff, which this call needs: there is no other diff here\n")
-            try { Sys.write(2, text)?; () } catch { std.os.Errno { .. } => {} }
-            // 0 and 1 are answers
-            return 127
+            Sys.become()
+            if std.os.env_bytes("BDIFF_ORIGINAL") is .Some(path) {
+                if begins(path, "/") {
+                    complain(program, "cannot start the configured diff", "")
+                    return 127
+                }
+            }
+            if args.len() == 1 {
+                let w = args[0].view_of()
+                let info = Out { bytes: std.bytes.Bytes.new(), broken: 0 }
+                if w.eq("--version") || w.eq("-v") {
+                    info.bytes.push_str("bdiff (Blood)\n")
+                } else if w.eq("--help") {
+                    info.bytes.push_str("Usage: diff [OPTION]... FILE1 FILE2\nCompare files or directories. Use - for standard input.\n")
+                    info.bytes.push_str("Use --from-file=FILE or --to-file=FILE to compare several operands.\n")
+                    info.bytes.push_str("  -u -U N -c -C N -p -e -f -n -y -W N   output format\n")
+                    info.bytes.push_str("  -t -T --tabsize=N --suppress-blank-empty  spacing\n")
+                    info.bytes.push_str("  -q -s -a -d -i -w -b -Z -B             comparison\n")
+                    info.bytes.push_str("  -r -N -P -x PATTERN -S NAME            directories\n")
+                    info.bytes.push_str("Exit status is 0 for equal, 1 for different, 2 for trouble.\n")
+                }
+                if info.bytes.len() > 0 { info.flush(); return if info.broken == 0 { 0 } else { 2 } }
+            }
+            complain(program, "invalid or unsupported arguments. Try --help.", "")
+            return 2
         }
     }
     // with standard input closed the next file takes its number, and what `/dev/stdin` means then is the original's affair
     let zero = Stat.empty()
     let closed = try { Sys.fstat(0, mut zero.words)?; false } catch { std.os.Errno { code } => code == 9 }
-    if closed { Sys.become(whole) }
+    if closed { Sys.become() }
     let english = !is_plain(order)
     // two C libraries, two readings of when summer time was
     if (o.form == .Unified || o.form == .Context) && o.labels.len() < 2 && !o.brief && has_summer_rule(std.os.env_bytes("TZ") ?? std.bytes.Bytes.new()) { sure = false }
     let auto = o.color_auto && Sys.isatty(1) == 1
-    if !sure || auto || (english && !(order.view_of().eq("en_US.UTF-8") || order.view_of().eq("en_US.utf8") || order.view_of().eq("en_GB.UTF-8"))) {
-        Sys.become(whole)
+    if auto && (o.form == .Normal || o.form == .Unified) {
+        o.color = !(std.os.env_bytes("TERM") ?? std.bytes.Bytes.new()).view_of().eq("dumb")
     }
-    let r = Run { o: move o, program: move program, order: if english { .English } else { .Bytes }, settled: false, old_dates: is_c(locale("LC_TIME")), c_letters: is_c(locale("LC_CTYPE")), inside: [], tree: [], whole: move whole, text_a: Text { data: [], len: 0 }, text_b: Text { data: [], len: 0 }, out: Out { bytes: std.bytes.Bytes.new(), broken: 0 } }
+    if !sure || auto || (english && (o.start.len() > 0 || !(order.view_of().eq("en_US.UTF-8") || order.view_of().eq("en_US.utf8") || order.view_of().eq("en_GB.UTF-8")))) {
+        Sys.become()
+    }
+    let r = Run { o: move o, program: move program, order: if english { .English } else { .Bytes }, settled: false, old_dates: is_c(locale("LC_TIME")), c_letters: is_c(locale("LC_CTYPE")), inside: [], tree: [], text_a: Text { data: [], len: 0 }, text_b: Text { data: [], len: 0 }, out: Out { bytes: std.bytes.Bytes.new(), broken: 0 } }
     if r.o.functions || r.o.form == .Side || (r.o.form == .Context && r.o.labels.len() < 2) { r.settle_locale() }
     // for a file that gets shorter while it is compared, or when memory runs out
-    Sys.guard(r.whole)
-    let status = compare_operands(mut r)
+    Sys.guard(r.program)
+    let files = std.mem.take(mut r.o.files)
+    let status: u8 = 0
+    if r.o.fixed is .Some(path) {
+        let fixed = path.clone()
+        for file in files {
+            let code = if r.o.to_file { compare_operands(mut r, file, fixed) } else { compare_operands(mut r, fixed, file) }
+            status = std.num.max(status, code)
+            if r.out.broken != 0 { break }
+        }
+    } else { status = compare_operands(mut r, files[0], files[1]) }
     r.out.flush()
     if r.out.broken != 0 {
         if r.out.in_copy { complain(r.program, "write failed", "") } else { complain(r.program, "standard output", reason(r.out.broken)) }

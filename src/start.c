@@ -10,20 +10,18 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-void bdiff_become(const char *words, size_t len);
+void bdiff_become(void);
 int bdiff_scarce(void);
-static const char *saved_words;
-static size_t saved_len;
-static volatile sig_atomic_t begun;
+static const char *program;
+static size_t program_len;
 
-/* The original starts afresh, unless something was printed or taken from a pipe. */
+/* A configured fallback can restart before output or stream input. */
 _Noreturn static void give_up(const char *why) {
   static atomic_flag first = ATOMIC_FLAG_INIT;
-  const char *name = saved_words ? saved_words : "diff";
   /* one thread does this for all, and ends the others with it */
   if (atomic_flag_test_and_set(&first)) for (;;) pause();
-  if (!begun && saved_words) bdiff_become(saved_words, saved_len);
-  (void)!write(2, name, strlen(name));
+  if (program) bdiff_become();
+  (void)!write(2, program ? program : "diff", program ? program_len : 4);
   (void)!write(2, why, strlen(why));
   _exit(2);
 }
@@ -37,17 +35,14 @@ static void shorter(int sig) {
   give_up(": a file became shorter while it was read\n");
 }
 
-/* The original needs less memory. */
 _Noreturn void bdiff_no_memory(void) { give_up(": memory exhausted\n"); }
 
-/* `words` have to stay where they are. */
+/* The bytes of the program name have to stay where they are. */
 void bdiff_guard(const char *words, size_t len) {
   struct sigaction a = {.sa_handler = shorter};
-  saved_words = words; saved_len = len;
+  program = words; program_len = len;
   sigaction(SIGBUS, &a, NULL);
 }
-
-void bdiff_begin(void) { begun = 1; }
 
 /* Has the memory at d[at] brought closer. Only a hint: any address will do. */
 void bdiff_fetch(const uint64_t *d, uint64_t at) { __builtin_prefetch((const void *)((uintptr_t)d + at * 8)); }

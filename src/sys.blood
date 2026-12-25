@@ -11,10 +11,9 @@ pub shareable extern service Sys {
     fn isatty(fd: i32) -> i32 = "isatty";
     /// Whether there is a diff that isn't one of ours, see gate.c.
     fn has_original() -> i32 = "bdiff_has_original";
-    /// Becomes the original, or returns when there is none. `words` are the arguments, each with a zero at
-    /// its end.
-    fn become(words: [u8]) = "bdiff_become";
-    fn guard(words: [u8]) = "bdiff_guard";
+    /// Calls the configured fallback with the initial argv, if available.
+    fn become() = "bdiff_become";
+    fn guard(program: [u8]) = "bdiff_guard";
     /// From now on the original can't start afresh.
     fn begin() = "bdiff_begin";
     fn lseek(fd: i32, offset: i64, whence: i32) -> i64 fails { std.os.Errno } = "lseek";

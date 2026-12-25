@@ -627,33 +627,6 @@ fn both_left_out(x: [u64], x_real: u64, x_alone: [u32], y: [u64], y_real: u64, y
     all { left_out_apart(x, x_real, x_alone, c, false, reach), left_out_apart(y, y_real, y_alone, c, true, reach) }
 }
 
-/// What `take_out` leaves of `d`, as a new list that several threads fill.
-fn without(d: [u64], out: [u32]) -> Vec<u64> needs { std.tasks.Tasks } {
-    let left: Vec<u64> = Vec.filled(d.len() - out.len(), 0u64)
-    std.tasks.par_for_chunks_mut(mut left.view_of_mut(), PAGE) { k, mut part =>
-        // how many are gone before the first line of this part
-        let first = k * PAGE
-        let lo: u64 = 0
-        let hi = out.len()
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if out[mid].to_u64() - mid <= first { lo = mid + 1 } else { hi = mid }
-        }
-        let at: u64 = 0
-        while at < part.len() {
-            let from = first + at + lo
-            let end = if lo < out.len() { out[lo].to_u64() } else { d.len() }
-            let len = std.num.min(end - from, part.len() - at)
-            copy_lines(mut part, at, d[from..from + len])
-            at += len
-            lo += 1
-        }
-    }
-    left
-}
-
-fn copy_lines(mut to: [u64], at: u64, from: [u64]) { for i in 0..from.len() { to[at + i] = from[i] } }
-
 /// Takes the lines at `out` from `d`.
 fn take_out(mut d: Vec<u64>, out: [u32]) {
     if out.len() == 0 { return }
@@ -1329,7 +1302,13 @@ fn holds(a: Keys, x: [u8], b: Keys, y: [u8]) -> bool needs { std.tasks.Tasks, Me
         }
         // of large files the short ones too are left to several threads
         if !shared { if !(Shared { i, j, count: step }).holds(a, b) { return false } }
-        else { for k in pieces(step, PORTION) { long.push(Shared { i: i + k, j: j + k, count: std.num.min(PORTION, step - k) }) } }
+        else {
+            let k: u64 = 0
+            while k < step {
+                long.push(Shared { i: i + k, j: j + k, count: std.num.min(PORTION, step - k) })
+                k += PORTION
+            }
+        }
         i += step
         j += step
     }
@@ -1392,8 +1371,9 @@ fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) 
     for k in y_out { f.b[k.to_u64()] = 1 }
     let xs = move x
     let ys = move y
-    if spread(xs.len() >= MANY) { xs = without(xs, x_out) } else { take_out(mut xs, x_out) }
-    if spread(ys.len() >= MANY) { ys = without(ys, y_out) } else { take_out(mut ys, y_out) }
+    // Compact in place. Copying into two more lists can cost more than the search itself.
+    take_out(mut xs, x_out)
+    take_out(mut ys, y_out)
     let s = Search { ahead: [], back: [], found: [], short: false, touched: false }
     search(xs, ys, Box { al: 0, ah: xs.len().to_i64(), bl: 0, bh: ys.len().to_i64() }, mut s, shortest, spread(true))
     for k in s.found { if k.second { mark(mut f.b, y_out, k.from, k.to) } else { mark(mut f.a, x_out, k.from, k.to) } }

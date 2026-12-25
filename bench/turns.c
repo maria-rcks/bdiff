@@ -1,4 +1,4 @@
-/* Runs commands in turn and prints for each: median and fastest time in microseconds, peak memory in KiB, exit status.
+/* Runs commands in turn and prints for each: median, fastest and slowest times in microseconds, peak memory in KiB, exit status, completed runs. Exit 125 means inconsistent statuses.
    usage: turns ROUNDS OUTPUT < commands     one command per line, words separated by tabs */
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -39,7 +39,14 @@ int main(int argc, char **argv) {
     if (posix_spawnp(&p, cmd[i][0], &f, 0, cmd[i], environ)) { code[i] = 127; continue; }
     wait4(p, &s, 0, &u); double d = now() - a; t[i * rounds + done[i]++] = d; slow[i] += d;
     if (u.ru_maxrss > mem[i]) mem[i] = u.ru_maxrss;
-    code[i] = WIFSIGNALED(s) ? 128 + WTERMSIG(s) : WEXITSTATUS(s);
+    int status = WIFSIGNALED(s) ? 128 + WTERMSIG(s) : WEXITSTATUS(s);
+    code[i] = done[i] > 1 && status != code[i] ? 125 : status;
   }
-  for (int i = 0; i < n; i++) { qsort(t + i * rounds, done[i], sizeof *t, order); printf("%.1f %.1f %ld %d\n", done[i] ? t[i * rounds + done[i] / 2] : 0, done[i] ? t[i * rounds] : 0, mem[i], code[i]); }
+  for (int i = 0; i < n; i++) {
+    double *v = t + i * rounds;
+    int count = done[i];
+    qsort(v, count, sizeof *v, order);
+    double median = count ? (v[(count - 1) / 2] + v[count / 2]) / 2 : 0;
+    printf("%.1f %.1f %.1f %ld %d %d\n", median, count ? v[0] : 0, count ? v[count - 1] : 0, mem[i], code[i], count);
+  }
 }

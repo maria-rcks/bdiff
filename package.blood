@@ -1,4 +1,4 @@
-/// `diff` in Blood. Calls it can't answer exactly run the original diff unchanged.
+/// `diff` in Blood. Set BDIFF_ORIGINAL to an absolute path for optional compatibility.
 Package {
     name: "bdiff"
     src: "src"
