@@ -12,12 +12,18 @@ o = p.parse_args()
 here = os.path.dirname(os.path.abspath(__file__))
 work = "/dev/shm/bdiff-bench" + ("-second" if o.second else "")
 seed = 77 if o.second else 7
+scale = 3 if o.second else 1
+repeat_lines = 20000 // scale
+big_changes = 30000 // scale
+tree_files = 10000 // scale
+changed_files = range(3, tree_files, 100)
 os.makedirs(work, exist_ok=True)
 subprocess.run(["cc", "-O2", "-o", work + "/turns", here + "/turns.c"], check=True)
 WORDS = "int return if while for the value of size length count buffer index static const struct node left right parse print error result file name line text open close read write".split()
 
 
-GIT = {"-ru": ["-r", "-u"], "-uw": ["-u", "-w"], "-rq": ["-r", "--name-only"], "-q": ["--quiet"]}
+# git diff --no-index recurses into directories automatically and rejects -r.
+GIT = {"-ru": ["-u"], "-uw": ["-u", "-w"], "-rq": ["--name-only"], "-q": ["--quiet"]}
 
 
 def answer(words):
@@ -69,27 +75,48 @@ def put(name, rows):
 
 def inputs():
     if os.path.exists(work + "/done"): return
-    rnd = random.Random(seed); k = 3 if o.second else 1
-    s = lines(rnd, 30 * k); put("small1", s); put("small2", edit(rnd, s, 3)); put("small3", s)
-    s = lines(rnd, 3000 * k); put("source1", s); put("source2", edit(rnd, s, 12))
-    s = lines(rnd, 30000 // k); put("mb1", s); put("mb2", edit(rnd, s, 20)); put("mbmany2", edit(rnd, s, 1500))
+    rnd = random.Random(seed)
+    s = lines(rnd, 30 * scale); put("small1", s); put("small2", edit(rnd, s, 3)); put("small3", s)
+    s = lines(rnd, 3000 * scale); put("source1", s); put("source2", edit(rnd, s, 12))
+    s = lines(rnd, 30000 // scale); put("mb1", s); put("mb2", edit(rnd, s, 20)); put("mbmany2", edit(rnd, s, 1500))
     x = s[:]; rnd.shuffle(x); put("shuffled2", x)
-    r = [rnd.choice(["a", "b", "}", "", "x = 1;"]) for _ in range(20000 // k)]; put("repeat1", r); put("repeat2", [rnd.choice(["a", "b", "}", "", "x = 1;"]) if rnd.random() < .2 else l for l in r])
-    s = lines(rnd, 3400000 // k); put("big1", s); put("bigsame", s); put("bigfew2", edit(rnd, s, 30)); put("bigmany2", edit(rnd, s, 30000 // k)); put("bigend2", s[:-1] + ["the end"])
-    for i in range(10000 // k):
-        s = lines(rnd, rnd.randint(5, 200)); n = f"{i % 97:02d}/{i % 7}/f{i}.c"; put("tree1/" + n, s); put("tree2/" + n, edit(rnd, s, 3) if i % 100 == 3 else s)
+    r = [rnd.choice(["a", "b", "}", "", "x = 1;"]) for _ in range(repeat_lines)]; put("repeat1", r); put("repeat2", [rnd.choice(["a", "b", "}", "", "x = 1;"]) if rnd.random() < .2 else l for l in r])
+    s = lines(rnd, 3400000 // scale); put("big1", s); put("bigsame", s); put("bigfew2", edit(rnd, s, 30)); put("bigmany2", edit(rnd, s, big_changes)); put("bigend2", s[:-1] + ["the end"])
+    for i in range(tree_files):
+        s = lines(rnd, rnd.randint(5, 200)); n = f"{i % 97:02d}/{i % 7}/f{i}.c"; put("tree1/" + n, s); put("tree2/" + n, edit(rnd, s, 3) if i in changed_files else s)
     open(work + "/done", "w").close()
 
 
-ROWS = [("100 KB, zero context", 31, ["-U0"], ("source1", "source2")),
-        ("1 MB, dense, zero context", 11, ["-U0"], ("mb1", "mbmany2")),
-        ("100 MB, dense, zero context", 7, ["-U0"], ("big1", "bigmany2")),
-        ("two small files, same", 400, [], ("small1", "small3")), ("two small files", 400, [], ("small1", "small2")), ("two small files, -u", 400, ["-u"], ("small1", "small2")),
-        ("100 KB, 12 changes, -u", 200, ["-u"], ("source1", "source2")), ("1 MB, 20 changes, -u", 100, ["-u"], ("mb1", "mb2")), ("1 MB, 20 changes, -uw", 60, ["-uw"], ("mb1", "mb2")), ("1 MB, 1500 changes, -u", 60, ["-u"], ("mb1", "mbmany2")),
-        ("1 MB, shuffled lines", 5, ["-u"], ("mb1", "shuffled2")), ("20,000 lines of 5 kinds", 7, ["-u"], ("repeat1", "repeat2")),
-        ("100 MB, same", 11, [], ("big1", "bigsame")), ("100 MB, last line, -q", 11, ["-q"], ("big1", "bigend2")), ("100 MB, 30 changes, -u", 9, ["-u"], ("big1", "bigfew2")), ("100 MB, 30,000 changes, -u", 5, ["-u"], ("big1", "bigmany2")),
-        ("10,000 files, 100 changed, -ru", 11, ["-ru"], ("tree1", "tree2")), ("10,000 files, 100 changed, -rq", 11, ["-rq"], ("tree1", "tree2"))]
 inputs()
+# Keep the original row keys for the default corpus. For --second measure
+# the left input in decimal units, including when reusing cached files.
+source, medium, big = "100 KB", "1 MB", "100 MB"
+if o.second:
+    source = f"{os.path.getsize(work + '/source1') / 1e3:.0f} KB"
+    medium = f"{os.path.getsize(work + '/mb1') / 1e3:.0f} KB"
+    big = f"{os.path.getsize(work + '/big1') / 1e6:.1f} MB"
+tree = f"{tree_files:,} files, {len(changed_files)} changed"
+
+ROWS = [
+    (f"{source}, zero context", 31, ["-U0"], ("source1", "source2")),
+    (f"{medium}, dense, zero context", 11, ["-U0"], ("mb1", "mbmany2")),
+    (f"{big}, dense, zero context", 7, ["-U0"], ("big1", "bigmany2")),
+    ("two small files, same", 400, [], ("small1", "small3")),
+    ("two small files", 400, [], ("small1", "small2")),
+    ("two small files, -u", 400, ["-u"], ("small1", "small2")),
+    (f"{source}, 12 changes, -u", 200, ["-u"], ("source1", "source2")),
+    (f"{medium}, 20 changes, -u", 100, ["-u"], ("mb1", "mb2")),
+    (f"{medium}, 20 changes, -uw", 60, ["-uw"], ("mb1", "mb2")),
+    (f"{medium}, 1500 changes, -u", 60, ["-u"], ("mb1", "mbmany2")),
+    (f"{medium}, shuffled lines", 5, ["-u"], ("mb1", "shuffled2")),
+    (f"{repeat_lines:,} lines of 5 kinds", 7, ["-u"], ("repeat1", "repeat2")),
+    (f"{big}, same", 11, [], ("big1", "bigsame")),
+    (f"{big}, last line, -q", 11, ["-q"], ("big1", "bigend2")),
+    (f"{big}, 30 changes, -u", 9, ["-u"], ("big1", "bigfew2")),
+    (f"{big}, {big_changes:,} changes, -u", 5, ["-u"], ("big1", "bigmany2")),
+    (f"{tree}, -ru", 11, ["-ru"], ("tree1", "tree2")),
+    (f"{tree}, -rq", 11, ["-rq"], ("tree1", "tree2")),
+]
 rivals = [l.rstrip("\n").split("\t") for l in open(os.environ["RIVALS"]) if l.strip()]
 if o.only: rivals = [r for r in rivals if any(w in r[0] for w in o.only.split(","))]
 result = {"machine": next((l.split(":")[1].strip() for l in open("/proc/cpuinfo") if "model name" in l), platform.machine()), "cpus": os.cpu_count(), "date": time.strftime("%Y-%m-%d"),
