@@ -10,6 +10,8 @@ pub struct Input {
 
 pub fn Input.is_folder(f: Input) -> bool { if f.stat is .Some(s) { s.kind() == .Folder } else { false } }
 
+pub fn Input.is_link(f: Input) -> bool { if f.stat is .Some(s) { s.kind() == .Link } else { false } }
+
 /// Whether this can only be read once: standard input, a pipe, a device.
 pub fn Input.is_stream(f: Input) -> bool {
     let .Some(s) = f.stat else { return false }
@@ -308,12 +310,12 @@ fn read_whole(fd: i32, size: u64) -> Vec<u8> needs { std.os.Libc } fails { std.o
 
 /// Opens a file for `are_same` and `load`. -1 for one that isn't there. Both files are opened before either
 /// is read, because whoever writes to two pipes may wait for both.
-pub fn open_input(f: Input) -> i32 needs { Sys } fails { std.os.Errno } {
+pub fn open_input(f: Input, no_dereference: bool) -> i32 needs { Sys } fails { std.os.Errno } {
     let .Some(s) = f.stat else { return -1 }
     // what is taken out of these is gone
     if f.standard || (s.kind() != .Regular && !s.is_null()) { Sys.begin() }
     if f.standard { return 0 }
-    Sys.open(zero_ended(f.path), 0)?
+    Sys.open(zero_ended(f.path), follow_flags(no_dereference))?
 }
 
 pub fn close_input(f: Input, fd: i32) needs { Sys } { if fd > 0 && !f.standard { let _ = Sys.close(fd) } }

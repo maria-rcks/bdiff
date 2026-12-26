@@ -14,6 +14,7 @@ pub struct Options {
     brief: bool
     say_same: bool
     recursive: bool
+    no_dereference: bool
     new_file: bool
     first_new_file: bool
     text: bool
@@ -87,7 +88,7 @@ fn set_form(mut o: Options, mut given: bool, form: Form) fails { Unsure } {
 /// Reads the arguments after the program's name.
 pub fn read_options(args: [std.bytes.Bytes]) -> Options fails { Unsure } {
     let o = Options {
-        form: .Normal, context: 0, brief: false, say_same: false, recursive: false, new_file: false, first_new_file: false,
+        form: .Normal, context: 0, brief: false, say_same: false, recursive: false, no_dereference: false, new_file: false, first_new_file: false,
         text: false, minimal: false, space: .All, any_case: false, blank_lines: true, strip_cr: false, functions: false,
         color: false, color_auto: false, left_column: false, only_changes: false, width: 130, labels: [], excludes: [],
         words: std.bytes.Bytes.new(), given: [], files: []
@@ -147,6 +148,7 @@ pub fn read_options(args: [std.bytes.Bytes]) -> Options fails { Unsure } {
             else if name.eq("brief") { o.brief = true }
             else if name.eq("report-identical-files") { o.say_same = true }
             else if name.eq("recursive") { o.recursive = true }
+            else if name.eq("no-dereference") { o.no_dereference = true }
             else if name.eq("new-file") { o.new_file = true }
             else if name.eq("unidirectional-new-file") { o.first_new_file = true }
             else if name.eq("text") { o.text = true }

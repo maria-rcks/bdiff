@@ -64,9 +64,9 @@ fn is_excluded(name: [u8], excludes: [std.bytes.Bytes], utf8: bool) -> bool {
 }
 
 /// The names in a folder that no pattern of `-x` excludes, in no order.
-pub fn list(path: [u8], excludes: [std.bytes.Bytes], utf8: bool) -> Names needs { Sys } fails { std.os.Errno } {
+pub fn list(path: [u8], excludes: [std.bytes.Bytes], utf8: bool, no_dereference: bool) -> Names needs { Sys } fails { std.os.Errno } {
     let names = Names.empty()
-    let fd = Sys.open(zero_ended(path), 0x90000)?
+    let fd = Sys.open(zero_ended(path), 0x90000 | follow_flags(no_dereference))?
     let buf: Vec<u8> = Vec.zeroed_u8(32768)
     let failed: Option<i32> = try {
         loop () {
@@ -193,7 +193,7 @@ fn is_installed(locale: [u8]) -> bool needs { Sys } {
     }
     for folder in ["/usr/lib/locale", "/usr/lib/x86_64-linux-gnu/locale"] {
         let p = join(join(std.bytes.of_str(folder), name), "LC_COLLATE")
-        try { stat(p)?; return true } catch { std.os.Errno { .. } => {} }
+        try { stat(p, false)?; return true } catch { std.os.Errno { .. } => {} }
     }
     // the archive has the names of its locales near its beginning
     let head: Vec<u8> = Vec.zeroed_u8(ARCHIVE)
@@ -277,7 +277,8 @@ const SMALL: u64 = 49152
 
 /// All of a small file, or `.None` when it is larger or can't be read.
 fn peek(path: [u8], mut buf: Vec<u8>) -> Option<u64> needs { Sys } {
-    let fd = try { Sys.open(path, 0)? } catch { std.os.Errno { .. } => return .None }
+    // Only entries listed as regular files are read ahead. Recheck any that became links in their turn.
+    let fd = try { Sys.open(path, follow_flags(true))? } catch { std.os.Errno { .. } => return .None }
     let n: Option<u64> = try {
         let got = read_some(fd, mut buf.view_of_mut())?
         // files made up by the kernel come in pieces, so only a read of nothing is the end
@@ -310,6 +311,7 @@ const MOST_AHEAD: u64 = 100000
 @derive(Copy)
 pub struct Walk {
     utf8: bool
+    no_dereference: bool
     /// Folders that are walked without a partner: 1 for those of the first tree, 2 for the second.
     alone: u8
     /// Whether small files are compared.
@@ -383,8 +385,8 @@ fn look_into(v: Visit, excludes: [std.bytes.Bytes], w: Walk) -> Option<Found> ne
     let x = Names.empty()
     let y = Names.empty()
     try {
-        if v.place & 1 != 0 { x = list(v.a, excludes, w.utf8)? }
-        if v.place & 2 != 0 { y = list(v.b, excludes, w.utf8)? }
+        if v.place & 1 != 0 { x = list(v.a, excludes, w.utf8, w.no_dereference)? }
+        if v.place & 2 != 0 { y = list(v.b, excludes, w.utf8, w.no_dereference)? }
     } catch { std.os.Errno { .. } => return .None }
     let f = found(Pair.of(move x, move y), v.a, v.b, false, w)
     if w.look { f.pair.look(v.a, v.b) }
@@ -399,7 +401,7 @@ fn found(move p: Pair, a: [u8], b: [u8], sorted: bool, w: Walk) -> Found needs {
             let kind = p.names.spans[i].kind
             if (kind != LINK && kind != 0) || (p.place[i] != 3 && p.place[i] & w.alone == 0) { continue }
             let v = Visit { a: join(a, p.names.name(i)), b: join(b, p.names.name(i)), place: p.place[i], parent: 0, entry: 0 }
-            let _ = v.settle(w.alone)
+            let _ = v.settle(w)
             if v.place != 0 { more.push(move v) }
         }
     }
@@ -411,12 +413,12 @@ fn found(move p: Pair, a: [u8], b: [u8], sorted: bool, w: Walk) -> Found needs {
 struct Place { a: i64, on_a: i64, b: i64, on_b: i64 }
 
 /// Leaves only the folders in `place`, and nothing where they wouldn't be compared.
-fn Visit.settle(mut v: Visit, alone: u8) -> Place needs { Sys } {
+fn Visit.settle(mut v: Visit, w: Walk) -> Place needs { Sys } {
     let at = Place { a: 0, on_a: 0, b: 0, on_b: 0 }
     let folders: u8 = 0
-    if v.place & 1 != 0 { try { let s = stat(v.a)?; if s.kind() == .Folder { folders |= 1; at.a = s.words[1]; at.on_a = s.words[0] } } catch { std.os.Errno { .. } => {} } }
-    if v.place & 2 != 0 { try { let s = stat(v.b)?; if s.kind() == .Folder { folders |= 2; at.b = s.words[1]; at.on_b = s.words[0] } } catch { std.os.Errno { .. } => {} } }
-    v.place = if folders == 3 || folders & alone != 0 { folders } else { 0 }
+    if v.place & 1 != 0 { try { let s = stat(v.a, w.no_dereference)?; if s.kind() == .Folder { folders |= 1; at.a = s.words[1]; at.on_a = s.words[0] } } catch { std.os.Errno { .. } => {} } }
+    if v.place & 2 != 0 { try { let s = stat(v.b, w.no_dereference)?; if s.kind() == .Folder { folders |= 2; at.b = s.words[1]; at.on_b = s.words[0] } } catch { std.os.Errno { .. } => {} } }
+    v.place = if folders == 3 || folders & w.alone != 0 { folders } else { 0 }
     at
 }
 
@@ -436,7 +438,7 @@ fn is_sure(move level: Vec<Visit>, excludes: [std.bytes.Bytes], w: Walk) -> bool
         let fresh: Vec<Visit> = []
         for v in level {
             let u = v.clone()
-            let at = u.settle(w.alone)
+            let at = u.settle(w)
             if u.place != 0 && seen.insert(at) { fresh.push(move u) }
         }
         if seen.len() > MOST_AHEAD { return false }

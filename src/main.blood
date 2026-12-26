@@ -184,7 +184,7 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
     if one_file && r.o.brief {
         // nothing to say, but the original opens it
         let trouble = false
-        close_input(a, open_or_say(r.program, a, mut trouble))
+        close_input(a, open_or_say(r, a, mut trouble))
         if !trouble && r.o.say_same { say(mut r, "Files ", a.path, " and ", b.path, " are identical\n") }
         return if trouble { 2 } else { 0 }
     }
@@ -192,8 +192,8 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
     // what can be read only once can't be handed over later
     if stream && r.may_ask() { r.hand_over() }
     let trouble = false
-    let fa = open_or_say(r.program, a, mut trouble)
-    let fb = if one_file { -1 } else { open_or_say(r.program, b, mut trouble) }
+    let fa = open_or_say(r, a, mut trouble)
+    let fb = if one_file { -1 } else { open_or_say(r, b, mut trouble) }
     // an ed script has something to say about files that are the same, too
     if !trouble && !all && (r.o.form != .Ed || (r.o.brief && exact)) && is_large(a) && is_large(b) {
         if are_same(a, fa, b, fb) is .Some(same) {
@@ -274,10 +274,10 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
     status
 }
 
-fn open_or_say(program: [u8], f: Input, mut trouble: bool) -> i32 needs { Sys } {
-    try { open_input(f)? } catch {
+fn open_or_say(r: Run, f: Input, mut trouble: bool) -> i32 needs { Sys } {
+    try { open_input(f, r.o.no_dereference)? } catch {
         std.os.Errno { code } => {
-            complain(program, f.path, reason(code))
+            complain(r.program, f.path, reason(code))
             trouble = true
             -1
         }
@@ -422,19 +422,60 @@ fn say_kinds(mut r: Run, a: [u8], x: Stat, b: [u8], y: Stat) {
     say(mut r, "File ", a, " is a ${kind_name(x)} while file ", b, " is a ${kind_name(y)}\n")
 }
 
+/// readlink may fill the buffer without signalling that it cut off the target.
+fn link_target(path: [u8]) -> Vec<u8> needs { Sys } fails { std.os.Errno } {
+    let name = zero_ended(path)
+    let size: u64 = 256
+    loop () {
+        let buf = Vec.zeroed_u8(size)
+        let n = Sys.readlink(name, mut buf.view_of_mut())?.to_u64()
+        if n < size {
+            buf.truncate(n)
+            return move buf
+        }
+        size *= 2
+        continue()
+    }
+}
+
+/// With --no-dereference compare the targets as bytes, even with -i or -w.
+fn compare_links(mut r: Run, a: Input, b: Input) -> u8 needs { Sys } {
+    if a.stat is .Some(x) {
+        if b.stat is .Some(y) {
+            if x.kind() != y.kind() {
+                say_kinds(mut r, a.path, x, b.path, y)
+                return 1
+            }
+        }
+    }
+    let x = try { link_target(a.path)? } catch { std.os.Errno { code } => { complain(r.program, a.path, reason(code)); return 2 } }
+    let y = try { link_target(b.path)? } catch { std.os.Errno { code } => { complain(r.program, b.path, reason(code)); return 2 } }
+    if std.bytes.eq(x, y) {
+        if r.o.say_same { say(mut r, "Files ", a.path, " and ", b.path, " are identical\n") }
+        return 0
+    }
+    // This message uses the paths even when labels were given.
+    r.out.bytes.push_str("Symbolic links ")
+    r.out.bytes.push_bytes(a.path)
+    r.out.bytes.push_str(" and ")
+    r.out.bytes.push_bytes(b.path)
+    r.out.bytes.push_str(" differ\n")
+    1
+}
+
 /// One name that is in either folder or in both.
 fn compare_entry(mut r: Run, a: Input, b: Input, name: [u8], in_a: bool, in_b: bool, at: u64) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
     let p = Input { path: join(a.path, name), stat: .None, standard: false }
     let q = Input { path: join(b.path, name), stat: .None, standard: false }
     let trouble = false
-    if in_a { try { p.stat = .Some(stat(p.path)?) } catch { std.os.Errno { code } => { if in_b || r.o.new_file { complain(r.program, p.path, reason(code)); trouble = true } } } }
-    if in_b { try { q.stat = .Some(stat(q.path)?) } catch { std.os.Errno { code } => { if in_a || r.o.new_file || r.o.first_new_file { complain(r.program, q.path, reason(code)); trouble = true } } } }
+    if in_a { try { p.stat = .Some(stat(p.path, r.o.no_dereference)?) } catch { std.os.Errno { code } => { if in_b || r.o.new_file { complain(r.program, p.path, reason(code)); trouble = true } } } }
+    if in_b { try { q.stat = .Some(stat(q.path, r.o.no_dereference)?) } catch { std.os.Errno { code } => { if in_a || r.o.new_file || r.o.first_new_file { complain(r.program, q.path, reason(code)); trouble = true } } } }
     if trouble { return 2 }
     r.o.drop_absent(mut p, mut q)
-    // only files and folders can stand against nothing
+    // With -N or -P the original tries to read even a missing link.
     let special = false
     let lone: Option<Stat> = if q.stat is .None { p.stat } else if p.stat is .None { q.stat } else { .None }
-    if lone is .Some(s) { special = s.kind() != .Regular && s.kind() != .Folder }
+    if lone is .Some(s) { special = s.kind() != .Regular && s.kind() != .Folder && s.kind() != .Link }
     if special || (!in_a && !(r.o.new_file || r.o.first_new_file)) || (!in_b && !r.o.new_file) {
         r.out.bytes.push_str("Only in ")
         r.out.bytes.push_bytes(if in_a && !(in_b && p.stat is .None) { a.path } else { b.path })
@@ -443,6 +484,11 @@ fn compare_entry(mut r: Run, a: Input, b: Input, name: [u8], in_a: bool, in_b: b
         r.out.bytes.push_byte('\n')
         r.out.settle()
         return 1
+    }
+    if p.is_link() || q.is_link() {
+        let status = compare_links(mut r, p, q)
+        r.out.settle()
+        return status
     }
     if p.is_folder() && q.is_folder() && !prints_all(r.o) {
         // one folder under both names
@@ -506,7 +552,7 @@ fn compare_folders(mut r: Run, a: Input, b: Input, at: u64) -> u8 needs { Sys, s
             if r.o.recursive && (sure || !ask) {
                 let place: u8 = (if a.stat is .Some(_) { 1u8 } else { 0u8 }) + (if b.stat is .Some(_) { 2u8 } else { 0u8 })
                 let alone: u8 = if r.o.new_file { 3 } else if r.o.first_new_file { 2 } else { 0 }
-                let t = read_tree(a.path, b.path, move pair, place, r.o.excludes, Walk { utf8: !r.c_letters, alone, look: !prints_all(r.o) && r.o.form != .Ed, english, ask })
+                let t = read_tree(a.path, b.path, move pair, place, r.o.excludes, Walk { utf8: !r.c_letters, no_dereference: r.o.no_dereference, alone, look: !prints_all(r.o) && r.o.form != .Ed, english, ask })
                 sure = t.sure
                 r.tree = move t.pairs
                 pair = std.mem.replace(mut r.tree[0], Pair.empty())
@@ -535,7 +581,7 @@ const UNREAD: u64 = 18446744073709551615
 /// The names in one of the two folders, none if it isn't there.
 fn names_in(r: Run, f: Input, mut trouble: bool) -> Names needs { Sys } {
     if f.stat is .None { return Names.empty() }
-    try { list(f.path, r.o.excludes, !r.c_letters)? } catch {
+    try { list(f.path, r.o.excludes, !r.c_letters, r.o.no_dereference)? } catch {
         std.os.Errno { code } => {
             complain(r.program, f.path, reason(code))
             trouble = true
@@ -544,7 +590,7 @@ fn names_in(r: Run, f: Input, mut trouble: bool) -> Names needs { Sys } {
     }
 }
 
-fn operand(path: std.bytes.Bytes) -> Input needs { Sys } fails { std.os.Errno } {
+fn operand(path: std.bytes.Bytes, no_dereference: bool) -> Input needs { Sys } fails { std.os.Errno } {
     if path.view_of().eq("-") {
         let st = Stat.empty()
         Sys.fstat(0, mut st.words)?
@@ -552,12 +598,12 @@ fn operand(path: std.bytes.Bytes) -> Input needs { Sys } fails { std.os.Errno } 
         if st.kind() == .Regular { st.words[6] = std.num.max(0, st.words[6] - standard_at()) }
         return Input { path: path.clone(), stat: .Some(st), standard: true }
     }
-    Input { path: path.clone(), stat: .Some(stat(path)?), standard: false }
+    Input { path: path.clone(), stat: .Some(stat(path, no_dereference)?), standard: false }
 }
 
 /// Finds an operand. With `optional` a missing one counts as empty.
 fn find(r: Run, path: std.bytes.Bytes, mut missing: bool, mut trouble: bool) -> Input needs { Sys } {
-    try { operand(path)? } catch {
+    try { operand(path, r.o.no_dereference)? } catch {
         std.os.Errno { code } => {
             if code == 2 { missing = true } else {
                 trouble = true
@@ -620,6 +666,7 @@ fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std
         if a.stat is .Some(x) { if b.stat is .Some(y) { say_kinds(mut r, a.path, x, b.path, y) } }
         return 1
     }
+    if a.is_link() || b.is_link() { return compare_links(mut r, a, b) }
     compare_files(mut r, a, b, false)
 }
 

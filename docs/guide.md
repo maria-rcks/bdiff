@@ -23,9 +23,11 @@ Put it in a folder that comes first on `PATH`. The original has to stay at `/usr
 ## What it answers itself
 
 - **Forms:** normal, `-u`, `-U`, `-c`, `-C`, `-e`, `-n`, `-y` with `-W`, `--left-column` and `--suppress-common-lines`, `-q`, `-s`
-- **Folders:** `-r`, `-N`, `-P`, `-x`
+- **Folders:** `-r`, `-N`, `-P`, `-x`, `--no-dereference`
 - **What to ignore:** `-w`, `-b`, `-Z`, `-i`, `-B`, `--strip-trailing-cr`
 - **The rest:** `-a`, `-d`, `-p`, `--label`, `--color`, standard input, pipes, binary files, missing last line feeds
+
+`diff -ru --no-dereference old new` compares symbolic links by their stored targets. It prints unified hunks for regular files and reports changed links in words. Applying the patch leaves the links alone. With `-N`, a link missing on one side gives an error and exit status 2, just as in GNU diff 3.10.
 
 ## What goes to the original
 
@@ -64,6 +66,7 @@ test/real.py https://github.com/nginx/nginx.git 20000 -- -u
 test/small.py 6 3              # all pairs of files with up to 6 lines of 3 kinds
 test/hard.sh                   # files made to break the short way for mostly equal files
 test/streams.sh                # pipes, permissions, files being written to, and what can stand in the original's place
+test/links.py                  # symbolic links, loops and missing targets with handover disabled
 test/frequent.py               # the probes behind one of the rules
 ```
 
