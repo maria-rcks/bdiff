@@ -54,7 +54,7 @@ Without an original on the system, bdiff answers these with a right edit if it k
 
 ## Speed
 
-Only programs that print the same edit. On a machine that has to fetch memory from its host, bdiff loses to the diff that comes with Blood when large files have many changes. For very different files it needs one and a half to three times GNU's processor time, spread over several processors: it wins when they are free, and loses on a busy machine. [All 15 rows with 7 rivals, memory and size](numbers.md).
+Only programs that print the same edit. Blood's own bdiff is ahead when two 100 MB files are identical (14 ms vs 17 ms), and level when 100 MB files have 30,000 changes (120 ms vs 121 ms). For very different files bdiff spreads work across available processors: it wins when cores are free, and can lose on a busy machine. [All 15 rows with 5 rivals, memory and size](numbers.md).
 
 ## Tests
 
