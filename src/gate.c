@@ -34,7 +34,7 @@ __attribute__((used, section(".note.blood-tool"), aligned(4))) static const stru
     sizeof "blood-tool", sizeof "bdiff", 1, "blood-tool", "bdiff"};
 
 extern void kit_start(void);
-static char **vars;
+static char **vars, **arguments;
 static const char *self = "";
 
 static int letter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
@@ -170,68 +170,55 @@ static int leads_to_us(const char *path, int depth) {
 
 static int same(const struct file *a, const struct file *b) { return a->device == b->device && a->number == b->number; }
 
-/* BDIFF_ORIGINAL, if it is an absolute path, and the usual places. */
-enum { PLACES = 4 };
-static const char *place(int i) {
-  static const char *const usual[] = {"/usr/bin/diff", "/bin/diff", "/usr/local/bin/gdiff"};
-  static const char name[] = "BDIFF_ORIGINAL=";
-  if (i) return usual[i - 1];
-  for (char **v = vars; v && *v; v++) {
-    long k = 0;
-    while (name[k] && (*v)[k] == name[k]) k++;
-    if (!name[k] && (*v)[k] == '/') return *v + k;
-  }
-  return "";
-}
-
-/* Finds the original after the first `from` places. Returns the number of its place, or -1.
-
-   It must not be one of us, or the call would go round for ever. Our tools carry a mark. A copy that lost it, is packed
-   or can't be read doesn't show what it is, so one like that is started. If it was bdiff, then that bdiff runs from the
-   very file it would start next, and knows it. `self` is the path it was started by.
-
-   A script that calls diff by its name calls itself, with or without us. That is its own affair. */
-static int find(int from) {
+/* Probe or try each distinct executable in order. Never search PATH, which
+   commonly starts with the directory where bdiff was installed as diff. */
+static int original(int execute) {
   static char h[HEAD];
-  struct file me = {0, 0, 0}, at[PLACES];
-  int mine = PLACES, known = *self && look(self, &me);
+  const char *path = variable("BDIFF_ORIGINAL", sizeof "BDIFF_ORIGINAL" - 1);
+  if ((path && !*path) || variable("BDIFF_HANDOFF", sizeof "BDIFF_HANDOFF" - 1)) return 0;
+  const char *places[] = {path, "/usr/bin/diff", "/bin/diff", "/usr/local/bin/gdiff"};
+  enum { PLACES = sizeof places / sizeof *places };
+  struct file seen[PLACES + 1], at;
+  int count = look("/proc/self/exe", seen) || (*self && look(self, seen));
   for (int i = 0; i < PLACES; i++) {
-    if (!look(place(i), &at[i])) at[i].device = at[i].number = 0;
-    if (i && known && same(&at[i], &me) && i < mine) mine = i;
-  }
-  for (int i = from; i < PLACES; i++) {
-    /* Nothing there, this very file, or one that had its turn under another path. */
-    int skip = !at[i].number || (known && same(&at[i], &me));
-    for (int j = 0; j < i; j++) skip |= same(&at[i], &at[j]);
-    if (skip) continue;
-    long n = head_of(place(i), h, HEAD, 0);
+    path = places[i];
+    if (!path || *path != '/' || !look(path, &at) || !at.regular) continue;
+    int j = 0;
+    while (j < count && !same(&at, &seen[j])) j++;
+    if (j < count) continue;
+    seen[count++] = at;
+    long n = head_of(path, h, HEAD, 0);
     if (ours(h, n)) continue;
     if (n >= 64 && h[0] == 127 && h[1] == 'E' && *(ul *)(h + 24) == (ul)kit_start) continue;
     tries = 0;
-    if (n > 2 && h[0] == '#' && h[1] == '!' && leads_to_us(place(i), 0)) continue;
-    /* Two hidden copies could start each other: from the second there is no way back to the first. */
-    if (mine < PLACES && i < mine && (n < 0 || holds(h, n, "UPX!", 4))) continue;
-    if (call3(21, place(i), (void *)1, 0) == 0) return i;
+    if (n > 2 && h[0] == '#' && h[1] == '!' && leads_to_us(path, 0)) continue;
+    if (call3(21, path, (void *)1, 0) != 0) continue;
+    if (!execute) return 1;
+
+    /* A wrapper can compute its target at run time, or a copy can be
+       execute-only. Bound the handoff even when inspection misses a cycle. */
+    ul len = 0;
+    while (vars[len]) len++;
+    char *env[len + 2];
+    for (ul k = 0; k < len; k++) env[k] = vars[k];
+    env[len] = "BDIFF_HANDOFF=1";
+    env[len + 1] = 0;
+    call3(59, path, arguments, env);
   }
-  return -1;
+  return 0;
 }
 
-int bdiff_has_original(void) { return find(0) >= 0; }
+int bdiff_has_original(void) { return original(0); }
 
-static void hand_over(char *const *argv) {
-  for (int i = find(0); i >= 0; i = find(i + 1)) call3(59, place(i), argv, vars);
-}
+/* Multiple comparisons may share one invocation. Once a stream has been
+   opened or output written, restarting it would lose input or duplicate output. */
+static _Atomic int begun;
+void bdiff_begin(void) { __c11_atomic_store(&begun, 1, __ATOMIC_RELAXED); }
 
-/* Becomes the original, or returns when there is none. `words` holds the arguments one after the other, each with a
-   zero at its end. Also runs in a signal handler. */
-void bdiff_become(const char *words, ul len) {
-  ul n = 0;
-  for (ul i = 0; i < len; i++) n += !words[i];
-  const char *argv[n + 1];
-  n = 0;
-  for (ul i = 0; i < len; i++) if (!i || !words[i - 1]) argv[n++] = words + i;
-  argv[n] = 0;
-  hand_over((char *const *)argv);
+/* Reuse the initial argv on the stack, which neither musl nor Blood edits. */
+void bdiff_become(void) {
+  if (__c11_atomic_load(&begun, __ATOMIC_RELAXED)) return;
+  original(1);
 }
 
 /* sp: argc, argv..., 0, envp..., 0, auxv... */
@@ -241,9 +228,10 @@ __attribute__((used)) void kit_gate(ul *sp) {
   while (*aux) aux++;
   /* the path that was run, AT_EXECFN */
   for (aux++; aux[0]; aux += 2) if (aux[0] == 31) self = (const char *)aux[1];
+  arguments = argv;
   vars = envp;
   if (fast_enough()) return;
-  hand_over(argv);
+  bdiff_become();
   static const char no[] = "diff: this processor lacks AVX2, and there is no other diff\n";
   call3(1, (void *)2, no, (void *)(sizeof no - 1));
   call3(231, (void *)127, 0, 0);

@@ -1,8 +1,8 @@
-/// The command line. What isn't understood here for certain goes to the original.
+/// Native command-line options. Unsupported forms can use the original diff.
 namespace bdiff
 
 @derive(Copy, Eq)
-pub enum Form { Normal, Unified, Context, Ed, Rcs, Side }
+pub enum Form { Normal, Unified, Context, Ed, Forward, Rcs, Side }
 
 /// Which white space doesn't count.
 @derive(Copy, Eq)
@@ -29,16 +29,18 @@ pub struct Options {
     left_column: bool
     only_changes: bool
     width: u64
+    style: bdiff.print.Style
     labels: Vec<std.bytes.Bytes>
+    start: std.bytes.Bytes
+    fixed: Option<std.bytes.Bytes>
+    to_file: bool
     excludes: Vec<std.bytes.Bytes>
     /// The options as `diff -r` repeats them before each pair of files, with a space before each.
     words: std.bytes.Bytes
-    /// The same options as they were given.
-    given: Vec<std.bytes.Bytes>
     files: Vec<std.bytes.Bytes>
 }
 
-/// This call goes to the original.
+/// Invalid or unsupported arguments.
 @derive(Copy)
 pub struct Unsure { pub why: u8 }
 
@@ -53,21 +55,36 @@ fn number(s: [u8]) -> u64 fails { Unsure } {
     n
 }
 
+/// Whether a byte can stand between double quotes in a shell without a meaning. `at` is its place in the word.
+fn is_plain_in_quotes(c: u8, at: u64) -> bool {
+    (c >= '%' && c <= ':' && c != '&' && c != '(' && c != ')' && c != '*') || (c >= '@' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == ' ' || c == ']' || c == '_' || (at == 0 && (c == '#' || c == '~'))
+}
+
 /// Adds an option to the words `diff -r` repeats, quoted for a shell as the original does it.
-fn push_word(mut out: std.bytes.Bytes, w: [u8]) fails { Unsure } {
+fn push_word(mut out: std.bytes.Bytes, w: [u8]) {
     out.push_byte(' ')
     let plain = w.len() > 0 && w[0] != '~' && w[0] != '#' && !(w.len() == 1 && (w[0] == '{' || w[0] == '}'))
-    for c in w {
-        if c < ' ' || c > '~' || c == '\'' { fail Unsure { why: 2 } }
-        if std.bytes.find_byte(" !\"$&()*;<=>?[\\^`|", 0, 18, c) < 18 { plain = false }
+    let single = false
+    let double = true
+    for i in 0..w.len() {
+        let c = w[i]
+        if c == '\'' { single = true }
+        if !is_plain_in_quotes(c, i) { double = false }
+        if std.bytes.find_byte(" !\"$&()*;<=>?[\\^`|\t\n\r", 0, 21, c) < 21 { plain = false }
     }
-    if plain {
+    if plain && !single {
         out.push_bytes(w)
-    } else {
-        out.push_byte('\'')
-        out.push_bytes(w)
-        out.push_byte('\'')
+        return
     }
+    if single && double {
+        out.push_byte('"')
+        out.push_bytes(w)
+        out.push_byte('"')
+        return
+    }
+    out.push_byte('\'')
+    for c in w { if c == '\'' { out.push_str("'\\''") } else { out.push_byte(c) } }
+    out.push_byte('\'')
 }
 
 /// `-W`. The original refuses 0, and two that differ.
@@ -85,27 +102,34 @@ fn set_form(mut o: Options, mut given: bool, form: Form) fails { Unsure } {
 }
 
 /// Reads the arguments after the program's name.
-pub fn read_options(args: [std.bytes.Bytes]) -> Options fails { Unsure } {
+pub fn read_options(args: [std.bytes.Bytes], in_order: bool) -> Options fails { Unsure } {
     let o = Options {
         form: .Normal, context: 0, brief: false, say_same: false, recursive: false, new_file: false, first_new_file: false,
         text: false, minimal: false, space: .All, any_case: false, blank_lines: true, strip_cr: false, functions: false,
-        color: false, color_auto: false, left_column: false, only_changes: false, width: 130, labels: [], excludes: [],
-        words: std.bytes.Bytes.new(), given: [], files: []
+        color: false, color_auto: false, left_column: false, only_changes: false, width: 130,
+        style: bdiff.print.Style { tab: 8, expand: false, first_tab: false, trim: false }, labels: [], start: std.bytes.Bytes.new(), excludes: [],
+        fixed: .None, to_file: false,
+        words: std.bytes.Bytes.new(), files: []
     }
     let given = false
     let width_given = false
+    let tab_given = false
+    let context_given = false
+    let digits: Option<u64> = .None
+    let after_digit = false
     let only_files = false
     let i: u64 = 0
     while i < args.len() {
         let w: [u8] = args[i]
         i += 1
         if only_files || w.len() < 2 || w[0] != '-' {
-            o.files.push(std.bytes.Bytes.from_vec(w.to_vec()))
+            if in_order { only_files = true }
+            o.files.push(args[i - 1].clone())
             continue
         }
-        push_word(mut o.words, w)?
-        o.given.push(args[i - 1].clone())
+        push_word(mut o.words, w)
         if w[1] == '-' {
+            after_digit = false
             if w.len() == 2 {
                 only_files = true
                 continue
@@ -115,20 +139,36 @@ pub fn read_options(args: [std.bytes.Bytes]) -> Options fails { Unsure } {
             let has = eq < w.len()
             let value: [u8] = if has { w[eq + 1..] } else { w[eq..] }
             // these take a value, from the next argument if need be
-            if name.eq("label") || name.eq("exclude") || name.eq("width") {
+            let fixed = name.eq("from-file") || name.eq("to-file")
+            if fixed || name.eq("label") || name.eq("exclude") || name.eq("width") || name.eq("starting-file") || name.eq("tabsize") {
                 let v = std.bytes.Bytes.from_vec(value.to_vec())
                 if !has {
                     if i >= args.len() { fail Unsure { why: 4 } }
                     v = args[i].clone()
                     i += 1
-                    push_word(mut o.words, v)?
-                    o.given.push(v.clone())
+                    push_word(mut o.words, v)
                 }
-                if name.eq("label") { o.labels.push(move v) } else if name.eq("exclude") { o.excludes.push(move v) } else { set_width(mut o, mut width_given, v)? }
+                if fixed {
+                    let to = name.eq("to-file")
+                    if o.fixed is .Some(old) {
+                        if o.to_file != to || !old.view_of().eq(v) { fail Unsure { why: 16 } }
+                    }
+                    o.fixed = .Some(move v)
+                    o.to_file = to
+                } else if name.eq("tabsize") {
+                    let tab = number(v)?
+                    if tab == 0 || (tab_given && o.style.tab != tab) { fail Unsure { why: 15 } }
+                    tab_given = true
+                    o.style.tab = tab
+                } else if name.eq("starting-file") { o.start = move v }
+                else if name.eq("label") { o.labels.push(move v) }
+                else if name.eq("exclude") { o.excludes.push(move v) }
+                else { set_width(mut o, mut width_given, v)? }
                 continue
             }
             if name.eq("unified") || name.eq("context") {
                 set_form(mut o, mut given, if name.eq("unified") { .Unified } else { .Context })?
+                context_given = true
                 o.context = std.num.max(o.context, if has { number(value)? } else { 3 })
                 continue
             }
@@ -142,8 +182,12 @@ pub fn read_options(args: [std.bytes.Bytes]) -> Options fails { Unsure } {
             if has { fail Unsure { why: 6 } }
             if name.eq("normal") { set_form(mut o, mut given, .Normal)? }
             else if name.eq("ed") { set_form(mut o, mut given, .Ed)? }
+            else if name.eq("forward-ed") { set_form(mut o, mut given, .Forward)? }
             else if name.eq("rcs") { set_form(mut o, mut given, .Rcs)? }
             else if name.eq("side-by-side") { set_form(mut o, mut given, .Side)? }
+            else if name.eq("expand-tabs") { o.style.expand = true }
+            else if name.eq("initial-tab") { o.style.first_tab = true }
+            else if name.eq("suppress-blank-empty") { o.style.trim = true }
             else if name.eq("brief") { o.brief = true }
             else if name.eq("report-identical-files") { o.say_same = true }
             else if name.eq("recursive") { o.recursive = true }
@@ -167,21 +211,29 @@ pub fn read_options(args: [std.bytes.Bytes]) -> Options fails { Unsure } {
         while k < w.len() {
             let c = w[k]
             k += 1
-            if c == 'U' || c == 'C' || c == 'L' || c == 'x' || c == 'W' {
+            if c >= '0' && c <= '9' {
+                let prior: u64 = if after_digit { digits ?? 0 } else { 0 }
+                digits = .Some(std.num.min(prior * 10 + (c - '0').to_u64(), 1000000000000000000))
+                after_digit = true
+                continue
+            }
+            after_digit = false
+            if c == 'U' || c == 'C' || c == 'L' || c == 'x' || c == 'W' || c == 'S' {
                 let v = std.bytes.Bytes.from_vec(w[k..].to_vec())
                 k = w.len()
                 if v.len() == 0 {
                     if i >= args.len() { fail Unsure { why: 4 } }
                     v = args[i].clone()
                     i += 1
-                    push_word(mut o.words, v)?
-                    o.given.push(v.clone())
+                    push_word(mut o.words, v)
                 }
                 if c == 'L' { o.labels.push(move v) }
+                else if c == 'S' { o.start = move v }
                 else if c == 'x' { o.excludes.push(move v) }
                 else if c == 'W' { set_width(mut o, mut width_given, v)? }
                 else {
                     set_form(mut o, mut given, if c == 'U' { .Unified } else { .Context })?
+                    context_given = true
                     o.context = std.num.max(o.context, number(v)?)
                 }
                 continue
@@ -190,6 +242,8 @@ pub fn read_options(args: [std.bytes.Bytes]) -> Options fails { Unsure } {
                 set_form(mut o, mut given, if c == 'u' { .Unified } else { .Context })?
                 o.context = std.num.max(o.context, 3)
             }
+            else if c == 't' { o.style.expand = true }
+            else if c == 'T' { o.style.first_tab = true }
             else if c == 'q' { o.brief = true }
             else if c == 's' { o.say_same = true }
             else if c == 'r' { o.recursive = true }
@@ -203,17 +257,22 @@ pub fn read_options(args: [std.bytes.Bytes]) -> Options fails { Unsure } {
             else if c == 'Z' { if o.space == .All { o.space = .Trailing } }
             else if c == 'B' { o.blank_lines = false }
             else if c == 'p' { o.functions = true }
+            else if c == 'f' { set_form(mut o, mut given, .Forward)? }
             else if c == 'e' { set_form(mut o, mut given, .Ed)? }
             else if c == 'n' { set_form(mut o, mut given, .Rcs)? }
             else if c == 'y' { set_form(mut o, mut given, .Side)? }
             else { fail Unsure { why: 8 } }
         }
     }
-    if o.files.len() != 2 || o.labels.len() > 2 { fail Unsure { why: 9 } }
+    if (o.fixed is .None && o.files.len() != 2) || o.labels.len() > 2 { fail Unsure { why: 9 } }
+    if o.fixed is .Some(f) {
+        if o.files.len() > 1 && f.view_of().eq("-") { fail Unsure { why: 17 } }
+    }
+    if o.style.expand && o.style.tab > 65536 { fail Unsure { why: 18 } }
     for x in o.excludes { for c in x.view_of() { if c == '[' || c == '\\' || c == '/' { fail Unsure { why: 13 } } } }
-    // `-p` alone means a context diff, and so on: leave the rare mixtures to the original
-    if o.functions && o.form != .Unified && o.form != .Context { fail Unsure { why: 10 } }
-    if !o.blank_lines && !o.brief && o.form == .Side { fail Unsure { why: 11 } }
+    if o.functions && !given { o.form = .Context; o.context = 3 }
+    if o.form != .Unified && o.form != .Context { o.functions = false }
+    if digits is .Some(n) { if !context_given || n > o.context { o.context = n } }
     if o.color && o.form != .Normal && o.form != .Unified { fail Unsure { why: 12 } }
     o
 }

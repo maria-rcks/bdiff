@@ -22,7 +22,7 @@ def left_out(patterns, often):
             with open(f"{top}/{side}/{n:07d}", "w") as f: f.write("".join(l + "\n" for l in rows))
     out = subprocess.run([THEIRS, "-r", "a", "b"], cwd=top, capture_output=True, text=True).stdout
     global other
-    other += subprocess.run(["diff", "-r", "a", "b"], executable=OURS, cwd=top, capture_output=True, text=True).stdout != out
+    other += subprocess.run(["diff", "-r", "a", "b"], executable=OURS, env=dict(os.environ, BDIFF_ORIGINAL=""), cwd=top, capture_output=True, text=True).stdout != out
     shutil.rmtree(top)
     changed = {s: set() for s in patterns}; now = None
     for l in out.split("\n"):

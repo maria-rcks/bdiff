@@ -55,7 +55,6 @@ blood$std.rt.buf_free_sanitized
 blood$std.rt.block_release
 free
 blood$std.eq_other
-blood$bdiff_bdiff.push_arg
 blood$std.push_bytes_slow
 blood$std.bytes_reserve_slow
 blood$bdiff_bdiff.push_word

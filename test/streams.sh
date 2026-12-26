@@ -81,7 +81,17 @@ for k in "mkfifo K" "ln -s /dev/null K" "mkdir K" "echo 1 > K" "ln -s nowhere K"
 mkdir u1 u2; for f in $'\303\251\251' $'\303\251a\251' $'\251\303\251' $'\303' $'\303\251' $'\364\220\200\200' $'\355\240\200' $'\374\204\200\200\200\200'; do echo 1 > "u1/$f"; done
 for x in '?' '??' '???' '*?' '?a*' $'?\251' $'\303?' $'*\251?'; do for l in C C.UTF-8; do check "LC_ALL=$l diff -x '$x' u1 u2"; done; done
 check 'diff -y -W0 a b'; check 'diff -y -W 100 -W 120 a b'
-# what stands in the original's place: never this program again, and everything else as it is
+# Automatic lookup with our diff first on PATH. With lookup disabled the same
+# unsupported option must fail even when the original is installed.
+if [ -x /usr/bin/diff ]; then
+  check 'unset BDIFF_ORIGINAL; timeout 5 diff -I "^[bB]$" a b'
+  check 'unset BDIFF_ORIGINAL; cat a | timeout 5 diff -I "^x" - b'
+fi
+s=0; BDIFF_ORIGINAL= timeout 5 "$ours" -Ix a b > o1 2> e1 || s=$?; n=$((n+1))
+[ "$s" = 2 ] && [ ! -s o1 ] && [ -s e1 ] || { bad=$((bad+1)); echo "DIFFERENT: native -I, exit $s"; }
+s=0; BDIFF_HANDOFF=1 timeout 5 "$ours" -Ix a b > o1 2> e1 || s=$?; n=$((n+1))
+[ "$s" = 127 ] && [ ! -s o1 ] && [ -s e1 ] || { bad=$((bad+1)); echo "DIFFERENT: repeated handoff, exit $s"; }
+# what stands in the original's place: never this program again
 want=$("$theirs" --version); stands() { # WHAT RIGHT: 1 when the original has to answer
   s=0; got=$(BDIFF_ORIGINAL=$PWD/stand timeout 5 "$ours" --version 2> e1) || s=$?; n=$((n+1))
   if [ "$2" = 1 ]; then [ "$got" = "$want" ] && [ $s = 0 ] && return; else [ $s = 127 ] || { [ $s = 0 ] && [ "$got" = "$(/usr/bin/diff --version)" ]; } && return; fi
@@ -104,12 +114,18 @@ printf '#!/bin/bash\n: /dev/stdin /dev/fd/0\nexec "%s" "$@"\n' "$theirs" > stand
 printf '#!/bin/sh\n# blood-tool\0\nexit 5\n' > stand; stands "something with the mark of our tools" 0
 cp "$theirs" stand; stands "the original" 1; chmod 111 stand; stands "the original, unreadable" 1; rm -f stand
 printf '#!/bin/sh\nenv | sort | grep -v "^_=\\|^PWD\\|^SHLVL"\n' > stand; chmod 755 stand; env -i A=b BDIFF_ORIGINAL=$PWD/stand "$ours" --version > o1; n=$((n+1)); [ "$(cat o1)" = "A=b
+BDIFF_HANDOFF=1
 BDIFF_ORIGINAL=$PWD/stand" ] || { bad=$((bad+1)); echo "DIFFERENT: the environment: $(cat o1)"; }
 # a system with nothing but this program
 mkdir -p alone/usr/bin; cp "$ours" alone/usr/bin/diff; cp a b alone/
 if unshare -r chroot alone /usr/bin/diff a a 2> /dev/null; then
-  only() { s=0; want=$1; shift; got=$(unshare -r chroot alone /usr/bin/diff "$@" 2>&1) || s=$?; n=$((n+1)); [ $s = $want ] || { bad=$((bad+1)); echo "DIFFERENT: alone, diff $*: exit $s, $got"; }; }
-  only 1 a b; only 1 -u a b; only 127 --version; only 127 -Ix a b; only 2 a nope
+  only() { s=0; want=$1; shift; got=$(timeout 5 unshare -r chroot alone /usr/bin/diff "$@" 2>&1) || s=$?; n=$((n+1)); [ $s = $want ] || { bad=$((bad+1)); echo "DIFFERENT: alone, diff $*: exit $s, $got"; }; }
+  only 127 --version; only 127 -Ix a b
+  unset BDIFF_ORIGINAL
+  only 2 -Ix a b
+  BDIFF_ORIGINAL= only 1 a b; BDIFF_ORIGINAL= only 1 -u a b; BDIFF_ORIGINAL= only 2 a nope
+  BDIFF_ORIGINAL= only 0 --version; BDIFF_ORIGINAL= only 2 -Ix a b
+  export BDIFF_ORIGINAL=$theirs
 else echo "no chroot here, so the program wasn't tried alone"; fi
 check 'printf "a\nb\n" | diff -y - /dev/stdin'; check 'diff -y - - < a'; check 'diff -y /dev/fd/3 /dev/fd/3 3< <(echo a)'
 # the block that decides whether a file is binary is another one in /proc: here the first zero is behind it

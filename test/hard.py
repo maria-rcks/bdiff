@@ -109,15 +109,15 @@ def rebuilds(out):
     return None
 
 
+env = dict(os.environ, LC_ALL="C", BDIFF_ORIGINAL="")
 if "VALID" in os.environ:
     # a build that may print another edit than the original, but only right ones
     for o in ([], ["-d"], ["-w"]):
-        out = subprocess.run(["diff", "-r", *o, "a", "b"], executable=OURS, env=dict(os.environ, LC_ALL="C"), capture_output=True).stdout
+        out = subprocess.run(["diff", "-r", *o, "a", "b"], executable=OURS, env=env, capture_output=True).stdout
         n = rebuilds(out)
         if n: bad += 1; print("seed", sys.argv[1], o, "a wrong edit in", n)
     print(f"seed {sys.argv[1]}: 5000 pairs, 3 forms, {bad} with wrong edits")
     os.chdir("/"); shutil.rmtree(top); sys.exit(bad > 0)
-env = dict(os.environ, LC_ALL="C", BDIFF_ORIGINAL="/bin/false")
 for o in ([], ["-u"], ["-U1"], ["-U7"], ["-c"], ["-d"], ["-w"]):
     want, got = (subprocess.run(["diff", "-r", *o, "a", "b"], executable=p, env=env, capture_output=True).stdout for p in (THEIRS, OURS))
     if want != got: bad += 1; print("seed", sys.argv[1], "differs with", o)

@@ -17,6 +17,11 @@ const GREEN: [u8; 5] = b"\x1b[32m"
 const CYAN: [u8; 5] = b"\x1b[36m"
 const PLAIN: [u8; 4] = b"\x1b[0m"
 
+@derive(Copy)
+pub struct Style { pub tab: u64, pub expand: bool, pub first_tab: bool, pub trim: bool }
+
+fn Style.is_simple(s: Style) -> bool { !s.expand && !s.first_tab && !s.trim }
+
 pub fn changes(s: bdiff.edit.Script) -> Vec<Change> {
     let out: Vec<Change> = []
     let x: [u8] = s.a.changed
@@ -81,23 +86,62 @@ pub fn Lines.add_before(mut l: Lines, text: [u8], count: u64) -> u64 {
 /// How many lines are listed from line `i` on.
 fn Lines.left(l: Lines, i: u64) -> u64 { l.starts.len() - 1 - i }
 
-/// Prints line `at` behind `mark`.
-fn line(mut out: std.bytes.Bytes, text: [u8], l: Lines, at: u64, mark: [u8], paint: [u8]) {
+/// Prints line `at` with an optional one-byte mark and one-byte gap.
+fn line(mut out: std.bytes.Bytes, text: [u8], l: Lines, at: u64, mark: [u8], gap: [u8], paint: [u8], s: Style) {
     let start = l.starts[at].to_u64()
     let end = l.starts[at + 1].to_u64()
     let ended = text[end - 1] == '\n'
-    if paint.len() > 0 {
-        out.push_bytes(paint)
-        out.push_bytes(mark)
-        out.push_bytes(text[start..if ended { end - 1 } else { end }])
-        out.push_bytes(PLAIN)
-        out.push_byte('\n')
-    } else {
-        out.push_bytes(mark)
+    if s.is_simple() && paint.len() == 0 {
+        if mark.len() > 0 { out.push_byte(mark[0]) }
+        if gap.len() > 0 { out.push_byte(gap[0]) }
         out.push_bytes(text[start..end])
-        if !ended { out.push_byte('\n') }
+        if !ended { out.push_str("\n\\ No newline at end of file\n") }
+        return
     }
+    let body = text[start..if ended { end - 1 } else { end }]
+    out.push_bytes(paint)
+    let tab: [u8] = "\t"
+    let space = if s.first_tab { tab } else { gap }
+    let empty = s.trim && body.len() == 0
+    if !(empty && mark.eq(" ")) { out.push_bytes(mark) }
+    if !empty { out.push_bytes(space) }
+    if s.expand {
+        // Repeat the mark after a carriage return, except in unified diffs.
+        expand(mut out, body, s.tab, if gap.len() > 0 && mark.len() > 0 { mark } else { "" }, space)
+    } else { out.push_bytes(body) }
+    if paint.len() > 0 { out.push_bytes(PLAIN) }
+    out.push_byte('\n')
     if !ended { out.push_str("\\ No newline at end of file\n") }
+}
+
+/// A line with spaces for its tabs. Only the letters of ASCII count as wide, as with the original.
+fn expand(mut out: std.bytes.Bytes, body: [u8], tab: u64, mark: [u8], gap: [u8]) {
+    let at: u64 = 0
+    for i in 0..body.len() {
+        let c = body[i]
+        if c == '\t' {
+            let n = tab - at % tab
+            at += n
+            while n > 0 { out.push_byte(' '); n -= 1 }
+        } else if c == '\r' {
+            out.push_byte(c)
+            if mark.len() > 0 && i + 1 < body.len() { out.push_bytes(mark); out.push_bytes(gap) }
+            at = 0
+        } else if c == 8 {
+            if at > 0 { at -= 1; out.push_byte(c) }
+        } else {
+            if c >= ' ' && c < 127 { at += 1 }
+            out.push_byte(c)
+        }
+    }
+}
+
+/// A line as `-e`, `-f` and `-n` show it, without a mark.
+fn bare(mut out: std.bytes.Bytes, text: [u8], s: Style) {
+    if !s.expand { out.push_bytes(text); return }
+    let ended = text.len() > 0 && text[text.len() - 1] == '\n'
+    expand(mut out, text[..if ended { text.len() - 1 } else { text.len() }], s.tab, "", "")
+    if ended { out.push_byte('\n') }
 }
 
 /// `3` or `3,5` for the lines `from..to`, counted from 0.
@@ -111,7 +155,7 @@ fn range(mut out: std.bytes.Bytes, from: u64, to: u64) {
 
 fn colored(mut out: std.bytes.Bytes, color: bool, paint: [u8]) { if color { out.push_bytes(paint) } }
 
-pub fn normal(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], color: bool) needs { bdiff.Sys } {
+pub fn normal(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], color: bool, s: Style) needs { bdiff.Sys } {
     let old: [u8] = if color { RED } else { "" }
     let new: [u8] = if color { GREEN } else { "" }
     for c in list {
@@ -122,14 +166,14 @@ pub fn normal(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [Ch
         range(mut to.bytes, y.number(c.b_from), y.number(c.b_to))
         colored(mut to.bytes, color, PLAIN)
         to.bytes.push_byte('\n')
-        for i in c.a_from..c.a_to { line(mut to.bytes, a, x, i, "< ", old) }
+        for i in c.a_from..c.a_to { line(mut to.bytes, a, x, i, "<", " ", old, s) }
         if c.a_from < c.a_to && c.b_from < c.b_to { to.bytes.push_str("---\n") }
-        for i in c.b_from..c.b_to { line(mut to.bytes, b, y, i, "> ", new) }
+        for i in c.b_from..c.b_to { line(mut to.bytes, b, y, i, ">", " ", new, s) }
     }
 }
 
 /// `-n`: which lines go and which come, for RCS.
-pub fn rcs(mut out: std.bytes.Bytes, x: Lines, b: [u8], y: Lines, list: [Change]) {
+pub fn rcs(mut out: std.bytes.Bytes, x: Lines, b: [u8], y: Lines, list: [Change], s: Style) {
     for c in list {
         if c.a_from < c.a_to {
             out.push_byte('d')
@@ -144,7 +188,7 @@ pub fn rcs(mut out: std.bytes.Bytes, x: Lines, b: [u8], y: Lines, list: [Change]
             out.push_byte(' ')
             out.push_u64(c.b_to - c.b_from)
             out.push_byte('\n')
-            for i in c.b_from..c.b_to { out.push_bytes(b[y.starts[i].to_u64()..y.starts[i + 1].to_u64()]) }
+            for i in c.b_from..c.b_to { bare(mut out, b[y.starts[i].to_u64()..y.starts[i + 1].to_u64()], s) }
         }
     }
 }
@@ -223,12 +267,12 @@ fn span(mut out: std.bytes.Bytes, from: u64, len: u64) {
     }
 }
 
-pub fn unified(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], context: u64, mut f: Function, functions: bool, color: bool) needs { bdiff.Sys, std.tasks.Tasks, bdiff.edit.Memory } {
+pub fn unified(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], context: u64, mut f: Function, functions: bool, color: bool, s: Style) needs { bdiff.Sys, std.tasks.Tasks, bdiff.edit.Memory } {
     let all = blocks(x, y, list, context)
     let done: u64 = 0
     // Many are printed by several threads, each some blocks in a row, and go out in their order. Only a few megabytes
     // at a time: all of them could be as long as both files.
-    while !functions && bdiff.edit.spread(all.len() - done >= MANY) && to.broken == 0 {
+    while !functions && s.is_simple() && bdiff.edit.spread(all.len() - done >= MANY) && to.broken == 0 {
         let parts: Vec<Row> = []
         let sum: u64 = 0
         while done < all.len() && sum < ROUND {
@@ -243,7 +287,7 @@ pub fn unified(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [C
         }
         let texts = std.tasks.par_map_dynamic(parts, 1) { p =>
             let out = std.bytes.Bytes.with_capacity(p.bytes)
-            for k in all[p.from..p.to] { unified_head(mut out, x, y, k, color); unified_body(mut out, a, x, b, y, list, k, color) }
+            for k in all[p.from..p.to] { unified_head(mut out, x, y, k, color); unified_body(mut out, a, x, b, y, list, k, color, s) }
             out
         }
         to.flush()
@@ -261,7 +305,7 @@ pub fn unified(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [C
             function_line(mut to.bytes, a, x.starts[k.a_from].to_u64(), mut f)
             to.bytes.push_byte('\n')
         }
-        unified_body(mut to.bytes, a, x, b, y, list, k, color)
+        unified_body(mut to.bytes, a, x, b, y, list, k, color, s)
     }
 }
 
@@ -296,24 +340,24 @@ fn unified_head(mut out: std.bytes.Bytes, x: Lines, y: Lines, k: Block, color: b
     out.push_byte('\n')
 }
 
-fn unified_body(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], k: Block, color: bool) {
+fn unified_body(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], k: Block, color: bool, s: Style) {
     let old: [u8] = if color { RED } else { "" }
     let new: [u8] = if color { GREEN } else { "" }
     let i = k.a_from
     for c in list[k.from..k.to] {
-        same_lines(mut out, a, x, i, c.a_from)
-        for z in c.a_from..c.a_to { line(mut out, a, x, z, "-", old) }
-        for z in c.b_from..c.b_to { line(mut out, b, y, z, "+", new) }
+        same_lines(mut out, a, x, i, c.a_from, s)
+        for z in c.a_from..c.a_to { line(mut out, a, x, z, "-", "", old, s) }
+        for z in c.b_from..c.b_to { line(mut out, b, y, z, "+", "", new, s) }
         i = c.a_to
     }
-    same_lines(mut out, a, x, i, k.a_to)
+    same_lines(mut out, a, x, i, k.a_to, s)
 }
 
-fn same_lines(mut out: std.bytes.Bytes, a: [u8], x: Lines, from: u64, to: u64) {
+fn same_lines(mut out: std.bytes.Bytes, a: [u8], x: Lines, from: u64, to: u64, s: Style) {
     if from == to { return }
     let end = x.starts[to].to_u64()
-    if a[end - 1] != '\n' {
-        for i in from..to { line(mut out, a, x, i, " ", "") }
+    if a[end - 1] != '\n' || !s.is_simple() {
+        for i in from..to { line(mut out, a, x, i, "", " ", "", s) }
         return
     }
     out.reserve(end - x.starts[from].to_u64() + to - from)
@@ -332,7 +376,7 @@ fn context_range(mut out: std.bytes.Bytes, from: u64, to: u64) {
     out.push_u64(to)
 }
 
-pub fn context(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], around: u64, mut f: Function, functions: bool) {
+pub fn context(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], around: u64, mut f: Function, functions: bool, s: Style) {
     for k in blocks(x, y, list, around) {
         out.push_str("***************")
         if functions { function_line(mut out, a, x.starts[k.a_from].to_u64(), mut f) }
@@ -348,12 +392,12 @@ pub fn context(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, l
         if goes {
             let i = k.a_from
             for c in list[k.from..k.to] {
-                for z in i..c.a_from { line(mut out, a, x, z, "  ", "") }
-                let mark: [u8] = if c.b_from < c.b_to { "! " } else { "- " }
-                for z in c.a_from..c.a_to { line(mut out, a, x, z, mark, "") }
+                for z in i..c.a_from { line(mut out, a, x, z, " ", " ", "", s) }
+                let mark: [u8] = if c.b_from < c.b_to { "!" } else { "-" }
+                for z in c.a_from..c.a_to { line(mut out, a, x, z, mark, " ", "", s) }
                 i = c.a_to
             }
-            for z in i..k.a_to { line(mut out, a, x, z, "  ", "") }
+            for z in i..k.a_to { line(mut out, a, x, z, " ", " ", "", s) }
         }
         out.push_str("--- ")
         context_range(mut out, y.number(k.b_from), y.number(k.b_to))
@@ -361,12 +405,12 @@ pub fn context(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, l
         if comes {
             let i = k.b_from
             for c in list[k.from..k.to] {
-                for z in i..c.b_from { line(mut out, b, y, z, "  ", "") }
-                let mark: [u8] = if c.a_from < c.a_to { "! " } else { "+ " }
-                for z in c.b_from..c.b_to { line(mut out, b, y, z, mark, "") }
+                for z in i..c.b_from { line(mut out, b, y, z, " ", " ", "", s) }
+                let mark: [u8] = if c.a_from < c.a_to { "!" } else { "+" }
+                for z in c.b_from..c.b_to { line(mut out, b, y, z, mark, " ", "", s) }
                 i = c.b_to
             }
-            for z in i..k.b_to { line(mut out, b, y, z, "  ", "") }
+            for z in i..k.b_to { line(mut out, b, y, z, " ", " ", "", s) }
         }
     }
 }
@@ -400,7 +444,7 @@ pub fn push_name(mut out: std.bytes.Bytes, name: [u8]) {
 }
 
 /// `-e`: commands for `ed`, from the last change to the first. Every line ends in a line feed here.
-pub fn ed(mut out: std.bytes.Bytes, x: Lines, b: [u8], y: Lines, list: [Change]) {
+pub fn ed(mut out: std.bytes.Bytes, x: Lines, b: [u8], y: Lines, list: [Change], s: Style) {
     let n = list.len()
     while n > 0 {
         n -= 1
@@ -418,38 +462,58 @@ pub fn ed(mut out: std.bytes.Bytes, x: Lines, b: [u8], y: Lines, list: [Change])
             if text.len() == 2 && text[0] == '.' {
                 out.push_str("..\n.\ns/.//\n")
                 open = false
-            } else { out.push_bytes(text) }
+            } else { bare(mut out, text, s) }
         }
         if open { out.push_str(".\n") }
     }
 }
 
+/// Forward scripts put the command before the addresses and use a space between them.
+pub fn forward(mut out: std.bytes.Bytes, x: Lines, b: [u8], y: Lines, list: [Change], s: Style) {
+    for c in list {
+        out.push_byte(if c.a_from == c.a_to { 'a' } else if c.b_from == c.b_to { 'd' } else { 'c' })
+        if c.a_to > c.a_from + 1 {
+            out.push_u64(x.number(c.a_from) + 1)
+            out.push_byte(' ')
+        }
+        out.push_u64(x.number(c.a_to))
+        out.push_byte('\n')
+        if c.b_from == c.b_to { continue }
+        for i in c.b_from..c.b_to { bare(mut out, b[y.starts[i].to_u64()..y.starts[i + 1].to_u64()], s) }
+        out.push_str(".\n")
+    }
+}
+
 /// The columns of `-y`: how much of each line is shown, where the mark stands, where the right side starts.
 @derive(Copy)
-struct Columns { half: u64, mark: u64, right: u64 }
+struct Columns { half: u64, mark: u64, right: u64, tab: u64, tabs: bool }
 
-fn columns(width: u64) -> Columns {
+/// With `-t` every column is a tab stop.
+fn columns(width: u64, tab: u64, tabs: bool) -> Columns {
+    let step = if tabs { tab } else { 1 }
     // the right side starts at a tab stop, three columns or more after the left one: take the stop
     // that shows the most, the later one of two
-    let best = Columns { half: 0, mark: 0, right: std.num.min(width, 8) }
-    let stop: u64 = 8
-    while stop <= width {
+    let best = Columns { half: 0, mark: 0, right: std.num.min(width, step), tab, tabs }
+    // the best lies where both sides show about the same
+    let middle = (width / 2 + 2) / step
+    for k in (if middle > 2 { middle - 2 } else { 1 })..middle + 3 {
+        let stop = k * step
+        if stop < 3 || stop > width { continue }
         let half = std.num.min(stop - 3, width - stop)
         if half >= best.half {
             best.half = half
             best.right = stop
         }
-        stop += 8
     }
     best.mark = if best.half + best.right == 0 { 0 } else { (best.half + best.right - 1) / 2 }
     best
 }
 
-fn move_to(mut out: std.bytes.Bytes, from: u64, to: u64) {
+fn move_to(mut out: std.bytes.Bytes, k: Columns, from: u64, to: u64) {
     let at = from
-    while (at / 8 + 1) * 8 <= to {
+    while k.tabs && (at / k.tab + 1) * k.tab <= to {
         out.push_byte('\t')
-        at = (at / 8 + 1) * 8
+        at = (at / k.tab + 1) * k.tab
     }
     while at < to {
         out.push_byte(' ')
@@ -458,21 +522,29 @@ fn move_to(mut out: std.bytes.Bytes, from: u64, to: u64) {
 }
 
 /// Prints as much of a line as fits in `half` columns. The column it ends in, from `start`.
-fn half_line(mut out: std.bytes.Bytes, text: [u8], half: u64, start: u64) -> u64 {
+fn half_line(mut out: std.bytes.Bytes, text: [u8], k: Columns, start: u64) -> u64 {
+    let half = k.half
     let wanted: u64 = 0
     let at: u64 = 0
     for c in text {
         if c == '\n' { break }
         if c == '\t' {
-            let step = 8 - wanted % 8
-            if wanted == at && at + step < half {
-                out.push_byte('\t')
-                at += step
+            let step = k.tab - wanted % k.tab
+            if wanted == at {
+                if k.tabs {
+                    if at + step < half {
+                        out.push_byte('\t')
+                        at += step
+                    }
+                } else {
+                    let goal = std.num.min(at + step, half)
+                    while at < goal { out.push_byte(' '); at += 1 }
+                }
             }
             wanted += step
         } else if c == '\r' {
             out.push_byte('\r')
-            move_to(mut out, 0, start)
+            move_to(mut out, k, 0, start)
             wanted = 0
             at = 0
         } else if c == 8 {
@@ -505,7 +577,7 @@ fn half_line(mut out: std.bytes.Bytes, text: [u8], half: u64, start: u64) -> u64
 /// One row of `-y`. An empty slice stands for no line at all.
 fn row(mut out: std.bytes.Bytes, k: Columns, a: [u8], mark: u8, b: [u8]) {
     let at: u64 = 0
-    if a.len() > 0 { at = half_line(mut out, a, k.half, 0) }
+    if a.len() > 0 { at = half_line(mut out, a, k, 0) }
     let sign = mark
     if mark == '|' {
         let ends_a = a[a.len() - 1] == '\n'
@@ -513,19 +585,19 @@ fn row(mut out: std.bytes.Bytes, k: Columns, a: [u8], mark: u8, b: [u8]) {
         if ends_a != ends_b { sign = if ends_a { '/' } else { '\\' } }
     }
     if sign != ' ' {
-        move_to(mut out, at, k.mark)
+        move_to(mut out, k, at, k.mark)
         out.push_byte(sign)
         at = k.mark + 1
     }
     if b.len() > 0 && b[0] != '\n' {
-        move_to(mut out, at, k.right)
-        half_line(mut out, b, k.half, k.right)
+        move_to(mut out, k, at, k.right)
+        half_line(mut out, b, k, k.right)
     }
     if (a.len() > 0 && a[a.len() - 1] == '\n') || (b.len() > 0 && b[b.len() - 1] == '\n') { out.push_byte('\n') }
 }
 
-pub fn side(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], width: u64, left_column: bool, only_changes: bool) {
-    let k = columns(width)
+pub fn side(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], width: u64, left_column: bool, only_changes: bool, s: Style) {
+    let k = columns(width, s.tab, !s.expand)
     let i: u64 = 0
     let j: u64 = 0
     for c in list {
@@ -549,10 +621,12 @@ pub fn side(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list
 fn both(mut out: std.bytes.Bytes, k: Columns, a: [u8], a_from: u64, a_to: u64, b: [u8], b_from: u64, b_to: u64, left_column: bool) {
     let i = a_from
     let j = b_from
-    while i < a_to {
-        let p = std.num.min(std.bytes.find_byte(a, i, a_to, '\n') + 1, a_to)
-        let q = std.num.min(std.bytes.find_byte(b, j, b_to, '\n') + 1, b_to)
-        if left_column { row(mut out, k, a[i..p], '(', b[0..0]) } else { row(mut out, k, a[i..p], ' ', b[j..q]) }
+    while i < a_to || j < b_to {
+        let p = if i < a_to { std.num.min(std.bytes.find_byte(a, i, a_to, '\n') + 1, a_to) } else { i }
+        let q = if j < b_to { std.num.min(std.bytes.find_byte(b, j, b_to, '\n') + 1, b_to) } else { j }
+        if i == a_to { if !left_column { row(mut out, k, a[0..0], ')', b[j..q]) } }
+        else if j == b_to || left_column { row(mut out, k, a[i..p], '(', b[0..0]) }
+        else { row(mut out, k, a[i..p], ' ', b[j..q]) }
         i = p
         j = q
     }

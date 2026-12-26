@@ -118,10 +118,10 @@ static void *map(size_t size, size_t align) {
   return place(a, len, MAPPED, align);
 }
 
-/* Two large pages. They are cleared at once, where small ones interrupt the program a thousand times. */
+/* Use one large page for medium allocations. A second page can charge 2 MiB for one small list. */
 static char *wide, *wide_end;
 static void open_wide(void) {
-  size_t len = 2 * HUGE;
+  size_t len = HUGE;
   /* not our `mmap`, which may want the lock that is held here */
   char *p = (char *)syscall(SYS_mmap, 0, len + HUGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (p == MAP_FAILED) return;
@@ -141,8 +141,8 @@ static void *get(size_t size, size_t align, int zero) {
   else {
     zero = 0; /* memory from the system is zero already */
     if (k > SHARED) {
-      /* the first of these that is half a megabyte or more opens a region of large pages for all that fit */
-      if (k >= SHARED + 3 && !wide_end) open_wide();
+      /* the first block of at least a megabyte opens the page for those that fit */
+      if (k >= SHARED + 3 && full <= HUGE && !wide_end) open_wide();
       if ((size_t)(wide_end - wide) >= full) {
         block = wide; wide += full;
         unlock();
