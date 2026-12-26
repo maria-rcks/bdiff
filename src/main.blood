@@ -681,7 +681,10 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, 
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.os.Libc, Sys, std.tasks.PoolTasks, bdiff.edit.Memory } {
+    provide { std.sys.SystemEnv, std.os.Libc, Sys, bdiff.start.StartSys, bdiff.memory.MemSys, bdiff.gate.GateSys, std.tasks.PoolTasks, bdiff.edit.Memory } {
+        bdiff.start.start_root_hooks()
+        bdiff.memory.memory_root_hooks()
+        bdiff.gate.gate_root_hooks()
         run(std.os.args_bytes())
     }
 }

@@ -1,11 +1,10 @@
-/* Checks src/memory.c against the simplest possible versions, on random sizes and overlaps. */
+/* MEMORY_CHECK=1 ./build.sh, then out/memory. Uses the same linked allocator as out/diff. */
 #define _GNU_SOURCE
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-char __blood_rt_root[1024] __attribute__((aligned(64)));
-#include "../src/memory.c"
+#include <malloc.h>
 static uint64_t s = 88172645463325252u;
 static uint64_t rnd(uint64_t n) { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s % n; }
 #define DIE(...) do { printf(__VA_ARGS__); puts(""); return 1; } while (0)
@@ -41,4 +40,5 @@ int main(void) {
     l[i].p = p; l[i].n = n; l[i].v = rnd(256); memset(p, l[i].v, n);
   }
   puts("memory: fine");
+  return 0;
 }

@@ -1,0 +1,385 @@
+/// Original `diff` discovery, `#!` wrapper-script cycle detection, and `execve` hand-over in Blood.
+/// Compiled without AVX2 (see `build.sh`) so `kit_gate` can run it before `_start` on any x86-64 CPU.
+namespace bdiff.gate
+
+@derive(Copy)
+struct GateFile {
+    device: u64
+    number: u64
+    regular: bool
+}
+
+pub shareable extern service GateSys {
+    fn call3(n: i64, a: u64, b: u64, c: u64) -> i64 = "bdiff_gate_call3";
+    fn kit_start_addr() -> u64 = "bdiff_gate_kit_start_addr";
+    fn vars_addr() -> u64 = "bdiff_gate_vars_addr";
+    fn self_addr() -> u64 = "bdiff_gate_self_addr";
+    fn env_at(i: u64) -> u64 = "bdiff_gate_env_at";
+    fn byte_at(addr: u64) -> u8 = "bdiff_gate_byte_at";
+    fn u64_at(addr: u64) -> u64 = "bdiff_gate_u64_at";
+    fn write_byte(addr: u64, v: u8) = "bdiff_gate_write_byte";
+    fn write_u64(addr: u64, v: u64) = "bdiff_gate_write_u64";
+    fn buf_head() -> u64 = "bdiff_gate_buf_head";
+    fn buf_texts(depth: i32) -> u64 = "bdiff_gate_buf_texts";
+    fn buf_real(depth: i32) -> u64 = "bdiff_gate_buf_real";
+    fn buf_join(depth: i32) -> u64 = "bdiff_gate_buf_join";
+    fn buf_fd() -> u64 = "bdiff_gate_buf_fd";
+    fn buf_stat() -> u64 = "bdiff_gate_buf_stat";
+    fn buf_argv() -> u64 = "bdiff_gate_buf_argv";
+    fn tries_reset() = "bdiff_gate_tries_reset";
+    fn tries_inc() -> i32 = "bdiff_gate_tries_inc";
+    fn usual(i: i32) -> u64 = "bdiff_gate_usual";
+}
+
+const GATE_HEAD: i64 = 1024i64
+const GATE_DEEP: i32 = 4i32
+const GATE_WHOLE: i64 = 65536i64
+const GATE_FOLDERS: i32 = 32i32
+const GATE_PATH: i64 = 512i64
+const GATE_PLACES: i32 = 4i32
+
+@inline(always)
+@overflow(wrap)
+priv fn gate_letter(c: u8) -> bool {
+    (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8) || (c >= 48u8 && c <= 57u8) || c == 95u8
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn gate_path_punct(c: u8) -> bool {
+    c == 47u8 || c == 46u8 || c == 45u8 || c == 43u8 || c == 64u8 || c == 37u8 || c == 58u8 || c == 44u8
+}
+
+@overflow(wrap)
+priv fn gate_holds(h: u64, n: i64, text: [u8]) -> bool needs { GateSys } {
+    let sz: i64 = text.len.to_i64()
+    let i: i64 = 0i64
+    while i + sz <= n {
+        let k: i64 = 0i64
+        while k < sz && GateSys.byte_at(h + (i + k).to_u64()) == text[k.to_u64()] { k += 1i64 }
+        if k == sz { return true }
+        i += 1i64
+    }
+    false
+}
+
+@overflow(wrap)
+priv fn gate_look(path: u64, mut f: GateFile) -> bool needs { GateSys } {
+    let st: u64 = GateSys.buf_stat()
+    if GateSys.call3(4i64, path, st, 0u64) != 0i64 { return false }
+    f.device = GateSys.u64_at(st)
+    f.number = GateSys.u64_at(st + 8u64)
+    f.regular = (GateSys.u64_at(st + 24u64) & 0o170000u64) == 0o100000u64
+    true
+}
+
+@overflow(wrap)
+priv fn gate_head_of(path: u64, h: u64, size: i64, mut out_fd: i64, keep_fd: bool) -> i64 needs { GateSys } {
+    let f = GateFile { device: 0u64, number: 0u64, regular: false }
+    if !gate_look(path, mut f) || !f.regular { return -1i64 }
+    let fd: i64 = GateSys.call3(2i64, path, 0x80800u64, 0u64)
+    if fd < 0i64 { return fd }
+    let n: i64 = 0i64
+    while n < size {
+        let got: i64 = GateSys.call3(0i64, fd.to_u64(), h + n.to_u64(), (size - n).to_u64())
+        if got <= 0i64 { break }
+        n += got
+    }
+    if keep_fd { out_fd = fd } else { let _ = GateSys.call3(3i64, fd.to_u64(), 0u64, 0u64) }
+    n
+}
+
+@overflow(wrap)
+priv fn gate_ours(h: u64, n: i64) -> bool needs { GateSys } {
+    if n <= 0i64 { return false }
+    let lim: i64 = if n < GATE_HEAD { n } else { GATE_HEAD }
+    gate_holds(h, lim, "blood-tool\0")
+}
+
+@overflow(wrap)
+priv fn gate_length(s: u64) -> i64 needs { GateSys } {
+    let n: i64 = 0i64
+    while GateSys.byte_at(s + n.to_u64()) != 0u8 { n += 1i64 }
+    n
+}
+
+@overflow(wrap)
+priv fn gate_variable(name: u64, n: i64) -> u64 needs { GateSys } {
+    let i: u64 = 0u64
+    while true {
+        let v: u64 = GateSys.env_at(i)
+        if v == 0u64 { return 0u64 }
+        let k: i64 = 0i64
+        while k < n && GateSys.byte_at(v + k.to_u64()) == GateSys.byte_at(name + k.to_u64()) { k += 1i64 }
+        if k == n && GateSys.byte_at(v + k.to_u64()) == 61u8 { return v + (k + 1i64).to_u64() }
+        i += 1u64
+    }
+    0u64
+}
+
+@overflow(wrap)
+priv fn gate_variable_home() -> u64 needs { GateSys } {
+    let home: [u8] = "HOME"
+    let i: u64 = 0u64
+    while true {
+        let v: u64 = GateSys.env_at(i)
+        if v == 0u64 { return 0u64 }
+        let k: u64 = 0u64
+        while k < 4u64 && GateSys.byte_at(v + k) == home[k] { k += 1u64 }
+        if k == 4u64 && GateSys.byte_at(v + 4u64) == 61u8 { return v + 5u64 }
+        i += 1u64
+    }
+    0u64
+}
+
+@overflow(wrap)
+priv fn gate_joined(folder: u64, f: i64, rest: u64, r: i64, depth: i32) -> bool needs { GateSys } {
+    if depth >= GATE_DEEP || f + r + 2i64 > GATE_PATH { return false }
+    let p: u64 = GateSys.buf_join(depth)
+    let n: i64 = 0i64
+    let i: i64 = 0i64
+    while i < f {
+        GateSys.write_byte(p + n.to_u64(), GateSys.byte_at(folder + i.to_u64()))
+        n += 1i64
+        i += 1i64
+    }
+    if GateSys.byte_at(rest) != 47u8 && f != 0i64 {
+        GateSys.write_byte(p + n.to_u64(), 47u8)
+        n += 1i64
+    }
+    i = 0i64
+    while i < r {
+        GateSys.write_byte(p + n.to_u64(), GateSys.byte_at(rest + i.to_u64()))
+        n += 1i64
+        i += 1i64
+    }
+    GateSys.write_byte(p + n.to_u64(), 0u8)
+    gate_leads_to_us(p, depth)
+}
+
+@overflow(wrap)
+priv fn gate_leads_to_us(path: u64, depth: i32) -> bool needs { GateSys } {
+    if depth == GATE_DEEP || GateSys.tries_inc() > 5000i32 { return false }
+    let h: u64 = GateSys.buf_texts(depth)
+    let dummy_fd: i64 = 0i64
+    let n: i64 = gate_head_of(path, h, GATE_HEAD, mut dummy_fd, false)
+    if n <= 2i64 { return false }
+    if gate_ours(h, n) { return true }
+    if GateSys.byte_at(h) != 35u8 || GateSys.byte_at(h + 1u64) != 33u8 { return false }
+    let fd: i64 = 0i64
+    n = gate_head_of(path, h, GATE_WHOLE, mut fd, true)
+    if n < 0i64 { return false }
+
+    let at_fd: u64 = GateSys.buf_fd()
+    let prefix: [u8] = "/proc/self/fd/"
+    let k: u64 = 0u64
+    while k < prefix.len {
+        GateSys.write_byte(at_fd + k, prefix[k])
+        k += 1u64
+    }
+    let digits: i64 = 1i64
+    while fd / digits >= 10i64 { digits *= 10i64 }
+    while digits != 0i64 {
+        GateSys.write_byte(at_fd + k, (48i64 + (fd / digits) % 10i64).to_u8())
+        k += 1u64
+        digits /= 10i64
+    }
+    GateSys.write_byte(at_fd + k, 0u8)
+    let real: u64 = GateSys.buf_real(depth)
+    let r: i64 = GateSys.call3(89i64, at_fd, real, GATE_PATH.to_u64())
+    let _ = GateSys.call3(3i64, fd.to_u64(), 0u64, 0u64)
+
+    let folder: [u64; 32] = [0u64; 32]
+    let fsize: [i64; 32] = [0i64; 32]
+    let folders: i32 = 0i32
+    let pi: i64 = gate_length(path)
+    while pi > 0i64 {
+        pi -= 1i64
+        if GateSys.byte_at(path + pi.to_u64()) == 47u8 && folders < GATE_FOLDERS / 4i32 {
+            folder[folders.to_u64()] = path
+            fsize[folders.to_u64()] = pi
+            folders += 1i32
+        }
+    }
+    let ri: i64 = r
+    while ri > 0i64 {
+        ri -= 1i64
+        if GateSys.byte_at(real + ri.to_u64()) == 47u8 && folders < GATE_FOLDERS / 2i32 {
+            folder[folders.to_u64()] = real
+            fsize[folders.to_u64()] = ri
+            folders += 1i32
+        }
+    }
+
+    let at: i64 = 2i64
+    while at < n {
+        if GateSys.byte_at(h + at.to_u64()) == 10u8 {
+            at += 1i64
+            while at < n {
+                let c: u8 = GateSys.byte_at(h + at.to_u64())
+                if c != 32u8 && c != 9u8 { break }
+                at += 1i64
+            }
+            if at < n && GateSys.byte_at(h + at.to_u64()) == 35u8 {
+                while at < n && GateSys.byte_at(h + at.to_u64()) != 10u8 { at += 1i64 }
+            }
+            continue
+        }
+        let w: u64 = h + at.to_u64()
+        let slash: i64 = -1i64
+        let wk: i64 = 0i64
+        while at + wk < n {
+            let c: u8 = GateSys.byte_at(w + wk.to_u64())
+            if !gate_letter(c) && !gate_path_punct(c) { break }
+            if c == 47u8 && slash < 0i64 { slash = wk }
+            wk += 1i64
+        }
+        if wk == 0i64 { at += 1i64; continue }
+        if wk == 5i64 && gate_holds(w, 5i64, "bdiff") { return true }
+        if wk > 7i64 && gate_holds(w + (wk - 7i64).to_u64(), 7i64, ":-bdiff") { return true }
+        if slash >= 0i64 {
+            let e: i64 = at + slash
+            if slash == 0i64 {
+                let prev: u8 = GateSys.byte_at(h + (e - 1i64).to_u64())
+                if (prev == 34u8 || prev == 39u8) && e > 3i64 {
+                    let prev2: u8 = GateSys.byte_at(h + (e - 2i64).to_u64())
+                    if gate_letter(prev2) || prev2 == 41u8 || prev2 == 125u8 || prev2 == 96u8 { e -= 1i64 }
+                }
+                if GateSys.byte_at(h + (e - 1i64).to_u64()) == 125u8 { e -= 1i64 }
+            }
+            let q: i64 = e
+            while q > 2i64 && gate_letter(GateSys.byte_at(h + (q - 1i64).to_u64())) { q -= 1i64 }
+            let named: bool = q < e && (GateSys.byte_at(h + (q - 1i64).to_u64()) == 36u8
+                || (GateSys.byte_at(h + (q - 1i64).to_u64()) == 123u8 && GateSys.byte_at(h + (q - 2i64).to_u64()) == 36u8))
+            let home: bool = slash == 0i64 && GateSys.byte_at(h + (e - 1i64).to_u64()) == 126u8
+            let value: u64 = if named { gate_variable(h + q.to_u64(), e - q) } else if home { gate_variable_home() } else { 0u64 }
+            if value != 0u64 && gate_joined(value, gate_length(value), w + slash.to_u64(), wk - slash, depth + 1i32) { return true }
+            let pe: u8 = GateSys.byte_at(h + (e - 1i64).to_u64())
+            if slash == 0i64 && !named && !home && pe != 41u8 && pe != 96u8 && GateSys.byte_at(h + e.to_u64()) == 47u8 {
+                if gate_joined(0u64, 0i64, w, wk, depth + 1i32) { return true }
+                if folders < GATE_FOLDERS {
+                    folder[folders.to_u64()] = w
+                    fsize[folders.to_u64()] = wk
+                    folders += 1i32
+                }
+            } else {
+                let fi: i32 = 0i32
+                while fi < folders {
+                    let skip: i64 = if named { slash } else { 0i64 }
+                    if gate_joined(folder[fi.to_u64()], fsize[fi.to_u64()], w + skip.to_u64(), wk - skip, depth + 1i32) { return true }
+                    fi += 1i32
+                }
+            }
+        }
+        at += wk
+    }
+    false
+}
+
+@inline(always)
+priv fn gate_same(a: GateFile, b: GateFile) -> bool {
+    a.device == b.device && a.number == b.number
+}
+
+@overflow(wrap)
+priv fn gate_place(i: i32) -> u64 needs { GateSys } {
+    if i != 0i32 { return GateSys.usual(i - 1i32) }
+    let prefix: [u8] = "BDIFF_ORIGINAL="
+    let idx: u64 = 0u64
+    while true {
+        let v: u64 = GateSys.env_at(idx)
+        if v == 0u64 { return GateSys.usual(3i32) }
+        let k: u64 = 0u64
+        while k < prefix.len && GateSys.byte_at(v + k) == prefix[k] { k += 1u64 }
+        if k == prefix.len && GateSys.byte_at(v + k) == 47u8 { return v + k }
+        idx += 1u64
+    }
+    GateSys.usual(3i32)
+}
+
+@overflow(wrap)
+priv fn gate_find(from: i32) -> i32 needs { GateSys } {
+    let h: u64 = GateSys.buf_head()
+    let me = GateFile { device: 0u64, number: 0u64, regular: false }
+    let at: [GateFile; 4] = [GateFile { device: 0u64, number: 0u64, regular: false }; 4]
+    let mine: i32 = GATE_PLACES
+    let self_p: u64 = GateSys.self_addr()
+    let known: bool = self_p != 0u64 && GateSys.byte_at(self_p) != 0u8 && gate_look(self_p, mut me)
+    let i: i32 = 0i32
+    while i < GATE_PLACES {
+        if !gate_look(gate_place(i), mut at[i.to_u64()]) {
+            at[i.to_u64()] = GateFile { device: 0u64, number: 0u64, regular: false }
+        }
+        if i != 0i32 && known && gate_same(at[i.to_u64()], me) && i < mine { mine = i }
+        i += 1i32
+    }
+    i = from
+    while i < GATE_PLACES {
+        let skip: bool = at[i.to_u64()].number == 0u64 || (known && gate_same(at[i.to_u64()], me))
+        let j: i32 = 0i32
+        while j < i {
+            if gate_same(at[i.to_u64()], at[j.to_u64()]) { skip = true }
+            j += 1i32
+        }
+        if skip { i += 1i32; continue }
+        let p: u64 = gate_place(i)
+        let dummy_fd: i64 = 0i64
+        let n: i64 = gate_head_of(p, h, GATE_HEAD, mut dummy_fd, false)
+        if gate_ours(h, n) { i += 1i32; continue }
+        if n >= 64i64 && GateSys.byte_at(h) == 127u8 && GateSys.byte_at(h + 1u64) == 69u8 && GateSys.u64_at(h + 24u64) == GateSys.kit_start_addr() {
+            i += 1i32; continue
+        }
+        GateSys.tries_reset()
+        if n > 2i64 && GateSys.byte_at(h) == 35u8 && GateSys.byte_at(h + 1u64) == 33u8 && gate_leads_to_us(p, 0i32) {
+            i += 1i32; continue
+        }
+        if mine < GATE_PLACES && i < mine && (n < 0i64 || gate_holds(h, n, "UPX!")) {
+            i += 1i32; continue
+        }
+        if GateSys.call3(21i64, p, 1u64, 0u64) == 0i64 { return i }
+        i += 1i32
+    }
+    -1i32
+}
+
+@c_fn("bdiff_has_original", signal_safe: true)
+@overflow(wrap)
+pub fn bdiff_has_original() -> i32 needs { GateSys } {
+    if gate_find(0i32) >= 0i32 { 1i32 } else { 0i32 }
+}
+
+@c_fn("bdiff_hand_over_argv", signal_safe: true)
+@overflow(wrap)
+pub fn bdiff_hand_over_argv(argv: u64) needs { GateSys } {
+    let vars: u64 = GateSys.vars_addr()
+    let i: i32 = gate_find(0i32)
+    while i >= 0i32 {
+        let _ = GateSys.call3(59i64, gate_place(i), argv, vars)
+        i = gate_find(i + 1i32)
+    }
+}
+
+@c_fn("bdiff_become", signal_safe: true)
+@overflow(wrap)
+pub fn bdiff_become(words: u64, len: u64) needs { GateSys } {
+    let argv: u64 = GateSys.buf_argv()
+    let n: u64 = 0u64
+    let i: u64 = 0u64
+    while i < len && n < 4095u64 {
+        if i == 0u64 || GateSys.byte_at(words + i - 1u64) == 0u8 {
+            GateSys.write_u64(argv + n * 8u64, words + i)
+            n += 1u64
+        }
+        i += 1u64
+    }
+    GateSys.write_u64(argv + n * 8u64, 0u64)
+    bdiff_hand_over_argv(argv)
+}
+
+pub fn gate_root_hooks() needs { GateSys } {
+    if false {
+        let _ = bdiff_has_original()
+        bdiff_hand_over_argv(0u64)
+        bdiff_become(0u64, 0u64)
+    }
+}

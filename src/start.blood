@@ -1,0 +1,182 @@
+/// Process startup guards, SIGBUS / OOM fallback, and multi-threaded `pread`.
+namespace bdiff.start
+
+@repr(C)
+@derive(Copy)
+struct StartState {
+    words: u64
+    len: u64
+    begun: i32
+    pad: i32
+}
+
+@repr(C)
+@derive(Copy)
+struct ReadPart {
+    fd: i32
+    pad: i32
+    to: u64
+    want: u64
+    got: u64
+    at: i64
+}
+
+pub shareable extern service StartSys {
+    fn load_state(mut out: StartState) = "bdiff_load_state";
+    fn save_state(st: StartState) = "bdiff_save_state";
+    fn claim() -> i32 = "bdiff_claim_give_up";
+    fn become(words: u64, len: u64) = "bdiff_become";
+    fn scarce() -> i32 = "bdiff_scarce";
+    fn c_strlen(s: u64) -> u64 = "strlen";
+    fn raw_write(fd: i32, buf: u64, len: u64) -> i64 = "write";
+    fn raw_write_slice(fd: i32, buf: [u8]) -> i64 = "write";
+    fn raw_exit(code: i32) = "_exit";
+    fn pause() -> i32 = "pause";
+    fn sigprocmask(how: i32, @ptr set: [u64], old: u64) -> i32 = "sigprocmask";
+    fn sigaction(sig: i32, act: std.os.LinuxSigaction, old: u64) -> i32 = "sigaction";
+    fn sys_pread64(nr: i64, fd: i32, to: u64, want: u64, at: i64) -> i64 = "syscall";
+    fn pthread_create(mut tid: u64, attr: u64, start: std.ffi.CFn<u64>, mut arg: ReadPart) -> i32 = "pthread_create";
+    fn pthread_join(tid: u64, retval: u64) -> i32 = "pthread_join";
+    @c_symbol("bdiff_shorter") fn shorter_sym() -> std.ffi.CFn<u64>;
+    @c_symbol("bdiff_read_part") fn read_part_sym() -> std.ffi.CFn<u64>;
+}
+
+const SYS_PREAD64: i64 = 17i64
+const SIGBUS: i32 = 7i32
+const SIG_SETMASK: i32 = 2i32
+
+@overflow(wrap)
+priv fn give_up(why: [u8]) needs { StartSys } {
+    if StartSys.claim() != 0i32 {
+        while true { let _ = StartSys.pause() }
+    }
+    let st = StartState { words: 0u64, len: 0u64, begun: 0i32, pad: 0i32 }
+    StartSys.load_state(mut st)
+    if st.begun == 0i32 && st.words != 0u64 {
+        StartSys.become(st.words, st.len)
+    }
+    if st.words != 0u64 {
+        let _ = StartSys.raw_write(2i32, st.words, StartSys.c_strlen(st.words))
+    } else {
+        let _ = StartSys.raw_write_slice(2i32, "diff")
+    }
+    let _ = StartSys.raw_write_slice(2i32, why)
+    StartSys.raw_exit(2i32)
+}
+
+@c_fn("bdiff_shorter", signal_safe: true)
+@overflow(wrap)
+priv fn shorter(_sig: i32) needs { StartSys } {
+    let none: [u64; 16] = [0u64; 16]
+    let _ = StartSys.sigprocmask(SIG_SETMASK, none, 0u64)
+    give_up(": a file became shorter while it was read\n")
+}
+
+@c_fn("bdiff_no_memory", signal_safe: true)
+@overflow(wrap)
+pub fn no_memory() needs { StartSys } {
+    give_up(": memory exhausted\n")
+}
+
+@c_fn("bdiff_guard", signal_safe: true)
+@overflow(wrap)
+priv fn guard_entry(words: u64, len: u64) needs { StartSys } {
+    let st = StartState { words: 0u64, len: 0u64, begun: 0i32, pad: 0i32 }
+    StartSys.load_state(mut st)
+    StartSys.save_state(StartState { words: words, len: len, begun: st.begun, pad: 0i32 })
+    let sa = std.os.LinuxSigaction {
+        handler: StartSys.shorter_sym().raw(),
+        mask: [0u64; 16],
+        flags: 0i32,
+        pad: 0i32,
+        restorer: 0u64,
+    }
+    let _ = StartSys.sigaction(SIGBUS, sa, 0u64)
+}
+
+@c_fn("bdiff_begin", signal_safe: true)
+@overflow(wrap)
+priv fn begin_entry() needs { StartSys } {
+    let st = StartState { words: 0u64, len: 0u64, begun: 0i32, pad: 0i32 }
+    StartSys.load_state(mut st)
+    StartSys.save_state(StartState { words: st.words, len: st.len, begun: 1i32, pad: 0i32 })
+}
+
+@c_fn("bdiff_read_part", signal_safe: true)
+@overflow(wrap)
+priv fn read_part_entry(mut t: ReadPart) -> u64 needs { StartSys } {
+    while t.got < t.want {
+        let n: i64 = StartSys.sys_pread64(SYS_PREAD64, t.fd, t.to + t.got, t.want - t.got, t.at + t.got.to_i64())
+        if n <= 0i64 { break }
+        t.got += n.to_u64()
+    }
+    0u64
+}
+
+@c_fn("bdiff_pread", signal_safe: true)
+@overflow(wrap)
+priv fn pread_entry(fd: i32, to: u64, want: u64, at: i64) -> i64 needs { StartSys } {
+    let large: u64 = 2u64 << 20u64
+    if want < 4u64 * large || StartSys.scarce() != 0i32 {
+        return StartSys.sys_pread64(SYS_PREAD64, fd, to, want, at)
+    }
+    let parts: [ReadPart; 8] = [ReadPart { fd: 0i32, pad: 0i32, to: 0u64, want: 0u64, got: 0u64, at: 0i64 }; 8]
+    let threads: [u64; 8] = [0u64; 8]
+    let started: [i32; 8] = [0i32; 8]
+    let each: u64 = (want / 8u64 + large) & (0u64 - large)
+    let n: u64 = 0u64
+    let from: u64 = 0u64
+    while from < want {
+        let rem: u64 = want - from
+        let chunk: u64 = if rem < each { rem } else { each }
+        parts[n] = ReadPart { fd: fd, pad: 0i32, to: to + from, want: chunk, got: 0u64, at: at + from.to_i64() }
+        from += each
+        n += 1u64
+    }
+    let entry: std.ffi.CFn<u64> = StartSys.read_part_sym()
+    let i: u64 = 1u64
+    while i < n {
+        if StartSys.pthread_create(mut threads[i], 0u64, entry, mut parts[i]) == 0i32 {
+            started[i] = 1i32
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < n {
+        if started[i] == 0i32 {
+            let t: ReadPart = parts[i]
+            while t.got < t.want {
+                let r: i64 = StartSys.sys_pread64(SYS_PREAD64, t.fd, t.to + t.got, t.want - t.got, t.at + t.got.to_i64())
+                if r <= 0i64 { break }
+                t.got += r.to_u64()
+            }
+            parts[i] = t
+        }
+        i += 1u64
+    }
+    i = 1u64
+    while i < n {
+        if started[i] != 0i32 { let _ = StartSys.pthread_join(threads[i], 0u64) }
+        i += 1u64
+    }
+    let got: u64 = 0u64
+    i = 0u64
+    while i < n {
+        got += parts[i].got
+        if parts[i].got < parts[i].want { break }
+        i += 1u64
+    }
+    if got != 0u64 { got.to_i64() } else { StartSys.sys_pread64(SYS_PREAD64, fd, to, want, at) }
+}
+
+pub fn start_root_hooks() needs { StartSys } {
+    if false {
+        shorter(0i32)
+        no_memory()
+        guard_entry(0u64, 0u64)
+        begin_entry()
+        let dummy = ReadPart { fd: 0i32, pad: 0i32, to: 0u64, want: 0u64, got: 0u64, at: 0i64 }
+        let _ = read_part_entry(mut dummy)
+        let _ = pread_entry(0i32, 0u64, 0u64, 0i64)
+    }
+}

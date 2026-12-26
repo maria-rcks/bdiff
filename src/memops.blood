@@ -1,0 +1,278 @@
+/// AVX2 SIMD memory operations (`memcpy`, `memmove`, `memset`, `memcmp`) in Blood.
+namespace bdiff.memops
+
+@inline(always)
+@overflow(wrap)
+priv fn put_u64_le(mut d: [u8], at: u64, v: u64) {
+    d[at] = v.to_u8()
+    d[at + 1u64] = (v >> 8u64).to_u8()
+    d[at + 2u64] = (v >> 16u64).to_u8()
+    d[at + 3u64] = (v >> 24u64).to_u8()
+    d[at + 4u64] = (v >> 32u64).to_u8()
+    d[at + 5u64] = (v >> 40u64).to_u8()
+    d[at + 6u64] = (v >> 48u64).to_u8()
+    d[at + 7u64] = (v >> 56u64).to_u8()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn put_u32_le(mut d: [u8], at: u64, v: u32) {
+    d[at] = v.to_u8()
+    d[at + 1u64] = (v >> 8u32).to_u8()
+    d[at + 2u64] = (v >> 16u32).to_u8()
+    d[at + 3u64] = (v >> 24u32).to_u8()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn put_u16_le(mut d: [u8], at: u64, v: u16) {
+    d[at] = v.to_u8()
+    d[at + 1u64] = (v >> 8u16).to_u8()
+}
+
+@c_fn("bdiff_memcpy", signal_safe: true)
+@overflow(wrap)
+pub fn bdiff_memcpy(mut d: [u8], s: [u8]) {
+    let n: u64 = if d.len < s.len { d.len } else { s.len }
+    if n <= 128u64 {
+        if n >= 32u64 {
+            if n <= 64u64 {
+                let a = std.simd.u8x32.load(s, 0u64)
+                let b = std.simd.u8x32.load(s, n - 32u64)
+                std.simd.u8x32.store(a, mut d, 0u64)
+                std.simd.u8x32.store(b, mut d, n - 32u64)
+                return
+            }
+            let a = std.simd.u8x32.load(s, 0u64)
+            let b = std.simd.u8x32.load(s, 32u64)
+            let y = std.simd.u8x32.load(s, n - 64u64)
+            let z = std.simd.u8x32.load(s, n - 32u64)
+            std.simd.u8x32.store(a, mut d, 0u64)
+            std.simd.u8x32.store(b, mut d, 32u64)
+            std.simd.u8x32.store(y, mut d, n - 64u64)
+            std.simd.u8x32.store(z, mut d, n - 32u64)
+            return
+        }
+        if n >= 16u64 {
+            let a = std.simd.u8x16.load(s, 0u64)
+            let b = std.simd.u8x16.load(s, n - 16u64)
+            std.simd.u8x16.store(a, mut d, 0u64)
+            std.simd.u8x16.store(b, mut d, n - 16u64)
+            return
+        }
+        if n >= 8u64 {
+            let a = std.bytes.load_u64_le(s, 0u64)
+            let b = std.bytes.load_u64_le(s, n - 8u64)
+            put_u64_le(mut d, 0u64, a)
+            put_u64_le(mut d, n - 8u64, b)
+            return
+        }
+        if n >= 4u64 {
+            let a = std.bytes.load_u32_le(s, 0u64)
+            let b = std.bytes.load_u32_le(s, n - 4u64)
+            put_u32_le(mut d, 0u64, a)
+            put_u32_le(mut d, n - 4u64, b)
+            return
+        }
+        if n >= 2u64 {
+            let a = std.bytes.load_u16_le(s, 0u64)
+            let b = std.bytes.load_u16_le(s, n - 2u64)
+            put_u16_le(mut d, 0u64, a)
+            put_u16_le(mut d, n - 2u64, b)
+            return
+        }
+        if n != 0u64 { d[0u64] = s[0u64] }
+        return
+    }
+    let r0 = std.simd.u8x32.load(s, n - 128u64)
+    let r1 = std.simd.u8x32.load(s, n - 96u64)
+    let r2 = std.simd.u8x32.load(s, n - 64u64)
+    let r3 = std.simd.u8x32.load(s, n - 32u64)
+    let i: u64 = 0u64
+    while i + 128u64 <= n {
+        let a = std.simd.u8x32.load(s, i)
+        let b = std.simd.u8x32.load(s, i + 32u64)
+        let c = std.simd.u8x32.load(s, i + 64u64)
+        let e = std.simd.u8x32.load(s, i + 96u64)
+        std.simd.u8x32.store(a, mut d, i)
+        std.simd.u8x32.store(b, mut d, i + 32u64)
+        std.simd.u8x32.store(c, mut d, i + 64u64)
+        std.simd.u8x32.store(e, mut d, i + 96u64)
+        i += 128u64
+    }
+    if i < n {
+        std.simd.u8x32.store(r0, mut d, n - 128u64)
+        std.simd.u8x32.store(r1, mut d, n - 96u64)
+        std.simd.u8x32.store(r2, mut d, n - 64u64)
+        std.simd.u8x32.store(r3, mut d, n - 32u64)
+    }
+}
+
+@c_fn("bdiff_memmove_overlap", signal_safe: true)
+@overflow(wrap)
+pub fn bdiff_memmove_overlap(mut buf: [u8], d_off: u64, s_off: u64, n: u64) {
+    if n > buf.len || d_off > buf.len - n || s_off > buf.len - n { return }
+    if n <= 128u64 {
+        if n >= 32u64 {
+            if n <= 64u64 {
+                let a = std.simd.u8x32.load(buf, s_off)
+                let b = std.simd.u8x32.load(buf, s_off + n - 32u64)
+                std.simd.u8x32.store(a, mut buf, d_off)
+                std.simd.u8x32.store(b, mut buf, d_off + n - 32u64)
+                return
+            }
+            let a = std.simd.u8x32.load(buf, s_off)
+            let b = std.simd.u8x32.load(buf, s_off + 32u64)
+            let y = std.simd.u8x32.load(buf, s_off + n - 64u64)
+            let z = std.simd.u8x32.load(buf, s_off + n - 32u64)
+            std.simd.u8x32.store(a, mut buf, d_off)
+            std.simd.u8x32.store(b, mut buf, d_off + 32u64)
+            std.simd.u8x32.store(y, mut buf, d_off + n - 64u64)
+            std.simd.u8x32.store(z, mut buf, d_off + n - 32u64)
+            return
+        }
+        if n >= 16u64 {
+            let a = std.simd.u8x16.load(buf, s_off)
+            let b = std.simd.u8x16.load(buf, s_off + n - 16u64)
+            std.simd.u8x16.store(a, mut buf, d_off)
+            std.simd.u8x16.store(b, mut buf, d_off + n - 16u64)
+            return
+        }
+        if n >= 8u64 {
+            let a = std.bytes.load_u64_le(buf, s_off)
+            let b = std.bytes.load_u64_le(buf, s_off + n - 8u64)
+            put_u64_le(mut buf, d_off, a)
+            put_u64_le(mut buf, d_off + n - 8u64, b)
+            return
+        }
+        if n >= 4u64 {
+            let a = std.bytes.load_u32_le(buf, s_off)
+            let b = std.bytes.load_u32_le(buf, s_off + n - 4u64)
+            put_u32_le(mut buf, d_off, a)
+            put_u32_le(mut buf, d_off + n - 4u64, b)
+            return
+        }
+        if n >= 2u64 {
+            let a = std.bytes.load_u16_le(buf, s_off)
+            let b = std.bytes.load_u16_le(buf, s_off + n - 2u64)
+            put_u16_le(mut buf, d_off, a)
+            put_u16_le(mut buf, d_off + n - 2u64, b)
+            return
+        }
+        if n != 0u64 { buf[d_off] = buf[s_off] }
+        return
+    }
+    if d_off < s_off {
+        let r0 = std.simd.u8x32.load(buf, s_off + n - 128u64)
+        let r1 = std.simd.u8x32.load(buf, s_off + n - 96u64)
+        let r2 = std.simd.u8x32.load(buf, s_off + n - 64u64)
+        let r3 = std.simd.u8x32.load(buf, s_off + n - 32u64)
+        let i: u64 = 0u64
+        while i + 128u64 <= n {
+            let a = std.simd.u8x32.load(buf, s_off + i)
+            let b = std.simd.u8x32.load(buf, s_off + i + 32u64)
+            let c = std.simd.u8x32.load(buf, s_off + i + 64u64)
+            let e = std.simd.u8x32.load(buf, s_off + i + 96u64)
+            std.simd.u8x32.store(a, mut buf, d_off + i)
+            std.simd.u8x32.store(b, mut buf, d_off + i + 32u64)
+            std.simd.u8x32.store(c, mut buf, d_off + i + 64u64)
+            std.simd.u8x32.store(e, mut buf, d_off + i + 96u64)
+            i += 128u64
+        }
+        if i < n {
+            std.simd.u8x32.store(r0, mut buf, d_off + n - 128u64)
+            std.simd.u8x32.store(r1, mut buf, d_off + n - 96u64)
+            std.simd.u8x32.store(r2, mut buf, d_off + n - 64u64)
+            std.simd.u8x32.store(r3, mut buf, d_off + n - 32u64)
+        }
+        return
+    }
+    let head0 = std.simd.u8x32.load(buf, s_off)
+    let head1 = std.simd.u8x32.load(buf, s_off + 32u64)
+    let head2 = std.simd.u8x32.load(buf, s_off + 64u64)
+    let head3 = std.simd.u8x32.load(buf, s_off + 96u64)
+    let rem: u64 = n
+    while rem > 128u64 {
+        let a = std.simd.u8x32.load(buf, s_off + rem - 32u64)
+        let b = std.simd.u8x32.load(buf, s_off + rem - 64u64)
+        let c = std.simd.u8x32.load(buf, s_off + rem - 96u64)
+        let e = std.simd.u8x32.load(buf, s_off + rem - 128u64)
+        std.simd.u8x32.store(a, mut buf, d_off + rem - 32u64)
+        std.simd.u8x32.store(b, mut buf, d_off + rem - 64u64)
+        std.simd.u8x32.store(c, mut buf, d_off + rem - 96u64)
+        std.simd.u8x32.store(e, mut buf, d_off + rem - 128u64)
+        rem -= 128u64
+    }
+    std.simd.u8x32.store(head0, mut buf, d_off)
+    std.simd.u8x32.store(head1, mut buf, d_off + 32u64)
+    std.simd.u8x32.store(head2, mut buf, d_off + 64u64)
+    std.simd.u8x32.store(head3, mut buf, d_off + 96u64)
+}
+
+@c_fn("bdiff_memset", signal_safe: true)
+@overflow(wrap)
+pub fn bdiff_memset(mut d: [u8], c: u8) {
+    let n: u64 = d.len
+    if n < 32u64 {
+        if n >= 16u64 {
+            let w = std.simd.u8x16.splat(c)
+            std.simd.u8x16.store(w, mut d, 0u64)
+            std.simd.u8x16.store(w, mut d, n - 16u64)
+        } else if n >= 8u64 {
+            let x: u64 = 0x0101_0101_0101_0101u64 * c.to_u64()
+            put_u64_le(mut d, 0u64, x)
+            put_u64_le(mut d, n - 8u64, x)
+        } else if n >= 4u64 {
+            let x: u32 = 0x0101_0101u32 * c.to_u32()
+            put_u32_le(mut d, 0u64, x)
+            put_u32_le(mut d, n - 4u64, x)
+        } else if n != 0u64 {
+            d[0u64] = c
+            d[n - 1u64] = c
+            d[n >> 1u64] = c
+        }
+        return
+    }
+    let v = std.simd.u8x32.splat(c)
+    let i: u64 = 0u64
+    while i + 128u64 <= n {
+        std.simd.u8x32.store(v, mut d, i)
+        std.simd.u8x32.store(v, mut d, i + 32u64)
+        std.simd.u8x32.store(v, mut d, i + 64u64)
+        std.simd.u8x32.store(v, mut d, i + 96u64)
+        i += 128u64
+    }
+    while i + 32u64 <= n {
+        std.simd.u8x32.store(v, mut d, i)
+        i += 32u64
+    }
+    std.simd.u8x32.store(v, mut d, n - 32u64)
+}
+
+@c_fn("bdiff_memcmp", signal_safe: true)
+@overflow(wrap)
+pub fn bdiff_memcmp(a: [u8], b: [u8]) -> i32 {
+    let n: u64 = if a.len < b.len { a.len } else { b.len }
+    let i: u64 = 0u64
+    while i + 128u64 <= n {
+        let e0 = std.simd.u8x32.load(a, i) == std.simd.u8x32.load(b, i)
+        let e1 = std.simd.u8x32.load(a, i + 32u64) == std.simd.u8x32.load(b, i + 32u64)
+        let e2 = std.simd.u8x32.load(a, i + 64u64) == std.simd.u8x32.load(b, i + 64u64)
+        let e3 = std.simd.u8x32.load(a, i + 96u64) == std.simd.u8x32.load(b, i + 96u64)
+        if std.simd.boolx32.bitmask((e0 & e1) & (e2 & e3)) != 0xFFFF_FFFFu32 { break }
+        i += 128u64
+    }
+    while i + 32u64 <= n {
+        let m: u32 = ~std.simd.boolx32.bitmask(std.simd.u8x32.load(a, i) == std.simd.u8x32.load(b, i))
+        if m != 0u32 {
+            let k: u64 = i + std.u32.trailing_zeros(m).to_u64()
+            return a[k].to_i32() - b[k].to_i32()
+        }
+        i += 32u64
+    }
+    while i < n {
+        if a[i] != b[i] { return a[i].to_i32() - b[i].to_i32() }
+        i += 1u64
+    }
+    0i32
+}
