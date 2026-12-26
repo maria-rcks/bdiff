@@ -139,7 +139,7 @@ fn name_pair(mut r: Run, a: [u8], b: [u8]) {
     r.out.bytes.push_byte('\n')
 }
 
-/// Places in a text have 32 bits. Longer files that differ need a configured fallback.
+/// Places in a text have 32 bits. Longer files that differ need the original diff.
 const LONGEST: u64 = 4000000000
 
 fn is_too_long(f: Input) -> bool { is_huge(f) && (if f.stat is .Some(s) { s.size() > LONGEST } else { false }) }
@@ -644,7 +644,7 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, 
             Sys.become()
             if std.os.env_bytes("BDIFF_ORIGINAL") is .Some(path) {
                 if begins(path, "/") {
-                    complain(program, "cannot start the configured diff", "")
+                    complain(program, "cannot start the original diff", "")
                     return 127
                 }
             }

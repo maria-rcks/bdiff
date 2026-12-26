@@ -3,7 +3,7 @@
   <img src="logo/wordmark-light.svg" alt="bdiff" height="56">
 </picture>
 
-`diff` for Linux, written in [Blood](https://blood-lang.org). It runs standalone and aims to reproduce GNU diff 3.10 edits. See the [guide](docs/guide.md) for supported options and known differences.
+`diff` for Linux, written in [Blood](https://blood-lang.org). It aims to reproduce GNU diff 3.10 edits and runs supported comparisons without GNU diff. See the [guide](docs/guide.md) for supported options and known differences.
 
 An independent check found no wrong output in 64,000 real edits and 284,000 made-up ones.
 
@@ -22,7 +22,7 @@ Only programs that print the same edit. The diff that comes with Blood is ahead 
 ./build.sh        # needs Blood 0.0.22, clang 16 or newer, lld and musl-dev; makes out/diff
 ```
 
-Run `out/diff` directly or put its folder first on `PATH`. To opt into fallback for unsupported calls, set `BDIFF_ORIGINAL` to an absolute path such as `/usr/bin/diff`.
+Run `out/diff` directly or put its folder first on `PATH`. Keep GNU diff installed for unsupported options such as `-I`. bdiff finds it automatically. Set `BDIFF_ORIGINAL` to an absolute path to try that program first, or use `BDIFF_ORIGINAL= out/diff -u a b` to disable fallback.
 
 [In detail](docs/guide.md)
 

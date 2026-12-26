@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 musl=${MUSL:-/usr/lib/x86_64-linux-musl}
 rm -rf out/ir; mkdir -p out
 blood build bdiff.main --target x86_64-linux-musl --emit ir -o out/ir
-# Route allocation failures through src/memory.c for a diagnostic or an explicit fallback.
+# Route allocation failures through src/memory.c for a diagnostic or a restart.
 grep -q '^define hidden void @__blood_trap_arena_out_of_memory(' out/ir/*.ll || { echo "the runtime ends in another way without memory; check build.sh" >&2; exit 1; }
 sed -i 's/^define hidden void @__blood_trap_arena_out_of_memory(\(.*\)$/declare hidden void @__blood_trap_arena_out_of_memory(ptr) cold noreturn nounwind\ndefine hidden void @bdiff_unused_trap(\1/' out/ir/*.ll
 # A cleared block comes from calloc, which knows when the system's memory is clear already. The runtime does it by
@@ -22,7 +22,7 @@ printf '%s\n' out/ir/*.ll | xargs -P 8 -I{} clang $flags -flto -c {} -o {}.o
 clang $flags -flto -c src/start.c -o out/ir/start.o
 clang $flags -fno-builtin -c src/memory.c -o out/ir/memory.o
 # for every x86-64, because it finds out what the processor can do
-clang --target=x86_64-linux-musl -O2 -march=x86-64 -ffreestanding -fno-builtin -fno-vectorize -fno-slp-vectorize -fcf-protection=none -c src/gate.c -o out/ir/gate.o
+clang --target=x86_64-linux-musl -Oz -march=x86-64 -ffreestanding -fno-builtin -fno-vectorize -fno-slp-vectorize -fcf-protection=none -c src/gate.c -o out/ir/gate.o
 # What small calls run comes first and close together, as src/order.txt lists it: a start then needs few pages of the
 # program. The compiler ends names with a sum, so each is looked up without it. An old list only costs time.
 grep -hoE '^define[^@]*@"?[^"(]+' out/ir/*.ll | sed 's/.*@"\?//' | sort -u | awk '{ n = $0; sub(/[_$][0-9a-f]+$/, "", n) } NR == FNR { full[n] = full[n] $0 "\n"; next } { if ($0 in full) printf "%s", full[$0]; else print }' - src/order.txt > out/ir/order

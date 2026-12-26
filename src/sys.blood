@@ -11,7 +11,7 @@ pub shareable extern service Sys {
     fn isatty(fd: i32) -> i32 = "isatty";
     /// Whether there is a diff that isn't one of ours, see gate.c.
     fn has_original() -> i32 = "bdiff_has_original";
-    /// Calls the configured fallback with the initial argv, if available.
+    /// Calls the original diff with the initial argv, if available.
     fn become() = "bdiff_become";
     fn guard(program: [u8]) = "bdiff_guard";
     /// From now on the original can't start afresh.

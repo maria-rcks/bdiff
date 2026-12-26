@@ -1,5 +1,5 @@
-/* The first code of the program, built for any x86-64, and the optional compatibility path. The rest needs AVX2 and
-   its companions, so on a processor without them only an explicitly configured alternative can run.
+/* The first code of the program, built for any x86-64, and the only way to the original diff. The rest needs AVX2 and
+   its companions, so on a processor without them the original runs instead, with every word unchanged.
 
    After build/start.c of bproc, a project of the same owner under the same license. */
 typedef unsigned long ul;
@@ -168,22 +168,47 @@ static int leads_to_us(const char *path, int depth) {
   return 0;
 }
 
-/* Only an explicit absolute path opts in. Never search the machine for diff. */
-static const char *original(void) {
+static int same(const struct file *a, const struct file *b) { return a->device == b->device && a->number == b->number; }
+
+/* Probe or try each distinct executable in order. Never search PATH, which
+   commonly starts with the directory where bdiff was installed as diff. */
+static int original(int execute) {
   static char h[HEAD];
   const char *path = variable("BDIFF_ORIGINAL", sizeof "BDIFF_ORIGINAL" - 1);
-  struct file me, at;
-  if (!path || *path != '/' || !look(path, &at) || !at.regular) return 0;
-  if (*self && look(self, &me) && at.device == me.device && at.number == me.number) return 0;
-  long n = head_of(path, h, HEAD, 0);
-  if (ours(h, n)) return 0;
-  if (n >= 64 && h[0] == 127 && h[1] == 'E' && *(ul *)(h + 24) == (ul)kit_start) return 0;
-  tries = 0;
-  if (n > 2 && h[0] == '#' && h[1] == '!' && leads_to_us(path, 0)) return 0;
-  return call3(21, path, (void *)1, 0) == 0 ? path : 0;
+  if ((path && !*path) || variable("BDIFF_HANDOFF", sizeof "BDIFF_HANDOFF" - 1)) return 0;
+  const char *places[] = {path, "/usr/bin/diff", "/bin/diff", "/usr/local/bin/gdiff"};
+  enum { PLACES = sizeof places / sizeof *places };
+  struct file seen[PLACES + 1], at;
+  int count = look("/proc/self/exe", seen) || (*self && look(self, seen));
+  for (int i = 0; i < PLACES; i++) {
+    path = places[i];
+    if (!path || *path != '/' || !look(path, &at) || !at.regular) continue;
+    int j = 0;
+    while (j < count && !same(&at, &seen[j])) j++;
+    if (j < count) continue;
+    seen[count++] = at;
+    long n = head_of(path, h, HEAD, 0);
+    if (ours(h, n)) continue;
+    if (n >= 64 && h[0] == 127 && h[1] == 'E' && *(ul *)(h + 24) == (ul)kit_start) continue;
+    tries = 0;
+    if (n > 2 && h[0] == '#' && h[1] == '!' && leads_to_us(path, 0)) continue;
+    if (call3(21, path, (void *)1, 0) != 0) continue;
+    if (!execute) return 1;
+
+    /* A wrapper can compute its target at run time, or a copy can be
+       execute-only. Bound the handoff even when inspection misses a cycle. */
+    ul len = 0;
+    while (vars[len]) len++;
+    char *env[len + 2];
+    for (ul k = 0; k < len; k++) env[k] = vars[k];
+    env[len] = "BDIFF_HANDOFF=1";
+    env[len + 1] = 0;
+    call3(59, path, arguments, env);
+  }
+  return 0;
 }
 
-int bdiff_has_original(void) { return original() != 0; }
+int bdiff_has_original(void) { return original(0); }
 
 /* Multiple comparisons may share one invocation. Once a stream has been
    opened or output written, restarting it would lose input or duplicate output. */
@@ -193,8 +218,7 @@ void bdiff_begin(void) { __c11_atomic_store(&begun, 1, __ATOMIC_RELAXED); }
 /* Reuse the initial argv on the stack, which neither musl nor Blood edits. */
 void bdiff_become(void) {
   if (__c11_atomic_load(&begun, __ATOMIC_RELAXED)) return;
-  const char *path = original();
-  if (path) call3(59, path, arguments, vars);
+  original(1);
 }
 
 /* sp: argc, argv..., 0, envp..., 0, auxv... */

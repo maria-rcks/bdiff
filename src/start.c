@@ -15,7 +15,7 @@ int bdiff_scarce(void);
 static const char *program;
 static size_t program_len;
 
-/* A configured fallback can restart before output or stream input. */
+/* An installed diff can restart before output or stream input. */
 _Noreturn static void give_up(const char *why) {
   static atomic_flag first = ATOMIC_FLAG_INIT;
   /* one thread does this for all, and ends the others with it */

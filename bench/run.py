@@ -122,7 +122,8 @@ if o.only: rivals = [r for r in rivals if any(w in r[0] for w in o.only.split(",
 result = {"machine": next((l.split(":")[1].strip() for l in open("/proc/cpuinfo") if "model name" in l), platform.machine()), "cpus": os.cpu_count(), "date": time.strftime("%Y-%m-%d"),
           "commit": subprocess.run(["git", "-C", here, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip(), "second": o.second, "rows": {}}
 env = dict(os.environ, LC_ALL="C.UTF-8", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", HOME=work)
-env.pop("BDIFF_ORIGINAL", None)
+# Both timed commands and output checks must run without bdiff handoffs.
+env["BDIFF_ORIGINAL"] = ""
 result["bytes"] = {n: os.path.getsize(shutil.which(how.split()[0])) for n, how in rivals}
 print("* prints another edit or another form than GNU diff\n" + f"{'':32}" + "".join(f"{n:>15}" for n, _ in rivals))
 for name, rounds, opts, files in ROWS:

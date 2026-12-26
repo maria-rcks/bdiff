@@ -1,4 +1,4 @@
-/// Native command-line options. Unsupported forms can use an explicit fallback.
+/// Native command-line options. Unsupported forms can use the original diff.
 namespace bdiff
 
 @derive(Copy, Eq)

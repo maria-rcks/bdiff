@@ -25,7 +25,7 @@ for x in files:
             with open(f"{side}/{n // 2000:03d}/{n:07d}", "w") as f: f.write(d[:-1] if spaces and n % 3 == 0 else d)
 bad = 0
 for o in ([["-b", "-U0"], ["-b", "-U1"], ["-w", "-U2"], ["-b", "-u"], ["-c", "-w"], ["-B", "-e"], ["-B", "-n"], ["-B", "-w", "-u"]] if spaces else [[], ["--minimal"], ["-u"], ["-U1"]]):
-    env = dict(os.environ, LC_ALL="C", TZ="UTC", BDIFF_ORIGINAL="/bin/false")
+    env = dict(os.environ, LC_ALL="C", TZ="UTC", BDIFF_ORIGINAL="")
     want, got = (subprocess.run(["diff", "-r", *o, "a", "b"], executable=p, env=env, capture_output=True).stdout for p in (THEIRS, OURS))
     bad += want != got
     print(len(seen), "pairs", " ".join(o), "same" if want == got else "DIFFERENT")

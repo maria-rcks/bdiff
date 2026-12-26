@@ -40,7 +40,7 @@ try:
         n += 1
 
     def pieces(program, part, handed=False):
-        env = dict(os.environ, LC_ALL="C", BDIFF_ORIGINAL=THEIRS if handed else "/bin/false")
+        env = dict(os.environ, LC_ALL="C", BDIFF_ORIGINAL=THEIRS if handed else "")
         out = subprocess.run(["diff", "-r", *options, "a", "b"], executable=program, cwd=part, env=env, capture_output=True).stdout
         found, name = {}, b""
         for l in out.split(b"\n"):

@@ -1,4 +1,4 @@
-/// `diff` in Blood. Set BDIFF_ORIGINAL to an absolute path for optional compatibility.
+/// `diff` in Blood. Set BDIFF_ORIGINAL to the empty string to disable fallback.
 Package {
     name: "bdiff"
     src: "src"

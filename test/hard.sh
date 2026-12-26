@@ -33,7 +33,7 @@ build slow 's/^    let same: Option<bool> = if ma.len/    { let t = std.perf.now
 for j in $(jobs -p); do wait $j; done
 bad=0; seeds=${1:-1 2 3 4}
 seq -f 'line %.0f' 4000000 > "$t/g1"; sed 's/77777$/x/' "$t/g1" > "$t/g2"
-if cmp -s <("$ORIGINAL" "$t/g1" "$t/g2") <("$t/gaps/out/diff" "$t/g1" "$t/g2"); then echo "gaps between the threads: the same"; else echo "DIFFERENT: gaps between the threads"; bad=1; fi
+if cmp -s <("$ORIGINAL" "$t/g1" "$t/g2") <(BDIFF_ORIGINAL= "$t/gaps/out/diff" "$t/g1" "$t/g2"); then echo "gaps between the threads: the same"; else echo "DIFFERENT: gaps between the threads"; bad=1; fi
 # cut off at the end of a page, so that the system steps in: the original starts afresh, but not once something was printed
 mkdir "$t/x" "$t/y"; ln -s nowhere "$t/x/1"; ln -s nowhere "$t/y/1"
 for case in "1 $t/x/2 $t/y/2" "2 -r $t/x $t/y"; do
