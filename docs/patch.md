@@ -14,7 +14,24 @@ Give `-s` and one existing file. Add `--dry-run` once to check the edit without 
 
 Hunks must apply in order at their stated line numbers, with exact context, deletions, counts and final newlines. Zero-context edits, empty ranges, multiple hunks and the English `\ No newline at end of file` marker work. The file and patch can each be up to 16 MiB and must contain no NUL bytes.
 
-There is no path stripping, offset search, fuzz, reversal, file creation or removal, Git preamble, or multi-file input. Deleting all lines leaves an empty file. A mismatch exits 1. Invalid input, unsafe targets and I/O errors exit 2. Success is silent and exits 0. Errors go to standard error. No backups or rejects are produced.
+There is no path stripping, offset search, fuzz, reversal, file creation or removal, or multi-file input. Deleting all lines leaves an empty file. A mismatch exits 1. Invalid input, unsafe targets and I/O errors exit 2. Success is silent and exits 0. Errors go to standard error. No backups or rejects are produced.
+
+## Git text diffs
+
+An ordinary `git diff --no-color -- src/example.txt` for one modified file can start with these four lines, followed by unified hunks.
+
+```diff
+diff --git a/src/example.txt b/src/example.txt
+index 6970fa3..e011e1f 100644
+--- a/src/example.txt
++++ b/src/example.txt
+```
+
+All four paths must name the same unquoted relative path after the standard `a/` and `b/` prefixes. Spaces are allowed. Empty components, `.`, `..`, control characters, double quotes and backslashes are refused. The explicit target can have a different name. The paths in the patch are never opened.
+
+The index line must give two nonzero object IDs of 4 to 64 lowercase hexadecimal digits and one unchanged regular-file mode, `100644` or `100755`. IDs are checked for syntax only. Exact hunk contents determine whether the edit applies. The target keeps its own permissions.
+
+Binary patches, mode changes, adds, deletes, copies, renames, combined diffs and a second patch are refused. Both a dry run and a real edit validate the entire input before any replacement.
 
 ## Dry runs
 
@@ -30,9 +47,9 @@ The entire edit is checked in memory before a temporary file is created beside t
 
 ## Checks and measurements
 
-Run `uv run --no-project python test/patch.py` after building. Set `ORIGINAL` to an absolute path to `out/diff` to generate the same cases with bdiff. The test compares 36 dry runs followed by real edits against GNU patch, checks two explicit destinations and exercises 42 refusals including a late hunk mismatch, a short write and a concurrent edit. It checks timestamps and uses Linux inotify to detect even short-lived files during dry runs.
+Run `uv run --no-project python test/patch.py` after building. Set `ORIGINAL` to an absolute path to `out/diff` to generate the same unified diffs with bdiff. The test compares 36 unified diffs and five patches from a disposable Git repository against GNU patch, first as dry runs and then as real edits. It checks explicit destinations and exercises 72 refusals including malformed Git headers, a second patch, a late hunk mismatch, a short write and a concurrent edit. It checks timestamps and uses Linux inotify to detect even short-lived files during dry runs.
 
-The stripped build with `--dry-run` measured 132,592 bytes on m64 with clang 19, up from 132,144 bytes. The timings below cover real edits on the earlier build at `f71b36e`. They are median wall times for 21 verified calls per program after three warmups, alternating order on one low-priority core. Python supplied a GNU diff 3.10 patch through stdin and captured both streams. Startup and file replacement on tmpfs are included. File preparation and result checks are excluded.
+The stripped build with Git headers measured 135,344 bytes on m64 with clang 19, up from 132,592 bytes. The timings below cover real edits on the earlier build at `f71b36e`. They are median wall times for 21 verified calls per program after three warmups, alternating order on one low-priority core. Python supplied a GNU diff 3.10 patch through stdin and captured both streams. Startup and file replacement on tmpfs are included. File preparation and result checks are excluded.
 
 | Original | Hunks | GNU patch 2.8 | out/patch |
 |---|---:|---:|---:|

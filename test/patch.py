@@ -62,6 +62,53 @@ def limit_write():
     resource.setrlimit(resource.RLIMIT_FSIZE, (2, 2))
 
 
+def git_edits(target):
+    # Generate real index-to-worktree diffs outside the directory being patched.
+    with tempfile.TemporaryDirectory() as repo:
+        def git(*args):
+            clean = dict(env, PATH=os.defpath, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+            return subprocess.run(["git", *args], cwd=repo, env=clean, capture_output=True,
+                                  check=True, timeout=5).stdout
+
+        git("init", "-q")
+        middle = b"unchanged\n" * 12
+        cases = [
+            ("other", 0o644, b"old\nkeep\nlast\n", b"new\nkeep\nlast\n", []),
+            ("src/dir b/file name", 0o644, b"first\n" + middle + b"last",
+             b"added\nfirst\n" + middle + b"LAST\n", ["--full-index"]),
+            ("bin/task", 0o755, b"one\ntwo\nthree\n", b"one\nthree", ["-U0", "--abbrev=4"]),
+            ("empty", 0o644, b"", b"contents", []),
+            ("clear", 0o644, b"contents", b"", []),
+        ]
+        patches = []
+        for name, mode, before, after, flags in cases:
+            source = Path(repo) / name
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(before)
+            source.chmod(mode)
+            git("add", "--", name)
+            source.write_bytes(after)
+            data = git("diff", "--no-color", *flags, "--", name)
+            assert data.startswith(b"diff --git ") and b"\nindex " in data
+            patches.append(data)
+            for program in (gnu, ours):
+                target.write_bytes(before)
+                target.chmod(mode)
+                original = snapshot()
+                if program == gnu:
+                    expected = run(gnu, target, data, dry=True)
+                    assert expected == (0, b"", b""), expected
+                else:
+                    assert preview(["--dry-run", "-s", target], data) == expected
+                assert snapshot() == original
+                assert run(program, target, data) == (0, b"", b"")
+                assert target.read_bytes() == after and stat.S_IMODE(target.stat().st_mode) == mode
+                result = snapshot()
+                del original[target], result[target]
+                assert original == result
+        return patches
+
+
 def check():
     target = Path("sub/file with spaces")
     target.parent.mkdir()
@@ -119,6 +166,12 @@ def check():
         del before[target], after[target]
         assert before == after
 
+    patches = git_edits(target)
+    # The index mode describes the Git entry. The explicit target keeps its own mode.
+    target.write_bytes(b"old\nkeep\nlast\n")
+    target.chmod(0o751)
+    assert run(ours, target, patches[0]) == (0, b"", b"")
+    assert target.read_bytes() == b"new\nkeep\nlast\n" and stat.S_IMODE(target.stat().st_mode) == 0o751
     target.write_bytes(b"old\nkeep\nlast\n")
     assert preview(["-s", target, "--dry-run"], hunk) == (0, b"", b"")
     for args in (["--dry-run", "-s"], ["--dry-run", target], ["-s", "--dry-run", "--dry-run", target],
@@ -144,6 +197,27 @@ def check():
         b"@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n",
         hunk + b"\0", b"@@ -1 +1 @@\n-old\n+bad\0data\n",
     ]
+    first = patches[0]
+    preamble = first.split(b"@@", 1)[0]
+    index = preamble.splitlines()[1]
+    invalid.extend([
+        first + patches[1], first + b"diff --git a/x b/x\n", first + b"--- a/x\n+++ b/x\n" + hunk,
+        preamble, preamble + hunk + b"@@ -3 +3 @@\n-wrong\n+oops\n",
+        preamble + hunk + b"@@ -3 +3 @@\n-last\n", preamble + b"GIT binary patch\n",
+        first.replace(b" b/other\n", b" b/renamed\n", 1),
+        first.replace(b"--- a/other", b"--- a/wrong"), first.replace(b"+++ b/other", b"+++ b/wrong"),
+        first.replace(b"other", b"../other"), first.replace(b"other", b"/other"),
+        first.replace(b"--- a/other", b"--- /dev/null"), first.replace(b"+++ b/other", b"+++ /dev/null"),
+        first.replace(index + b"\n", b""), first.replace(b"+++ b/other\n", b""),
+    ])
+    for line in (b"index 123..456 100644", b"index 0000000..1234567 100644",
+                 b"index abcdef0..0000000 100644", b"index zzzzzzz..1234567 100644",
+                 b"index abcdef0..1234567", b"index abcdef0..1234567 120000",
+                 b"index abcdef0..1234567 160000", index + b"\n" + index,
+                 b"old mode 100644\nnew mode 100755", b"new file mode 100644",
+                 b"deleted file mode 100644", b"rename from other\nrename to different",
+                 b"copy from other\ncopy to different", b"Binary files a/other and b/other differ"):
+        invalid.append(first.replace(index, line))
 
     refusals = 0
 
@@ -191,7 +265,8 @@ def check():
     refuse(target, hunk)
     Path("binary").write_bytes(b"old\n\0")
     refuse("binary", hunk)
-    print(successes, "GNU dry runs followed by edits, 2 explicit-path checks,", refusals, "safe refusals")
+    print(successes, "unified and", len(patches), "Git comparisons, 2 explicit-path checks,",
+          refusals, "safe refusals")
 
 
 with tempfile.TemporaryDirectory() as tmp:

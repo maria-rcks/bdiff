@@ -64,6 +64,56 @@ fn label(data: [u8], mut at: u64, prefix: [u8]) fails { Problem } {
     at = end + 1
 }
 
+/// Git abbreviates object IDs. An all-zero ID denotes a missing side.
+fn object_id(data: [u8], mut at: u64) fails { Problem } {
+    let start = at
+    let nonzero = false
+    while at < data.len() {
+        let c = data[at]
+        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { break }
+        if c != '0' { nonzero = true }
+        at += 1
+    }
+    if !nonzero || at - start < 4 || at - start > 64 { fail Problem.Malformed }
+}
+
+/// Only a regular file modified in place. Compare the four spellings of its
+/// name as bytes. None of them participates in selecting or opening the file.
+fn git_preamble(data: [u8], mut at: u64) fails { Problem } {
+    expect(data, mut at, "diff --git a/")?
+    let end = newline(data, at)?
+    // With identical names the separator is in the middle, even for names containing " b/".
+    if end - at < 5 { fail Problem.Malformed }
+    let name = data[at..at + (end - at - 3) / 2]
+    let part: u64 = 0
+    for i in 0..name.len() + 1 {
+        if i == name.len() || name[i] == '/' {
+            if part == i || name[part..i].eq(".") || name[part..i].eq("..") { fail Problem.Malformed }
+            part = i + 1
+        } else {
+            let c = name[i]
+            if c < ' ' || c == 127 || c == '"' || c == '\\' { fail Problem.Malformed }
+        }
+    }
+    at += name.len()
+    expect(data, mut at, " b/")?
+    expect(data, mut at, name)?
+    expect(data, mut at, "\nindex ")?
+    object_id(data, mut at)?
+    expect(data, mut at, "..")?
+    object_id(data, mut at)?
+    let line_end = newline(data, at)?
+    let mode = data[at..line_end]
+    if !mode.eq(" 100644") && !mode.eq(" 100755") { fail Problem.Malformed }
+    at = line_end + 1
+    for prefix in ["--- a/", "+++ b/"] {
+        expect(data, mut at, std.bytes.of_str(prefix))?
+        expect(data, mut at, name)?
+        if at < data.len() && data[at] == '\t' { at += 1 }
+        expect(data, mut at, "\n")?
+    }
+}
+
 fn append(mut out: Vec<u8>, row: [u8]) fails { Problem } {
     // No line can follow a line marked as missing its final newline.
     if row.len() > 0 && out.len() > 0 && out[out.len() - 1] != '\n' { fail Problem.Malformed }
@@ -72,7 +122,9 @@ fn append(mut out: Vec<u8>, row: [u8]) fails { Problem } {
 
 pub fn apply(original: [u8], patch: [u8]) -> Vec<u8> fails { Problem } {
     let at: u64 = 0
-    if std.bytes.starts_with(patch, "--- ") {
+    if std.bytes.starts_with(patch, "diff --git ") {
+        git_preamble(patch, mut at)?
+    } else if std.bytes.starts_with(patch, "--- ") {
         label(patch, mut at, "--- ")?
         label(patch, mut at, "+++ ")?
     }
