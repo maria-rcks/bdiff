@@ -1,15 +1,30 @@
 /// One explicit target, one exact edit, no external commands.
 namespace bpatch
 
+/// Removing the optional --dry-run must leave exactly -s FILE.
+fn invocation(args: [std.bytes.Bytes]) -> Option<(u64, bool)> {
+    let dry_run = false
+    let silent = false
+    let file = args.len()
+    for i in 0..args.len() {
+        let arg = args[i].view_of()
+        if !dry_run && arg.eq("--dry-run") { dry_run = true }
+        else if !silent && arg.eq("-s") { silent = true }
+        else if silent && file == args.len() && arg.len() > 0 && arg[0] != '-' { file = i }
+        else { return .None }
+    }
+    if file == args.len() { .None } else { .Some((file, dry_run)) }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.SystemEnv, Os } {
         let args = std.os.args_bytes()
-        if args.len() != 2 || !args[0].view_of().eq("-s") || args[1].len() == 0 || args[1].view_of()[0] == '-' {
-            let _ = Os.write(2, "usage: patch -s FILE < change.patch\n")
+        let .Some((file, dry_run)) = invocation(args) else {
+            let _ = Os.write(2, "usage: patch [--dry-run] -s FILE < change.patch\n")
             return 2
         }
         try {
-            edit(args[1])?
+            edit(args[file], dry_run)?
             0
         } catch {
             Problem.Mismatch => {

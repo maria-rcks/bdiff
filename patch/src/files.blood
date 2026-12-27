@@ -26,6 +26,7 @@ fn terminated(s: [u8]) -> Vec<u8> {
 }
 
 const NOFOLLOW: i32 = 0x20000
+const NOATIME: i32 = 0x40000
 const DIRECTORY: i32 = 0x210000 // O_PATH | O_DIRECTORY
 const AT_SYMLINK_NOFOLLOW: i32 = 0x100
 
@@ -106,6 +107,11 @@ fn save(fd: i32, data: [u8], original: [i64]) -> bool needs { Os } {
     Os.chmod(fd, mode) == 0 && Os.sync(fd) == 0
 }
 
+fn still_current(dir: i32, name: [u8], original: [i64]) -> bool needs { Os } {
+    let now: [i64; 18] = [0; 18]
+    Os.lookup(dir, name, mut now, AT_SYMLINK_NOFOLLOW) == 0 && unchanged(original, now)
+}
+
 fn replace(dir: i32, name: [u8], original: [i64], result: [u8]) needs { Os } fails { Problem } {
     let temp = temp_name()?
     // O_WRONLY | O_CREAT | O_EXCL, initially private. No existing file is truncated.
@@ -113,15 +119,13 @@ fn replace(dir: i32, name: [u8], original: [i64], result: [u8]) needs { Os } fai
     if fd < 0 { fail Problem.Io }
     let saved = save(fd, result, original)
     let closed = Os.close(fd) == 0
-    let now: [i64; 18] = [0; 18]
-    if !saved || !closed || Os.lookup(dir, name, mut now, AT_SYMLINK_NOFOLLOW) != 0 ||
-        !unchanged(original, now) || Os.rename(dir, temp, dir, name) != 0 {
+    if !saved || !closed || !still_current(dir, name, original) || Os.rename(dir, temp, dir, name) != 0 {
         let _ = Os.remove(dir, temp, 0)
         fail Problem.Io
     }
 }
 
-pub fn edit(path: [u8]) needs { Os } fails { Problem } {
+pub fn edit(path: [u8], dry_run: bool) needs { Os } fails { Problem } {
     let (dir, name) = parent(path)?
     let st: [i64; 18] = [0; 18]
     if Os.lookup(dir, name, mut st, AT_SYMLINK_NOFOLLOW) != 0 { fail Problem.Unsafe }
@@ -130,7 +134,9 @@ pub fn edit(path: [u8]) needs { Os } fails { Problem } {
         fail Problem.Unsafe
     }
     if st[6] > LIMIT.to_i64() { fail Problem.TooLarge }
-    let fd = Os.open(dir, name, NOFOLLOW | 0x800, 0) // O_NONBLOCK in case the entry became a pipe
+    let flags = NOFOLLOW | 0x800 // O_NONBLOCK in case the entry became a pipe
+    if dry_run { flags |= NOATIME }
+    let fd = Os.open(dir, name, flags, 0)
     let opened: [i64; 18] = [0; 18]
     if fd < 0 || Os.stat(fd, mut opened) != 0 || !unchanged(st, opened) || Os.attributes(fd, 0, 0) != 0 {
         fail Problem.Unsafe
@@ -139,5 +145,9 @@ pub fn edit(path: [u8]) needs { Os } fails { Problem } {
     if original.len().to_i64() != st[6] { fail Problem.Unsafe }
     let patch = read_all(0)?
     let result = apply(original, patch)?
+    if dry_run {
+        if !still_current(dir, name, st) { fail Problem.Io }
+        return
+    }
     replace(dir, name, st, result)?
 }

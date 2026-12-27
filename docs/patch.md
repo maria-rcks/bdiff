@@ -2,6 +2,7 @@
 
 ```sh
 ./build-patch.sh
+out/patch --dry-run -s src/example.txt < change.patch
 out/patch -s src/example.txt < change.patch
 ```
 
@@ -9,11 +10,17 @@ For bos, build from the repository root with Blood 0.0.22, clang 16 or newer, ll
 
 ## What it accepts
 
-Give exactly `-s` and one existing file. Use `./-name` for a filename starting with a dash. Feed a unified diff on standard input, with or without its pair of file headers. Only the explicit argument selects a file. Header paths never select a destination.
+Give `-s` and one existing file. Add `--dry-run` once to check the edit without saving it. Use `./-name` for a filename starting with a dash. Feed a unified diff on standard input, with or without its pair of file headers. Only the explicit argument selects a file. Header paths never select a destination.
 
 Hunks must apply in order at their stated line numbers, with exact context, deletions, counts and final newlines. Zero-context edits, empty ranges, multiple hunks and the English `\ No newline at end of file` marker work. The file and patch can each be up to 16 MiB and must contain no NUL bytes.
 
 There is no path stripping, offset search, fuzz, reversal, file creation or removal, Git preamble, or multi-file input. Deleting all lines leaves an empty file. A mismatch exits 1. Invalid input, unsafe targets and I/O errors exit 2. Success is silent and exits 0. Errors go to standard error. No backups or rejects are produced.
+
+## Dry runs
+
+`--dry-run` opens the target with Linux `O_NOATIME`, applies all hunks in memory and checks that the target still matches the initial file information. It leaves file contents and metadata alone and creates no temporary files. It cannot test whether a later write, sync or rename will succeed. A real edit checks the file and patch again.
+
+Both modes use the same diagnostics and target checks. A missing target, symlink or directory exits 2 even where GNU patch 2.8 reports a failed or ignored hunk and exits 1.
 
 ## Replacement
 
@@ -23,9 +30,9 @@ The entire edit is checked in memory before a temporary file is created beside t
 
 ## Checks and measurements
 
-Run `uv run --no-project python test/patch.py` after building. Set `ORIGINAL` to an absolute path to `out/diff` to generate the same cases with bdiff. The test compares output, status, file bytes and mode on 36 edits against GNU patch, checks two explicit destinations and exercises 42 refusals including a late hunk mismatch, a short write and a concurrent edit.
+Run `uv run --no-project python test/patch.py` after building. Set `ORIGINAL` to an absolute path to `out/diff` to generate the same cases with bdiff. The test compares 36 dry runs followed by real edits against GNU patch, checks two explicit destinations and exercises 42 refusals including a late hunk mismatch, a short write and a concurrent edit. It checks timestamps and uses Linux inotify to detect even short-lived files during dry runs.
 
-The stripped build measured 132,144 bytes on m64 with clang 19. Timings below are median wall times for 21 verified calls per program after three warmups, alternating order on one low-priority core. Python supplied a GNU diff 3.10 patch through stdin and captured both streams. Startup and file replacement on tmpfs are included. File preparation and result checks are excluded.
+The stripped build with `--dry-run` measured 132,592 bytes on m64 with clang 19, up from 132,144 bytes. The timings below cover real edits on the earlier build at `f71b36e`. They are median wall times for 21 verified calls per program after three warmups, alternating order on one low-priority core. Python supplied a GNU diff 3.10 patch through stdin and captured both streams. Startup and file replacement on tmpfs are included. File preparation and result checks are excluded.
 
 | Original | Hunks | GNU patch 2.8 | out/patch |
 |---|---:|---:|---:|

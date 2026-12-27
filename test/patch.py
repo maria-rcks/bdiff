@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Exact unified edits against GNU patch, plus all-or-nothing failure checks."""
+import ctypes
 import fcntl
 import os
 from pathlib import Path
 import resource
+import select
 import signal
 import stat
 import subprocess
@@ -15,10 +17,36 @@ diff = os.environ.get("ORIGINAL", "/usr/bin/diff")
 env = dict(LC_ALL="C", TZ="UTC0", PATH="")
 
 
-def run(program, target, patch, **kwargs):
-    p = subprocess.run(["patch", "-s", target], executable=program, env=env,
+def run(program, target, patch, dry=False, **kwargs):
+    options = ["--dry-run"] if dry else []
+    p = subprocess.run(["patch", *options, "-s", target], executable=program, env=env,
                        input=patch, capture_output=True, timeout=5, **kwargs)
     return p.returncode, p.stdout, p.stderr
+
+
+def preview(args, data):
+    # Directory snapshots alone would miss a temporary file created and removed.
+    libc = ctypes.CDLL(None)
+    watch = libc.inotify_init1(os.O_CLOEXEC)
+    assert watch >= 0
+    try:
+        for folder in (b".", b"sub"):
+            # Modify, metadata, close after writing, rename, create or delete.
+            assert libc.inotify_add_watch(watch, folder, 0x3ce) >= 0
+        paths = [Path("."), *Path(".").rglob("*")]
+
+        def metadata():
+            return [(s, s.st_atime_ns, s.st_mtime_ns, s.st_ctime_ns)
+                    for s in (path.lstat() for path in paths)]
+
+        before = metadata()
+        p = subprocess.run(["patch", *args], executable=ours, env=env,
+                           input=data, capture_output=True, timeout=5)
+        assert metadata() == before, args
+        assert not select.select([watch], [], [], 0)[0], args
+        return p.returncode, p.stdout, p.stderr
+    finally:
+        os.close(watch)
 
 
 def snapshot():
@@ -60,6 +88,14 @@ def check():
             for program in (gnu, ours):
                 target.write_bytes(before)
                 target.chmod(0o751)
+                if program == gnu:
+                    expected = run(gnu, target, d.stdout, dry=True)
+                    assert expected == (0, b"", b""), expected
+                else:
+                    # A normal read would update atime even on a relatime mount.
+                    os.utime(target, ns=(0, target.stat().st_mtime_ns))
+                    assert preview(["--dry-run", "-s", target], d.stdout) == expected
+                assert target.read_bytes() == before
                 result = run(program, target, d.stdout)
                 assert result == (0, b"", b""), (program, result, d.stdout[:200])
                 assert target.read_bytes() == after and stat.S_IMODE(target.stat().st_mode) == 0o751
@@ -75,6 +111,8 @@ def check():
     for body in (hunk, label + hunk):
         target.write_bytes(b"old\n")
         before = snapshot()
+        assert preview(["-s", "--dry-run", target.resolve()], body) == (0, b"", b"")
+        assert snapshot() == before
         assert run(ours, target.resolve(), body) == (0, b"", b"")
         assert target.read_bytes() == b"new\n"
         after = snapshot()
@@ -82,6 +120,14 @@ def check():
         assert before == after
 
     target.write_bytes(b"old\nkeep\nlast\n")
+    assert preview(["-s", target, "--dry-run"], hunk) == (0, b"", b"")
+    for args in (["--dry-run", "-s"], ["--dry-run", target], ["-s", "--dry-run", "--dry-run", target],
+                 ["-s", target, "--dry-run", victim], ["--dry-run", "-s", "-p1", target]):
+        assert preview(args, label + hunk)[0] == 2, args
+    for data, status in ((hunk + b"@@ -3 +3 @@\n-wrong\n+oops\n", 1), (b"not a patch\n", 2),
+                         (b"@@ -1 +1 @@\n-old\n", 2)):
+        assert run(gnu, target, data, dry=True)[0] == status
+        assert preview(["--dry-run", "-s", target], data)[0] == status
     invalid = [
         b"", b"not a patch\n", b"--- a\n+++ b\n", b"--- a\n" + hunk,
         b"--- /dev/null\n+++ b\n" + hunk, b"--- a\n+++ /dev/null\n" + hunk,
@@ -106,6 +152,8 @@ def check():
         before = snapshot()
         status, stdout, stderr = run(ours, path, data, **kwargs)
         assert status in (1, 2) and not stdout and stderr, (path, data, status, stdout, stderr)
+        if not kwargs:  # A dry run never attempts the deliberately failing write.
+            assert preview(["--dry-run", "-s", path], data) == (status, stdout, stderr)
         assert snapshot() == before, (path, data)
         refusals += 1
 
@@ -128,6 +176,10 @@ def check():
     Path("link").symlink_to(target)
     Path("alias").symlink_to("sub")
     os.mkfifo("pipe")
+    # GNU reports these as ignored hunks. Our target checks return trouble.
+    for path in ("link", "sub", "absent"):
+        assert run(gnu, path, hunk, dry=True)[0] == 1
+        assert preview(["--dry-run", "-s", path], hunk)[0] == 2
     for path in ("link", "alias/file with spaces", "pipe", "sub", "absent", "sub/../other", "-"):
         refuse(path, hunk)
     target.chmod(0o444)
@@ -139,13 +191,14 @@ def check():
     refuse(target, hunk)
     Path("binary").write_bytes(b"old\n\0")
     refuse("binary", hunk)
-    print(successes, "GNU comparisons, 2 explicit-path checks,", refusals, "safe refusals")
+    print(successes, "GNU dry runs followed by edits, 2 explicit-path checks,", refusals, "safe refusals")
 
 
 with tempfile.TemporaryDirectory() as tmp:
     cwd = Path.cwd()
     try:
         os.chdir(tmp)
+        env["TMPDIR"] = os.getcwd()
         check()
     finally:
         os.chdir(cwd)
