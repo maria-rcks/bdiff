@@ -1,0 +1,35 @@
+# Exact single-file patches
+
+```sh
+./build-patch.sh
+out/patch -s src/example.txt < change.patch
+```
+
+For bos, build from the repository root with Blood 0.0.22, clang 16 or newer, lld and musl-dev. Set `MUSL` to the directory containing `crt1.o` and `libc.a` if needed. Package `out/patch` as `patch` alongside `out/diff`. The two builds are independent. The patch executable is static Linux x86-64-v3 with the `blood-tool` note. It has no fallback.
+
+## What it accepts
+
+Give exactly `-s` and one existing file. Use `./-name` for a filename starting with a dash. Feed a unified diff on standard input, with or without its pair of file headers. Only the explicit argument selects a file. Header paths never select a destination.
+
+Hunks must apply in order at their stated line numbers, with exact context, deletions, counts and final newlines. Zero-context edits, empty ranges, multiple hunks and the English `\ No newline at end of file` marker work. The file and patch can each be up to 16 MiB and must contain no NUL bytes.
+
+There is no path stripping, offset search, fuzz, reversal, file creation or removal, Git preamble, or multi-file input. Deleting all lines leaves an empty file. A mismatch exits 1. Invalid input, unsafe targets and I/O errors exit 2. Success is silent and exits 0. Errors go to standard error. No backups or rejects are produced.
+
+## Replacement
+
+Use an ordinary owner-writable file owned by the caller. The command refuses `..` components, symlinks at any level, hard-linked files, special permission bits and extended attributes. The directory must allow a temporary file. The filesystem needs directory-relative operations, extended attribute listing, file sync and atomic rename. The command also uses Linux `getrandom` for the temporary name.
+
+The entire edit is checked in memory before a temporary file is created beside the target. The replacement keeps the group and permission bits. After writing, syncing and closing it, the command checks the target's identity, size, mode, ownership and timestamps again before renaming. Use a trusted directory and serialize writers. Another writer can still race the final check and rename. A crash can leave a temporary file, and the parent directory is not synced.
+
+## Checks and measurements
+
+Run `uv run --no-project python test/patch.py` after building. Set `ORIGINAL` to an absolute path to `out/diff` to generate the same cases with bdiff. The test compares output, status, file bytes and mode on 36 edits against GNU patch, checks two explicit destinations and exercises 42 refusals including a late hunk mismatch, a short write and a concurrent edit.
+
+The stripped build measured 132,144 bytes on m64 with clang 19. Timings below are median wall times for 21 verified calls per program after three warmups, alternating order on one low-priority core. Python supplied a GNU diff 3.10 patch through stdin and captured both streams. Startup and file replacement on tmpfs are included. File preparation and result checks are excluded.
+
+| Original | Hunks | GNU patch 2.8 | out/patch |
+|---|---:|---:|---:|
+| 76 bytes | 1 | 1.24 ms | 0.77 ms |
+| 19,456 bytes | 8 | 1.43 ms | 0.93 ms |
+
+These are small host checks. Storage with a higher sync cost and bos were not measured.

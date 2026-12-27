@@ -20,9 +20,12 @@ Only programs that print the same edit. Blood's own bdiff is ahead when two 100 
 
 ```sh
 ./build.sh        # needs Blood 0.0.22, clang 16 or newer, lld and musl-dev; makes out/diff
+./build-patch.sh  # same tools, builds out/patch independently
 ```
 
-Put it in a folder that comes first on `PATH`, and leave the original in `/usr/bin`.
+Put `diff` in a folder that comes first on `PATH`, and leave the original in `/usr/bin`.
+
+For an exact unified edit to one existing file, use `out/patch -s FILE < change.patch`. This [small patch command](docs/patch.md) checks all hunks before replacing the file. It never calls another patch program.
 
 [In detail](docs/guide.md)
 

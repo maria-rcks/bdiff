@@ -1,0 +1,131 @@
+/// Exact unified edits. Offsets count whole lines consumed on each side.
+namespace bpatch
+
+@derive(Copy)
+pub enum Problem { Malformed, Mismatch, Unsafe, TooLarge, Io }
+
+/// Limit each input independently. Output is bounded by their combined size.
+pub const LIMIT: u64 = 16777216
+
+fn number(header: [u8], mut at: u64) -> u64 fails { Problem } {
+    let start = at
+    let n: u64 = 0
+    while at < header.len() && header[at] >= '0' && header[at] <= '9' {
+        n = n * 10 + (header[at] - '0').to_u64()
+        if n > LIMIT { fail Problem.Malformed }
+        at += 1
+    }
+    if start == at { fail Problem.Malformed }
+    n
+}
+
+fn expect(header: [u8], mut at: u64, text: [u8]) fails { Problem } {
+    if !std.bytes.starts_with(header[at..], text) { fail Problem.Malformed }
+    at += text.len()
+}
+
+struct Span { before: u64, count: u64 }
+
+fn span(header: [u8], mut at: u64) -> Span fails { Problem } {
+    let start = number(header, mut at)?
+    let count: u64 = 1
+    if at < header.len() && header[at] == ',' {
+        at += 1
+        count = number(header, mut at)?
+    }
+    // A zero-length range names the preceding line. Other ranges are one-based.
+    if count != 0 && start == 0 { fail Problem.Malformed }
+    Span { before: if count == 0 { start } else { start - 1 }, count }
+}
+
+fn header(line: [u8]) -> (Span, Span) fails { Problem } {
+    let at: u64 = 0
+    expect(line, mut at, "@@ -")?
+    let old = span(line, mut at)?
+    expect(line, mut at, " +")?
+    let new = span(line, mut at)?
+    expect(line, mut at, " @@")?
+    if at != line.len() && line[at] != ' ' { fail Problem.Malformed }
+    (move old, move new)
+}
+
+fn newline(data: [u8], at: u64) -> u64 fails { Problem } {
+    let end = std.bytes.find_byte(data, at, data.len(), '\n')
+    if end == data.len() { fail Problem.Malformed }
+    end
+}
+
+/// A label is only metadata. Never use it for I/O. Refuse create/delete patches.
+fn label(data: [u8], mut at: u64, prefix: [u8]) fails { Problem } {
+    expect(data, mut at, prefix)?
+    let end = newline(data, at)?
+    let name = data[at..std.bytes.find_byte(data, at, end, '\t')]
+    if name.len() == 0 || name.eq("/dev/null") { fail Problem.Malformed }
+    at = end + 1
+}
+
+fn append(mut out: Vec<u8>, row: [u8]) fails { Problem } {
+    // No line can follow a line marked as missing its final newline.
+    if row.len() > 0 && out.len() > 0 && out[out.len() - 1] != '\n' { fail Problem.Malformed }
+    out.push_bytes(row)
+}
+
+pub fn apply(original: [u8], patch: [u8]) -> Vec<u8> fails { Problem } {
+    let at: u64 = 0
+    if std.bytes.starts_with(patch, "--- ") {
+        label(patch, mut at, "--- ")?
+        label(patch, mut at, "+++ ")?
+    }
+    if at == patch.len() { fail Problem.Malformed }
+    let out: Vec<u8> = []
+    let src: u64 = 0
+    let consumed: u64 = 0
+    let produced: u64 = 0
+    while at < patch.len() {
+        let end = newline(patch, at)?
+        let (old, new) = header(patch[at..end])?
+        at = end + 1
+        if old.before < consumed || new.before != produced + (old.before - consumed) { fail Problem.Malformed }
+        let start = src
+        while consumed < old.before {
+            if src == original.len() { fail Problem.Mismatch }
+            let e = std.bytes.find_byte(original, src, original.len(), '\n')
+            src = if e == original.len() { e } else { e + 1 }
+            consumed += 1
+        }
+        append(mut out, original[start..src])?
+        produced = new.before
+        let changed = false
+        while consumed < old.before + old.count || produced < new.before + new.count {
+            let e = newline(patch, at)?
+            if at == e { fail Problem.Malformed }
+            let kind = patch[at]
+            if kind != ' ' && kind != '-' && kind != '+' { fail Problem.Malformed }
+            if kind != ' ' { changed = true }
+            let from = at + 1
+            at = e + 1
+            let to = at
+            if at < patch.len() && patch[at] == '\\' {
+                expect(patch, mut at, "\\ No newline at end of file\n")?
+                if from == e { fail Problem.Malformed }
+                to = e
+            }
+            let row = patch[from..to]
+            if kind != '+' {
+                if consumed == old.before + old.count { fail Problem.Malformed }
+                if !std.bytes.starts_with(original[src..], row) { fail Problem.Mismatch }
+                src += row.len()
+                if to == e && src != original.len() { fail Problem.Mismatch }
+                consumed += 1
+            }
+            if kind != '-' {
+                if produced == new.before + new.count { fail Problem.Malformed }
+                append(mut out, row)?
+                produced += 1
+            }
+        }
+        if !changed { fail Problem.Malformed }
+    }
+    append(mut out, original[src..])?
+    out
+}

@@ -1,0 +1,37 @@
+/// One explicit target, one exact edit, no external commands.
+namespace bpatch
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, Os } {
+        let args = std.os.args_bytes()
+        if args.len() != 2 || !args[0].view_of().eq("-s") || args[1].len() == 0 || args[1].view_of()[0] == '-' {
+            let _ = Os.write(2, "usage: patch -s FILE < change.patch\n")
+            return 2
+        }
+        try {
+            edit(args[1])?
+            0
+        } catch {
+            Problem.Mismatch => {
+                let _ = Os.write(2, "patch: hunk does not match the original file\n")
+                1
+            }
+            Problem.Malformed => {
+                let _ = Os.write(2, "patch: malformed or unsupported unified diff\n")
+                2
+            }
+            Problem.Unsafe => {
+                let _ = Os.write(2, "patch: cannot safely replace target\n")
+                2
+            }
+            Problem.TooLarge => {
+                let _ = Os.write(2, "patch: input exceeds 16 MiB\n")
+                2
+            }
+            Problem.Io => {
+                let _ = Os.write(2, "patch: cannot read input or save result\n")
+                2
+            }
+        }
+    }
+}

@@ -1,0 +1,143 @@
+/// Linux x86-64. Resolve directories one component at a time and keep the
+/// parent open. All operations on the target and its replacement use that fd.
+namespace bpatch
+
+pub extern service Os {
+    fn open(dir: i32, @ptr path: [u8], flags: i32, mode: i32) -> i32 = "openat";
+    fn close(fd: i32) -> i32 = "close";
+    fn read(fd: i32, mut buf: [u8]) -> i64 = "read";
+    fn write(fd: i32, buf: [u8]) -> i64 = "write";
+    fn stat(fd: i32, @ptr mut data: [i64]) -> i32 = "fstat";
+    fn lookup(dir: i32, @ptr path: [u8], @ptr mut data: [i64], flags: i32) -> i32 = "fstatat";
+    fn attributes(fd: i32, list: u64, len: u64) -> i64 = "flistxattr";
+    fn user() -> u32 = "geteuid";
+    fn group(fd: i32, uid: i32, gid: u32) -> i32 = "fchown";
+    fn chmod(fd: i32, mode: i32) -> i32 = "fchmod";
+    fn sync(fd: i32) -> i32 = "fsync";
+    fn random(mut buf: [u8], flags: i32) -> i64 = "getrandom";
+    fn rename(dir: i32, @ptr temp: [u8], parent: i32, @ptr target: [u8]) -> i32 = "renameat";
+    fn remove(dir: i32, @ptr path: [u8], flags: i32) -> i32 = "unlinkat";
+}
+
+fn terminated(s: [u8]) -> Vec<u8> {
+    let name = s.to_vec()
+    name.push(0)
+    name
+}
+
+const NOFOLLOW: i32 = 0x20000
+const DIRECTORY: i32 = 0x210000 // O_PATH | O_DIRECTORY
+const AT_SYMLINK_NOFOLLOW: i32 = 0x100
+
+/// The remaining descriptors are released on process exit, including on error.
+fn parent(path: [u8]) -> (i32, Vec<u8>) needs { Os } fails { Problem } {
+    let flags = DIRECTORY | NOFOLLOW
+    let dir = Os.open(-100, if path[0] == '/' { "/\0" } else { ".\0" }, flags, 0)
+    if dir < 0 { fail Problem.Unsafe }
+    let at: u64 = 0
+    loop () {
+        let end = std.bytes.find_byte(path, at, path.len(), '/')
+        let part = path[at..end]
+        if part.eq("..") { fail Problem.Unsafe }
+        if end == path.len() {
+            if part.len() == 0 || part.eq(".") { fail Problem.Unsafe }
+            return (dir, terminated(part))
+        }
+        if part.len() != 0 && !part.eq(".") {
+            let next = Os.open(dir, terminated(part), flags, 0)
+            let _ = Os.close(dir)
+            if next < 0 { fail Problem.Unsafe }
+            dir = next
+        }
+        at = end + 1
+        continue()
+    }
+}
+
+fn read_all(fd: i32) -> Vec<u8> needs { Os } fails { Problem } {
+    let buf = Vec.zeroed_u8(16384)
+    let data: Vec<u8> = []
+    loop () {
+        let got = Os.read(fd, mut buf.view_of_mut())
+        if got < 0 { fail Problem.Io }
+        if got == 0 { return move data }
+        let n = got.to_u64()
+        if data.len() + n > LIMIT { fail Problem.TooLarge }
+        if std.bytes.find_byte(buf, 0, n, 0) < n { fail Problem.Malformed }
+        data.push_bytes(buf[..n])
+        continue()
+    }
+}
+
+/// Layout of struct stat as in bdiff. Ignore access time, which our own read can change.
+fn unchanged(before: [i64], now: [i64]) -> bool {
+    for k in [0u64, 1, 2, 3, 4, 6, 11, 12, 13, 14] {
+        if before[k] != now[k] { return false }
+    }
+    true
+}
+
+fn temp_name() -> Vec<u8> needs { Os } fails { Problem } {
+    let bytes = Vec.zeroed_u8(12)
+    if Os.random(mut bytes.view_of_mut(), 0) != 12 { fail Problem.Io }
+    let hex: [u8] = "0123456789abcdef"
+    let name: Vec<u8> = []
+    name.push_bytes(".bpatch-")
+    for b in bytes {
+        name.push(hex[(b >> 4).to_u64()])
+        name.push(hex[(b & 15).to_u64()])
+    }
+    name.push(0)
+    name
+}
+
+fn save(fd: i32, data: [u8], original: [i64]) -> bool needs { Os } {
+    let at: u64 = 0
+    while at < data.len() {
+        let n = Os.write(fd, data[at..])
+        if n <= 0 { return false }
+        at += n.to_u64()
+    }
+    let gid = (original[4] & 0xffffffff).to_u32()
+    let mode = (original[3] & 511).to_i32()
+    let st: [i64; 18] = [0; 18]
+    if Os.stat(fd, mut st) != 0 || Os.attributes(fd, 0, 0) != 0 { return false }
+    if (st[4] & 0xffffffff).to_u32() != gid && Os.group(fd, -1, gid) != 0 { return false }
+    Os.chmod(fd, mode) == 0 && Os.sync(fd) == 0
+}
+
+fn replace(dir: i32, name: [u8], original: [i64], result: [u8]) needs { Os } fails { Problem } {
+    let temp = temp_name()?
+    // O_WRONLY | O_CREAT | O_EXCL, initially private. No existing file is truncated.
+    let fd = Os.open(dir, temp, NOFOLLOW | 0xc1, 384)
+    if fd < 0 { fail Problem.Io }
+    let saved = save(fd, result, original)
+    let closed = Os.close(fd) == 0
+    let now: [i64; 18] = [0; 18]
+    if !saved || !closed || Os.lookup(dir, name, mut now, AT_SYMLINK_NOFOLLOW) != 0 ||
+        !unchanged(original, now) || Os.rename(dir, temp, dir, name) != 0 {
+        let _ = Os.remove(dir, temp, 0)
+        fail Problem.Io
+    }
+}
+
+pub fn edit(path: [u8]) needs { Os } fails { Problem } {
+    let (dir, name) = parent(path)?
+    let st: [i64; 18] = [0; 18]
+    if Os.lookup(dir, name, mut st, AT_SYMLINK_NOFOLLOW) != 0 { fail Problem.Unsafe }
+    // A single, owner-writable regular file without special mode bits.
+    if st[3] & 0xfe00 != 0x8000 || st[3] & 128 == 0 || st[2] != 1 || (st[3] >> 32).to_u32() != Os.user() {
+        fail Problem.Unsafe
+    }
+    if st[6] > LIMIT.to_i64() { fail Problem.TooLarge }
+    let fd = Os.open(dir, name, NOFOLLOW | 0x800, 0) // O_NONBLOCK in case the entry became a pipe
+    let opened: [i64; 18] = [0; 18]
+    if fd < 0 || Os.stat(fd, mut opened) != 0 || !unchanged(st, opened) || Os.attributes(fd, 0, 0) != 0 {
+        fail Problem.Unsafe
+    }
+    let original = read_all(fd)?
+    if original.len().to_i64() != st[6] { fail Problem.Unsafe }
+    let patch = read_all(0)?
+    let result = apply(original, patch)?
+    replace(dir, name, st, result)?
+}
