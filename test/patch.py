@@ -80,6 +80,9 @@ def git_edits(target):
             ("empty", 0o644, b"", b"contents", []),
             ("clear", 0o644, b"contents", b"", []),
         ]
+        quote_cases = ["two words", "two\twords", "é.txt", "á ñ.txt", "á\tñ.txt", 'a"b', "a\\b", "a\nb"]
+        for name in quote_cases:
+            cases.append((name, 0o644, b"old\nkeep\nlast\n", b"new\nkeep\nlast", []))
         patches = []
         for name, mode, before, after, flags in cases:
             source = Path(repo) / name
@@ -88,25 +91,31 @@ def git_edits(target):
             source.chmod(mode)
             git("add", "--", name)
             source.write_bytes(after)
-            data = git("diff", "--no-color", *flags, "--", name)
-            assert data.startswith(b"diff --git ") and b"\nindex " in data
-            patches.append(data)
-            for program in (gnu, ours):
-                target.write_bytes(before)
-                target.chmod(mode)
-                original = snapshot()
-                if program == gnu:
-                    expected = run(gnu, target, data, dry=True)
-                    assert expected == (0, b"", b""), expected
-                else:
-                    assert preview(["--dry-run", "-s", target], data) == expected
-                assert snapshot() == original
-                assert run(program, target, data) == (0, b"", b"")
-                assert target.read_bytes() == after and stat.S_IMODE(target.stat().st_mode) == mode
-                result = snapshot()
-                del original[target], result[target]
-                assert original == result
+            settings = ("true", "false") if name in quote_cases else ("true",)
+            for quote in settings:
+                data = git("-c", "core.quotePath=" + quote, "diff", "--no-color", *flags, "--", name)
+                assert data.startswith(b"diff --git ") and b"\nindex " in data
+                patches.append(data)
+                compare_git_edit(target, data, mode, before, after)
         return patches
+
+
+def compare_git_edit(target, data, mode, before, after):
+    for program in (gnu, ours):
+        target.write_bytes(before)
+        target.chmod(mode)
+        original = snapshot()
+        if program == gnu:
+            expected = run(gnu, target, data, dry=True)
+            assert expected == (0, b"", b""), expected
+        else:
+            assert preview(["--dry-run", "-s", target], data) == expected
+        assert snapshot() == original
+        assert run(program, target, data) == (0, b"", b"")
+        assert target.read_bytes() == after and stat.S_IMODE(target.stat().st_mode) == mode
+        result = snapshot()
+        del original[target], result[target]
+        assert original == result
 
 
 def check():
@@ -218,6 +227,17 @@ def check():
                  b"deleted file mode 100644", b"rename from other\nrename to different",
                  b"copy from other\ncopy to different", b"Binary files a/other and b/other differ"):
         invalid.append(first.replace(index, line))
+
+    quoted = next(data for data in patches if data.startswith(b'diff --git "a/two\\twords"'))
+    invalid.extend([
+        quoted + first, quoted.replace(b'"a/', b'a/', 1), quoted.replace(b'" "b/', b' "b/', 1),
+        quoted.replace(b'"b/two', b'"b/one', 1),
+        quoted.replace(b'--- "a/two', b'--- "a/one'), quoted.replace(b'+++ "b/two', b'+++ "b/one'),
+        quoted.replace(b'words"\n@@', b'words\n@@'),
+    ])
+    for bad in (b"", b"../name", b"/name", b"a//b", b'a"b', b"a\tb", b"end\\",
+                br"\q", br"\000", br"\057", br"\056\056/name", br"\400", br"\3", br"\38x"):
+        invalid.append(quoted.replace(br"two\twords", bad))
 
     refusals = 0
 

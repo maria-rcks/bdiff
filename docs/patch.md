@@ -27,7 +27,9 @@ index 6970fa3..e011e1f 100644
 +++ b/src/example.txt
 ```
 
-All four paths must name the same unquoted relative path after the standard `a/` and `b/` prefixes. Spaces are allowed. Empty components, `.`, `..`, control characters, double quotes and backslashes are refused. The explicit target can have a different name. The paths in the patch are never opened.
+All four paths must use the same spelling and quoting for the relative name after the standard `a/` and `b/` prefixes. The explicit target can have a different name. The paths in the patch are never opened.
+
+Spaces and raw UTF-8 bytes are allowed. In double-quoted names, the parser accepts Git's `\t`, `\n`, `\"`, `\\` and three-digit octal escapes from `\200` to `\377`. This covers UTF-8 names with `core.quotePath` on or off. Other escapes, literal control characters, empty components, `.` and `..` are refused. The parser checks the spelling directly, so an octal escape cannot stand for a dot, slash or NUL.
 
 The index line must give two nonzero object IDs of 4 to 64 lowercase hexadecimal digits and one unchanged regular-file mode, `100644` or `100755`. IDs are checked for syntax only. Exact hunk contents determine whether the edit applies. The target keeps its own permissions.
 
@@ -47,9 +49,9 @@ The entire edit is checked in memory before a temporary file is created beside t
 
 ## Checks and measurements
 
-Run `uv run --no-project python test/patch.py` after building. Set `ORIGINAL` to an absolute path to `out/diff` to generate the same unified diffs with bdiff. The test compares 36 unified diffs and five patches from a disposable Git repository against GNU patch, first as dry runs and then as real edits. It checks explicit destinations and exercises 72 refusals including malformed Git headers, a second patch, a late hunk mismatch, a short write and a concurrent edit. It checks timestamps and uses Linux inotify to detect even short-lived files during dry runs.
+Run `uv run --no-project python test/patch.py` after building. Set `ORIGINAL` to an absolute path to `out/diff` to generate the same unified diffs with bdiff. The test compares 36 unified diffs and 21 patches from a disposable Git repository against GNU patch, first as dry runs and then as real edits. It checks explicit destinations and exercises 93 refusals including malformed Git headers, a second patch, a late hunk mismatch, a short write and a concurrent edit. It checks timestamps and uses Linux inotify to detect even short-lived files during dry runs.
 
-The stripped build with Git headers measured 135,344 bytes on m64 with clang 19, up from 132,592 bytes. The timings below cover real edits on the earlier build at `f71b36e`. They are median wall times for 21 verified calls per program after three warmups, alternating order on one low-priority core. Python supplied a GNU diff 3.10 patch through stdin and captured both streams. Startup and file replacement on tmpfs are included. File preparation and result checks are excluded.
+The stripped build with quoted Git paths measured 135,024 bytes on m64 with clang 19, down from 135,344 bytes. The timings below cover real edits on the earlier build at `f71b36e`. They are median wall times for 21 verified calls per program after three warmups, alternating order on one low-priority core. Python supplied a GNU diff 3.10 patch through stdin and captured both streams. Startup and file replacement on tmpfs are included. File preparation and result checks are excluded.
 
 | Original | Hunks | GNU patch 2.8 | out/patch |
 |---|---:|---:|---:|
