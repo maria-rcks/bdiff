@@ -125,7 +125,35 @@ fn replace(dir: i32, name: [u8], original: [i64], result: [u8]) needs { Os } fai
     }
 }
 
-pub fn edit(path: [u8], dry_run: bool) needs { Os } fails { Problem } {
+/// Check the opened file against the directory entry before reading it. Only
+/// the target needs to be replaceable without losing extended attributes.
+fn read_regular(dir: i32, name: [u8], st: [i64], dry_run: bool, target: bool) -> Vec<u8> needs { Os } fails { Problem } {
+    if st[6] > LIMIT.to_i64() { fail Problem.TooLarge }
+    let flags = NOFOLLOW | 0x800 // O_NONBLOCK in case the entry became a pipe
+    if dry_run { flags |= NOATIME }
+    let fd = Os.open(dir, name, flags, 0)
+    let opened: [i64; 18] = [0; 18]
+    if fd < 0 || Os.stat(fd, mut opened) != 0 || !unchanged(st, opened) || (target && Os.attributes(fd, 0, 0) != 0) {
+        if !target { fail Problem.Io }
+        fail Problem.Unsafe
+    }
+    let data = read_all(fd)?
+    if data.len().to_i64() != st[6] { fail Problem.Io }
+    data
+}
+
+fn read_patch(input: [u8], target: [i64], dry_run: bool) -> Vec<u8> needs { Os } fails { Problem } {
+    if input.len() == 0 { return read_all(0)? }
+    let (dir, name) = try { parent(input)? } catch { _ => { fail Problem.Io } }
+    let st: [i64; 18] = [0; 18]
+    if Os.lookup(dir, name, mut st, AT_SYMLINK_NOFOLLOW) != 0 || st[3] & 0xf000 != 0x8000 ||
+        (st[0] == target[0] && st[1] == target[1]) { fail Problem.Io }
+    let data = read_regular(dir, name, st, dry_run, false)?
+    if !still_current(dir, name, st) { fail Problem.Io }
+    data
+}
+
+pub fn edit(path: [u8], input: [u8], dry_run: bool) needs { Os } fails { Problem } {
     let (dir, name) = parent(path)?
     let st: [i64; 18] = [0; 18]
     if Os.lookup(dir, name, mut st, AT_SYMLINK_NOFOLLOW) != 0 { fail Problem.Unsafe }
@@ -133,17 +161,8 @@ pub fn edit(path: [u8], dry_run: bool) needs { Os } fails { Problem } {
     if st[3] & 0xfe00 != 0x8000 || st[3] & 128 == 0 || st[2] != 1 || (st[3] >> 32).to_u32() != Os.user() {
         fail Problem.Unsafe
     }
-    if st[6] > LIMIT.to_i64() { fail Problem.TooLarge }
-    let flags = NOFOLLOW | 0x800 // O_NONBLOCK in case the entry became a pipe
-    if dry_run { flags |= NOATIME }
-    let fd = Os.open(dir, name, flags, 0)
-    let opened: [i64; 18] = [0; 18]
-    if fd < 0 || Os.stat(fd, mut opened) != 0 || !unchanged(st, opened) || Os.attributes(fd, 0, 0) != 0 {
-        fail Problem.Unsafe
-    }
-    let original = read_all(fd)?
-    if original.len().to_i64() != st[6] { fail Problem.Unsafe }
-    let patch = read_all(0)?
+    let original = read_regular(dir, name, st, dry_run, true)?
+    let patch = read_patch(input, st, dry_run)?
     let result = apply(original, patch)?
     if dry_run {
         if !still_current(dir, name, st) { fail Problem.Io }

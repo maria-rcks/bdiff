@@ -6,11 +6,20 @@ out/patch --dry-run -s src/example.txt < change.patch
 out/patch -s src/example.txt < change.patch
 ```
 
+To read the same patch from a named file, use either spelling below.
+
+```sh
+out/patch --dry-run -s -i change.patch src/example.txt
+out/patch -s --input=change.patch src/example.txt
+```
+
 For bos, build from the repository root with Blood 0.0.22, clang 16 or newer, lld and musl-dev. Set `MUSL` to the directory containing `crt1.o` and `libc.a` if needed. Package `out/patch` as `patch` alongside `out/diff`. The two builds are independent. The patch executable is static Linux x86-64-v3 with the `blood-tool` note. It has no fallback.
 
 ## What it accepts
 
-Give `-s` and one existing file. Add `--dry-run` once to check the edit without saving it. Use `./-name` for a filename starting with a dash. Feed a unified diff on standard input, with or without its pair of file headers. Only the explicit argument selects a file. Header paths never select a destination.
+Give `-s` and one existing target. Add `--dry-run` once to check the edit without saving it. The unified diff may include or omit its pair of file headers. Only the explicit target argument selects the file to edit. Header paths never select a destination.
+
+The patch comes from standard input unless you give one `-i CHANGE` or `--input=CHANGE`. A named input must be a readable regular file distinct from the target. Read-only patches work. Symlinks at any level, `..` components, pipes, duplicate input options and empty names are refused. Use `./-name` for a filename starting with a dash. Omit the input option for stdin. A missing or invalid named input never falls back to stdin.
 
 Hunks must apply in order at their stated line numbers, with exact context, deletions, counts and final newlines. Zero-context edits, empty ranges, multiple hunks and the English `\ No newline at end of file` marker work. The file and patch can each be up to 16 MiB and must contain no NUL bytes.
 
@@ -37,9 +46,9 @@ Binary patches, mode changes, adds, deletes, copies, renames, combined diffs and
 
 ## Dry runs
 
-`--dry-run` opens the target with Linux `O_NOATIME`, applies all hunks in memory and checks that the target still matches the initial file information. It leaves file contents and metadata alone and creates no temporary files. It cannot test whether a later write, sync or rename will succeed. A real edit checks the file and patch again.
+`--dry-run` opens the target and any named input with Linux `O_NOATIME`, applies all hunks in memory and checks that the target still matches the initial file information. It leaves file contents and metadata alone and creates no temporary files. Linux can deny `O_NOATIME` for a readable patch owned by another user. A dry run cannot test whether a later write, sync or rename will succeed. A real edit checks the file and patch again.
 
-Both modes use the same diagnostics and target checks. A missing target, symlink or directory exits 2 even where GNU patch 2.8 reports a failed or ignored hunk and exits 1.
+Both modes use the same diagnostics and target checks. A missing target, symlink or directory exits 2 even where GNU patch 2.8 reports a failed or ignored hunk and exits 1. An empty patch, a symlink as input or repeated input options also exit 2, even where GNU patch accepts them.
 
 ## Replacement
 
@@ -51,7 +60,9 @@ The entire edit is checked in memory before a temporary file is created beside t
 
 Run `uv run --no-project python test/patch.py` after building. Set `ORIGINAL` to an absolute path to `out/diff` to generate the same unified diffs with bdiff. The test compares 36 unified diffs and 21 patches from a disposable Git repository against GNU patch, first as dry runs and then as real edits. It checks explicit destinations and exercises 93 refusals including malformed Git headers, a second patch, a late hunk mismatch, a short write and a concurrent edit. It checks timestamps and uses Linux inotify to detect even short-lived files during dry runs.
 
-The stripped build with quoted Git paths measured 135,024 bytes on m64 with clang 19, down from 135,344 bytes. The timings below cover real edits on the earlier build at `f71b36e`. They are median wall times for 21 verified calls per program after three warmups, alternating order on one low-priority core. Python supplied a GNU diff 3.10 patch through stdin and captured both streams. Startup and file replacement on tmpfs are included. File preparation and result checks are excluded.
+The named-input checks compare both spellings with GNU patch on a Git diff and a two-hunk edit without a final newline. They also cover conflicting stdin, missing and malformed inputs, permissions, ambiguous options and unsafe paths.
+
+The stripped build with named input measured 138,032 bytes on m64 with clang 19, up from 135,024 bytes. The timings below cover real edits on the earlier build at `f71b36e`. They are median wall times for 21 verified calls per program after three warmups, alternating order on one low-priority core. Python supplied a GNU diff 3.10 patch through stdin and captured both streams. Startup and file replacement on tmpfs are included. File preparation and result checks are excluded.
 
 | Original | Hunks | GNU patch 2.8 | out/patch |
 |---|---:|---:|---:|

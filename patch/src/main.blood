@@ -1,30 +1,51 @@
 /// One explicit target, one exact edit, no external commands.
 namespace bpatch
 
-/// Removing the optional --dry-run must leave exactly -s FILE.
-fn invocation(args: [std.bytes.Bytes]) -> Option<(u64, bool)> {
+struct Invocation {
+    file: u64
+    dry_run: bool
+    /// Empty only when no input option was given.
+    input: std.bytes.Bytes
+}
+
+fn invocation(args: [std.bytes.Bytes]) -> Option<Invocation> {
+    let prefix: [u8] = "--input="
     let dry_run = false
     let silent = false
     let file = args.len()
-    for i in 0..args.len() {
+    let input = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < args.len() {
         let arg = args[i].view_of()
+        i += 1
         if !dry_run && arg.eq("--dry-run") { dry_run = true }
         else if !silent && arg.eq("-s") { silent = true }
-        else if silent && file == args.len() && arg.len() > 0 && arg[0] != '-' { file = i }
+        else if arg.eq("-i") || std.bytes.starts_with(arg, prefix) {
+            if input.len() != 0 { return .None }
+            if arg.eq("-i") {
+                if i == args.len() { return .None }
+                input = args[i].clone()
+                i += 1
+            } else {
+                input.push_bytes(arg[prefix.len()..])
+            }
+            if input.len() == 0 || input.view_of()[0] == '-' { return .None }
+        }
+        else if silent && file == args.len() && arg.len() > 0 && arg[0] != '-' { file = i - 1 }
         else { return .None }
     }
-    if file == args.len() { .None } else { .Some((file, dry_run)) }
+    if file == args.len() { .None } else { .Some(Invocation { file, dry_run, input: move input }) }
 }
 
 pub fn main() -> u8 {
     provide { std.sys.SystemEnv, Os } {
         let args = std.os.args_bytes()
-        let .Some((file, dry_run)) = invocation(args) else {
-            let _ = Os.write(2, "usage: patch [--dry-run] -s FILE < change.patch\n")
+        let .Some(call) = invocation(args) else {
+            let _ = Os.write(2, "usage: patch [--dry-run] -s [-i CHANGE | --input=CHANGE] FILE\n")
             return 2
         }
         try {
-            edit(args[file], dry_run)?
+            edit(args[call.file], call.input, call.dry_run)?
             0
         } catch {
             Problem.Mismatch => {

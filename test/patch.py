@@ -17,9 +17,9 @@ diff = os.environ.get("ORIGINAL", "/usr/bin/diff")
 env = dict(LC_ALL="C", TZ="UTC0", PATH="")
 
 
-def run(program, target, patch, dry=False, **kwargs):
+def run(program, target, patch, dry=False, source=(), **kwargs):
     options = ["--dry-run"] if dry else []
-    p = subprocess.run(["patch", *options, "-s", target], executable=program, env=env,
+    p = subprocess.run(["patch", *options, "-s", *source, target], executable=program, env=env,
                        input=patch, capture_output=True, timeout=5, **kwargs)
     return p.returncode, p.stdout, p.stderr
 
@@ -118,6 +118,77 @@ def compare_git_edit(target, data, mode, before, after):
         assert original == result
 
 
+def named_input(target, git_patch):
+    change = Path("sub/change = 1.patch")
+    forms = [("-i", change), ("--input=" + str(change.resolve()),)]
+    old = b"old\nkeep\nlast\n"
+    hunk = b"@@ -1 +1 @@\n-old\n+new\n"
+    edits = [(git_patch, b"new\nkeep\nlast\n"),
+             (hunk + b"@@ -3 +3 @@\n-last\n+end\n\\ No newline at end of file\n", b"new\nkeep\nend")]
+    for data, after in edits:
+        change.write_bytes(data)
+        change.chmod(0o444)
+        for source in forms:
+            for program in (gnu, ours):
+                target.write_bytes(old)
+                target.chmod(0o751)
+                before = snapshot()
+                # The selected file must win over conflicting stdin.
+                if program == gnu:
+                    expected = run(gnu, target, b"garbage\n", dry=True, source=source)
+                    assert expected == (0, b"", b""), expected
+                else:
+                    os.utime(change, ns=(0, change.stat().st_mtime_ns))
+                    assert preview(["--dry-run", "-s", *source, target], b"garbage\n") == expected
+                assert snapshot() == before
+                assert run(program, target, b"garbage\n", source=source) == (0, b"", b"")
+                assert target.read_bytes() == after and stat.S_IMODE(target.stat().st_mode) == 0o751
+                result = snapshot()
+                del before[target], result[target]
+                assert result == before
+        change.chmod(0o600)
+
+    target.write_bytes(old)
+    Path("input-link").symlink_to(change)
+    Path("input-dir").symlink_to("sub")
+    os.mkfifo("input-pipe")
+
+    def refuse(source, status=2, compare=False):
+        # A valid patch on stdin must never rescue an invalid input option.
+        if compare:
+            code, out, err = run(gnu, target, hunk, dry=True, source=source)
+            assert code == status and (out or err), (source, code, out, err)
+        result = run(ours, target, hunk, source=source)
+        assert result[0] == status and not result[1] and result[2], (source, result)
+        assert preview(["--dry-run", "-s", *source, target], hunk) == result
+        assert target.read_bytes() == old and stat.S_IMODE(target.stat().st_mode) == 0o751
+
+    for data, status in [(b"garbage\n", 2), (hunk + b"@@ -3 +3 @@\n-wrong\n+bad\n", 1),
+                         (b"", 2), (hunk + git_patch, 2), (hunk + b"\0", 2)]:
+        change.write_bytes(data)
+        before = snapshot()
+        for source in forms:
+            refuse(source, status, compare=data == b"garbage\n" or status == 1)
+        assert snapshot() == before
+
+    change.write_bytes(git_patch)
+    before = snapshot()
+    for source in (("-i", "missing.patch"), ("--input=missing.patch",), ("-i", "sub")):
+        refuse(source, compare=True)
+    for source in (("-i",), ("-i", ""), ("--input=",), ("-i", "-"), ("-i", "--dry-run"),
+                   (*forms[0], *forms[1]), ("-i", target.resolve()), ("-i", "input-link"),
+                   ("-i", "input-dir/change = 1.patch"), ("-i", "input-pipe"),
+                   ("-i", "sub/../sub/change = 1.patch"), ("-i", change, "other")):
+        refuse(source)
+    if os.geteuid() != 0:
+        change.chmod(0)
+        try:
+            refuse(forms[0], compare=True)
+        finally:
+            change.chmod(0o600)
+    assert snapshot() == before
+
+
 def check():
     target = Path("sub/file with spaces")
     target.parent.mkdir()
@@ -176,6 +247,7 @@ def check():
         assert before == after
 
     patches = git_edits(target)
+    named_input(target, patches[0])
     # The index mode describes the Git entry. The explicit target keeps its own mode.
     target.write_bytes(b"old\nkeep\nlast\n")
     target.chmod(0o751)
