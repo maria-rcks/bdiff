@@ -131,17 +131,19 @@ fn git_preamble(data: [u8], mut at: u64) fails { Problem } {
     expect(data, mut at, "diff --git ")?
     let quoted = at < data.len() && data[at] == '"'
     let quote: [u8] = if quoted { "\"" } else { "" }
-    let separator: [u8] = if quoted { "\" \"b/" } else { " b/" }
+    let separator: [u8] = if quoted { "\" \"" } else { " " }
     expect(data, mut at, quote)?
-    expect(data, mut at, "a/")?
     let end = newline(data, at)?
-    // With identical names the separator is in the middle, even for names containing " b/".
+    // Both spellings have equal width, even with spaces or literal a/ and b/ directories.
     let fixed = separator.len() + quote.len()
     if end - at < fixed + 2 { fail Problem.Malformed }
-    let name = data[at..at + (end - at - fixed) / 2]
-    git_name(name, quoted)?
-    at += name.len()
+    let first = data[at..at + (end - at - fixed) / 2]
+    at += first.len()
     expect(data, mut at, separator)?
+    let prefixed = std.bytes.starts_with(first, "a/") && std.bytes.starts_with(data[at..], "b/")
+    let name = if prefixed { first[2..] } else { first }
+    git_name(name, quoted)?
+    if prefixed { at += 2 }
     expect(data, mut at, name)?
     expect(data, mut at, quote)?
     expect(data, mut at, "\nindex ")?
@@ -155,7 +157,7 @@ fn git_preamble(data: [u8], mut at: u64) fails { Problem } {
     for side in 0..2 {
         expect(data, mut at, if side == 0 { "--- " } else { "+++ " })?
         expect(data, mut at, quote)?
-        expect(data, mut at, if side == 0 { "a/" } else { "b/" })?
+        if prefixed { expect(data, mut at, if side == 0 { "a/" } else { "b/" })? }
         expect(data, mut at, name)?
         expect(data, mut at, quote)?
         if at < data.len() && data[at] == '\t' { at += 1 }

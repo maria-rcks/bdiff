@@ -2,6 +2,7 @@
 """Exact unified edits against GNU patch, plus replacement and refusal checks."""
 import ctypes
 import fcntl
+from itertools import product
 import os
 from pathlib import Path
 import resource
@@ -109,11 +110,14 @@ def git_edits(target):
             ("bin/task", 0o755, b"one\ntwo\nthree\n", b"one\nthree", ["-U0", "--abbrev=4"]),
             ("empty", 0o644, b"", b"contents", []),
             ("clear", 0o644, b"contents", b"", []),
+            ("a/sub name", 0o644, b"old\n", b"new\n", []),
+            ("b/tab\tname", 0o644, b"old\n", b"new\n", []),
         ]
         quote_cases = ["two words", "two\twords", "é.txt", "á ñ.txt", "á\tñ.txt", 'a"b', "a\\b", "a\nb"]
         for name in quote_cases:
             cases.append((name, 0o644, b"old\nkeep\nlast\n", b"new\nkeep\nlast", []))
         patches = []
+        plain = []
         for name, mode, before, after, flags in cases:
             source = Path(repo) / name
             source.parent.mkdir(parents=True, exist_ok=True)
@@ -123,11 +127,12 @@ def git_edits(target):
             source.write_bytes(after)
             settings = ("true", "false") if name in quote_cases else ("true",)
             for quote in settings:
-                data = git("-c", "core.quotePath=" + quote, "diff", "--no-color", *flags, "--", name)
-                assert data.startswith(b"diff --git ") and b"\nindex " in data
-                patches.append(data)
-                compare_edit(target, data, mode, before, after)
-        return patches
+                for options, results in [((), patches), (("--no-prefix",), plain)]:
+                    data = git("-c", "core.quotePath=" + quote, "diff", "--no-color", *options, *flags, "--", name)
+                    assert data.startswith(b"diff --git ") and b"\nindex " in data
+                    results.append(data)
+                    compare_edit(target, data, mode, before, after)
+        return patches, plain
 
 
 def compare_edit(target, data, mode, before, after, source=()):
@@ -307,7 +312,7 @@ def check():
         del before[target], after[target]
         assert before == after
 
-    patches = git_edits(target)
+    patches, plain = git_edits(target)
     crlf_edits(target, patches[0])
     named_input(target, patches[0])
     # The index mode describes the Git entry. The explicit target keeps its own mode.
@@ -341,6 +346,19 @@ def check():
         hunk + b"\0", b"@@ -1 +1 @@\n-old\n+bad\0data\n",
     ]
     first = patches[0]
+    bare = plain[0]
+    assert bare.startswith(b"diff --git other other\n") and b"\n--- other\n+++ other\n" in bare
+    # Every mixture of prefixed and bare names must fail before replacement.
+    for names in product((b"other", b"a/other"), (b"other", b"b/other"), repeat=2):
+        mixed = bare.replace(b"other", b"%s") % names
+        if mixed not in (first, bare):
+            invalid.append(mixed)
+    for bad in (b"", b"/dev/null", b"../other", b"./other", b"dir//other", b"dir/../other"):
+        invalid.append(bare.replace(b"other", bad))
+    invalid.extend([
+        bare.replace(b"other other", b"other wrong"), bare.replace(b"+++ other", b"+++ wrong"),
+        bare.replace(b"-old", b"-bad"), bare + first,
+    ])
     wire = (b"--- old\n+++ new\n" + hunk).replace(b"\n", b"\r\n")
     lines = wire.splitlines(keepends=True)
     for i, line in enumerate(lines):
@@ -377,9 +395,12 @@ def check():
                  b"deleted file mode 100644", b"rename from other\nrename to different",
                  b"copy from other\ncopy to different", b"Binary files a/other and b/other differ"):
         invalid.append(first.replace(index, line))
+        invalid.append(bare.replace(index, line))
 
     quoted = next(data for data in patches if data.startswith(b'diff --git "a/two\\twords"'))
+    unprefixed = plain[patches.index(quoted)]
     invalid.extend([
+        unprefixed.replace(b'+++ "two', b'+++ "b/two'),
         quoted + first, quoted.replace(b'"a/', b'a/', 1), quoted.replace(b'" "b/', b' "b/', 1),
         quoted.replace(b'"b/two', b'"b/one', 1),
         quoted.replace(b'--- "a/two', b'--- "a/one'), quoted.replace(b'+++ "b/two', b'+++ "b/one'),
@@ -388,6 +409,7 @@ def check():
     for bad in (b"", b"../name", b"/name", b"a//b", b'a"b', b"a\tb", b"end\\",
                 br"\q", br"\000", br"\057", br"\056\056/name", br"\400", br"\3", br"\38x"):
         invalid.append(quoted.replace(br"two\twords", bad))
+        invalid.append(unprefixed.replace(br"two\twords", bad))
 
     refusals = 0
 
@@ -439,7 +461,7 @@ def check():
     refuse(target, hunk)
     Path("binary").write_bytes(b"old\n\0")
     refuse("binary", hunk)
-    print(successes, "unified,", final_markers, "markers at EOF and", len(patches), "Git comparisons, 2 explicit-path checks,",
+    print(successes, "unified,", final_markers, "markers at EOF and", len(patches) + len(plain), "Git comparisons, 2 explicit-path checks,",
           refusals, "safe refusals")
 
 
