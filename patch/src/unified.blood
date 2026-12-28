@@ -7,6 +7,25 @@ pub enum Problem { Malformed, Mismatch, Unsafe, TooLarge, Io }
 /// Limit each input independently. Output is bounded by their combined size.
 pub const LIMIT: u64 = 16777216
 
+/// Only a file header can establish CRLF for the whole patch. Remove one
+/// CR per line in place, leaving any preceding CR as part of the file data.
+pub fn normalize_crlf(mut patch: Vec<u8>) fails { Problem } {
+    if !std.bytes.starts_with(patch, "--- ") && !std.bytes.starts_with(patch, "diff --git ") { return }
+    let first = newline(patch, 0)?
+    if patch[first - 1] != '\r' { return }
+    let to: u64 = 0
+    for i in 0..patch.len() {
+        let c = patch[i]
+        if c == '\n' {
+            if to == 0 || patch[to - 1] != '\r' { fail Problem.Malformed }
+            to -= 1
+        }
+        patch[to] = c
+        to += 1
+    }
+    patch.truncate(to)
+}
+
 fn number(header: [u8], mut at: u64) -> u64 fails { Problem } {
     let start = at
     let n: u64 = 0
@@ -39,6 +58,7 @@ fn span(header: [u8], mut at: u64) -> Span fails { Problem } {
 }
 
 fn header(line: [u8]) -> (Span, Span) fails { Problem } {
+    if line.len() > 0 && line[line.len() - 1] == '\r' { fail Problem.Malformed }
     let at: u64 = 0
     expect(line, mut at, "@@ -")?
     let old = span(line, mut at)?
@@ -60,7 +80,7 @@ fn label(data: [u8], mut at: u64, prefix: [u8]) fails { Problem } {
     expect(data, mut at, prefix)?
     let end = newline(data, at)?
     let name = data[at..std.bytes.find_byte(data, at, end, '\t')]
-    if name.len() == 0 || name.eq("/dev/null") { fail Problem.Malformed }
+    if name.len() == 0 || name.eq("/dev/null") || data[end - 1] == '\r' { fail Problem.Malformed }
     at = end + 1
 }
 

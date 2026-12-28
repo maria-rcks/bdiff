@@ -163,6 +163,7 @@ pub fn edit(path: [u8], input: [u8], dry_run: bool) needs { Os } fails { Problem
     }
     let original = read_regular(dir, name, st, dry_run, true)?
     let patch = read_patch(input, st, dry_run)?
+    normalize_crlf(mut patch)?
     let result = apply(original, patch)?
     if dry_run {
         if !still_current(dir, name, st) { fail Problem.Io }

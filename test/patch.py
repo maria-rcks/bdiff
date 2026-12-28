@@ -101,22 +101,44 @@ def git_edits(target):
         return patches
 
 
-def compare_edit(target, data, mode, before, after):
+def compare_edit(target, data, mode, before, after, source=()):
     for program in (gnu, ours):
         target.write_bytes(before)
         target.chmod(mode)
         original = snapshot()
         if program == gnu:
-            expected = run(gnu, target, data, dry=True)
+            expected = run(gnu, target, data, dry=True, source=source)
             assert expected == (0, b"", b""), expected
         else:
-            assert preview(["--dry-run", "-s", target], data) == expected
+            assert preview(["--dry-run", "-s", *source, target], data) == expected
         assert snapshot() == original
-        assert run(program, target, data) == (0, b"", b"")
+        assert run(program, target, data, source=source) == (0, b"", b"")
         assert target.read_bytes() == after and stat.S_IMODE(target.stat().st_mode) == mode
         result = snapshot()
         del original[target], result[target]
         assert original == result
+
+
+def crlf_edits(target, git_patch):
+    labels = b"--- old\n+++ new\n"
+    old = b"old\nkeep\nlast\n"
+    hunk = b"@@ -1 +1 @@\n-old\n+new\n"
+    no_lf = b"@@ -1 +1 @@\n-old\n" + marker + b"\n+new\n" + marker
+    cases = [
+        (old, b"new\nkeep\nlast\n", git_patch),
+        (b"old\n", b"new\n", labels + hunk),
+        (b"old\r\n", b"new\r\n", labels + b"@@ -1 +1 @@\n-old\r\n+new\r\n"),
+        (b"old\r\nkeep\n", b"new\r\nkeep\n", labels + b"@@ -1,2 +1,2 @@\n-old\r\n+new\r\n keep\n"),
+        (b"old\n", b"new", labels + hunk + marker + b"\n"),
+        (b"old", b"new", labels + no_lf),
+    ]
+    change = Path("wire.patch")
+    for before, after, patch in cases:
+        # Convert the entire diff, including any LF already preceded by a file's CR.
+        wire = patch.replace(b"\n", b"\r\n")
+        compare_edit(target, wire, 0o751, before, after)
+        change.write_bytes(wire)
+        compare_edit(target, b"garbage\n", 0o751, before, after, ("-i", change))
 
 
 def named_input(target, git_patch):
@@ -166,6 +188,7 @@ def named_input(target, git_patch):
         assert target.read_bytes() == old and stat.S_IMODE(target.stat().st_mode) == 0o751
 
     for data, status in [(b"garbage\n", 2), (hunk + b"@@ -3 +3 @@\n-wrong\n+bad\n", 1),
+                         (b"--- old\r\n+++ new\r\n" + hunk, 2),
                          (b"", 2), (hunk + git_patch, 2), (hunk + b"\0", 2)]:
         change.write_bytes(data)
         before = snapshot()
@@ -254,6 +277,7 @@ def check():
         assert before == after
 
     patches = git_edits(target)
+    crlf_edits(target, patches[0])
     named_input(target, patches[0])
     # The index mode describes the Git entry. The explicit target keeps its own mode.
     target.write_bytes(b"old\nkeep\nlast\n")
@@ -286,6 +310,16 @@ def check():
         hunk + b"\0", b"@@ -1 +1 @@\n-old\n+bad\0data\n",
     ]
     first = patches[0]
+    wire = (b"--- old\n+++ new\n" + hunk).replace(b"\n", b"\r\n")
+    lines = wire.splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        # One bare LF anywhere in the transported patch is ambiguous.
+        invalid.append(b"".join(lines[:i] + [line[:-2] + b"\n"] + lines[i + 1:]))
+    invalid.extend([
+        wire + wire, wire.replace(b"--- old", b"--- /dev/null"),
+        wire.replace(b"+++ new", b"+++ /dev/null"), wire + marker + b"\n",
+        hunk.replace(b"\n", b"\r\n"), wire.replace(b"-old\r\n", b"-old\r\r\n"),
+    ])
     last = b"@@ -3 +3 @@\n-last\n+new\n"
     invalid.extend([
         last + marker[:-1], last + marker + b" ", last + marker + hunk,
@@ -338,6 +372,10 @@ def check():
 
     for body in invalid:
         refuse(target, body)
+    # Do not retry with the transport CR as file content if exact matching failed.
+    target.write_bytes(b"old\r\n")
+    refuse(target, wire)
+    target.write_bytes(b"old\nkeep\nlast\n")
     refuse(target, hunk, preexec_fn=limit_write)
     # More than a pipeful ensures patch has read the target. Hold EOF until
     # another writer has changed it, then check the newer contents survive.
