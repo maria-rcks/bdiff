@@ -127,6 +127,10 @@ with tempfile.TemporaryDirectory() as tmp:
         ("--brief", "--initial-tab", "binary", "empty"),
         ("--initial-tab", "-qrs", "left", "right"),
         ("-qtT", "gap", "filled"),
+        ("-qt", "--tabsize=4", "old.txt", "new.txt"),
+        ("--tabsize", "1", "-Tqs", "left/same", "right/same"),
+        ("--brief", "--tabsize=8", "binary", "empty"),
+        ("--tabsize=4", "-qtT", "--tabsize", "04", "-rs", "left", "right"),
         ("-qy", "--color=always", "--suppress-blank-empty", "-tT", "-", "gap"),
         ("-qnT", "--color=always", "-", "stdin-copy"),
     ])
@@ -289,6 +293,9 @@ with tempfile.TemporaryDirectory() as tmp:
                     results.append((p.returncode, p.stdout, p.stderr, stream.read()))
             assert results[0] == results[1], args
     stdin_cases = [
+        ((root / "old.txt").read_bytes().expandtabs(4), ("-qt", "--tabsize=4", "-", "old.txt")),
+        (b"stdin\n", ("-qTs", "--tabsize", "4", "stdin-copy", "-")),
+        (b"main\0src", ("--tabsize=999999999", "-qs", "-", "binary")),
         (b"stdin\t\n", ("-qtT", "-", "stdin-copy")),
         (b"stdin\t\n", ("-Tqsw", "stdin-copy", "-")),
         (b"main\0src", ("-qTs", "-", "binary")),
@@ -345,8 +352,11 @@ with tempfile.TemporaryDirectory() as tmp:
         for option in ("-p", "-u", "-t", "--palette=ad=33", suppress + "=yes"):
             assert run(ours, form, suppress, option, "-", "new.txt") == (97, b"", b""), (form, option)
         assert run(ours, form, "--color=bad", "-", "new.txt") == (97, b"", b""), form
-    for opts in (("-t",), ("--expand-tabs",), ("-ts",), ("-tLq",), ("-qt", "--tabsize=4"),
-                 ("-T",), ("--initial-tab",), ("-Ts",), ("-TLq",), ("-qT", "--tabsize=4"),
+    for opts in (("-t",), ("--expand-tabs",), ("-ts",), ("-tLq",), ("-t", "--tabsize=4"),
+                 ("-T",), ("--initial-tab",), ("-Ts",), ("-TLq",), ("-T", "--tabsize=4"),
+                 ("--tabsize=4",), ("-qt", "--tabsize=0"), ("-qT", "--tabsize="),
+                 ("-q", "--tabsize", "-1"), ("-q", "--tabsize=4x"), ("-q", "--tabsize=1000000000"),
+                 ("-qt", "--tabsize=4", "--tabsize", "8"), ("-qE", "--tabsize=4"),
                  ("-q", "--initial-tab=yes"), ("-q", "--initial"),
                  ("-qt", "-E"), ("-q", "--expand-tabs=yes"), ("-q", "--expand")):
         assert run(ours, *opts, "-", "new.txt") == (97, b"", b""), opts
