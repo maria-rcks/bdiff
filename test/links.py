@@ -99,6 +99,15 @@ with tempfile.TemporaryDirectory() as tmp:
     calls.extend([("-sp", "old.c", "old.c"), ("-pq", "old.c", "new.c"),
                   ("-p", "-Lold", "-Lnew", "-", "new.c"),
                   ("--show-c-function", "-Lold", "-Lnew", "old.c", "-")])
+    for horizon in (("--horizon-lines=0",), ("--horizon-lines", "0")):
+        calls.extend([
+            ("-u", *horizon, "old.c", "new.c"),
+            (*horizon, "-p", "old.c", "new.c"),
+            ("-up", *horizon, "-Lold", "-Lnew", "-", "new.c"),
+            ("-u", "-Lold", "-Lnew", *horizon, "old.c", "-"),
+            ("-r", *horizon, "left", "right"),
+        ])
+    calls.append(("-U1", "--horizon-lines=00", "--horizon-lines", "0", "old.c", "new.c"))
     calls.extend((*args, "left", "right") for args in starts)
     excludes = [
         ("-X", "patterns"), ("-ruXpatterns",), ("-rN", "--exclude-from=patterns"),
@@ -171,6 +180,11 @@ with tempfile.TemporaryDirectory() as tmp:
         want, got = (run(program, *args) for program in (theirs, ours))
         assert want == got, (args, want, got)
     # The guard only returns 97 if it receives the original pipe contents.
+    for opts in (("--horizon-lines=1",), ("--horizon-lines", "-1"), ("--horizon-lines=",),
+                 ("--horizon-lines=bad",), ("--horizon-lines=0", "--horizon-lines", "1"),
+                 ("--horizon-lines=2", "--horizon-lines=0")):
+        assert run(ours, "-u", *opts, "-", "new.c") == (97, b"", b""), opts
+    assert run(ours, "-", "new.c", "--horizon-lines") == (97, b"", b"")
     for style in ("--normal", "-e", "-n", "-y", "-uc", "--color=always"):
         assert run(ours, "-p", style, "-", "new.c") == (97, b"", b""), style
     assert run(ours, "-p", "-", "new.c", locale="C.UTF-8") == (97, b"", b"")

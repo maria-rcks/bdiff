@@ -29,6 +29,8 @@ Put it in a folder that comes first on `PATH`. The original has to stay at `/usr
 
 `diff -p old.c new.c` shows the preceding C function in each hunk header when it finds one. With no explicit format, `-p` (`--show-c-function`) selects a context diff with three lines of context. Use `-up` for unified output.
 
+`--horizon-lines=0` and `--horizon-lines 0` keep the default comparison and leave the number of displayed context lines unchanged.
+
 `diff -u --from-file=OLD NEW` and `diff -u --to-file=NEW OLD` both compare files in the same order as `diff -u OLD NEW`. Either option also accepts the name as a separate argument. Repeating an option requires the same spelling of the name each time.
 
 Use regular files or `-` for standard input. For example, `diff -u --from-file=original -` shows what changed from the original file to the text on stdin. In `diff -u --to-file=original -` the comparison goes the other way.
@@ -49,6 +51,7 @@ A call goes there as a whole or not at all, and before anything is printed or re
 - `--from-file` or `--to-file` with zero or multiple positional operands, missing paths, symlinks, directories or other nonregular named files, and calls that mix both options
 - `-X` with stdin as a pattern file or operand, unreadable files, symlinks, nonregular files, more than 64 KiB of pattern files in total, or patterns outside printable ASCII after trimming
 - `-S` outside byte order or with conflicting starting names
+- `--horizon-lines` with a nonzero value
 - `-B` with `-y`, `-p` with an explicit format other than context or unified, `--color` with other forms than normal and `-u`, and `--color=auto` on a terminal
 - exclude patterns with `[`, `\` or `/`, and options with quotes or letters outside of ASCII
 - languages other than English, locales with another order than bytes or English, and with `-u` or `-c` time zones written out with summer time, such as `CET-1CEST,M3.5.0,M10.5.0/3`
