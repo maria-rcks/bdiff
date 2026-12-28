@@ -330,22 +330,29 @@ fn same_lines(mut out: std.bytes.Bytes, a: [u8], x: Lines, from: u64, to: u64, s
     if stop < to { line(mut out, a, x, stop, " ", "", false) }
 }
 
-/// `3` or `3,5` as a context diff has it.
-fn context_range(mut out: std.bytes.Bytes, from: u64, to: u64) {
+/// The range heading for one half of a context diff.
+fn context_range(mut out: std.bytes.Bytes, from: u64, to: u64, old: bool, color: bool) {
+    colored(mut out, color, CYAN)
+    out.push_str(if old { "*** " } else { "--- " })
     if to > from + 1 {
         out.push_u64(from + 1)
         out.push_byte(',')
     }
     out.push_u64(to)
+    out.push_str(if old { " ****" } else { " ----" })
+    colored(mut out, color, PLAIN)
+    out.push_byte('\n')
 }
 
-pub fn context(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], around: u64, mut f: Function, functions: bool, suppress_blank_empty: bool) {
+pub fn context(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], around: u64, mut f: Function, functions: bool, color: bool, suppress_blank_empty: bool) {
+    // GNU colors the whole half, including its unchanged lines.
+    let old: [u8] = if color { RED } else { "" }
+    let new: [u8] = if color { GREEN } else { "" }
     for k in blocks(x, y, list, around) {
         out.push_str("***************")
         if functions { function_line(mut out, a, x.starts[k.a_from].to_u64(), mut f) }
-        out.push_str("\n*** ")
-        context_range(mut out, x.number(k.a_from), x.number(k.a_to))
-        out.push_str(" ****\n")
+        out.push_byte('\n')
+        context_range(mut out, x.number(k.a_from), x.number(k.a_to), true, color)
         let goes = false
         let comes = false
         for c in list[k.from..k.to] {
@@ -355,25 +362,23 @@ pub fn context(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, l
         if goes {
             let i = k.a_from
             for c in list[k.from..k.to] {
-                for z in i..c.a_from { line(mut out, a, x, z, "  ", "", suppress_blank_empty) }
+                for z in i..c.a_from { line(mut out, a, x, z, "  ", old, suppress_blank_empty) }
                 let mark: [u8] = if c.b_from < c.b_to { "! " } else { "- " }
-                for z in c.a_from..c.a_to { line(mut out, a, x, z, mark, "", suppress_blank_empty) }
+                for z in c.a_from..c.a_to { line(mut out, a, x, z, mark, old, suppress_blank_empty) }
                 i = c.a_to
             }
-            for z in i..k.a_to { line(mut out, a, x, z, "  ", "", suppress_blank_empty) }
+            for z in i..k.a_to { line(mut out, a, x, z, "  ", old, suppress_blank_empty) }
         }
-        out.push_str("--- ")
-        context_range(mut out, y.number(k.b_from), y.number(k.b_to))
-        out.push_str(" ----\n")
+        context_range(mut out, y.number(k.b_from), y.number(k.b_to), false, color)
         if comes {
             let i = k.b_from
             for c in list[k.from..k.to] {
-                for z in i..c.b_from { line(mut out, b, y, z, "  ", "", suppress_blank_empty) }
+                for z in i..c.b_from { line(mut out, b, y, z, "  ", new, suppress_blank_empty) }
                 let mark: [u8] = if c.a_from < c.a_to { "! " } else { "+ " }
-                for z in c.b_from..c.b_to { line(mut out, b, y, z, mark, "", suppress_blank_empty) }
+                for z in c.b_from..c.b_to { line(mut out, b, y, z, mark, new, suppress_blank_empty) }
                 i = c.b_to
             }
-            for z in i..k.b_to { line(mut out, b, y, z, "  ", "", suppress_blank_empty) }
+            for z in i..k.b_to { line(mut out, b, y, z, "  ", new, suppress_blank_empty) }
         }
     }
 }

@@ -55,7 +55,7 @@ A call goes there as a whole or not at all, and before anything is printed or re
 - `-S` outside byte order or with conflicting starting names
 - `--horizon-lines` with a nonzero value
 - `--suppress-blank-empty` with formats other than normal, unified and context
-- `-B` with `-y`, `-p` with an explicit format other than context or unified, `--color` with other forms than normal and `-u`, and `--color=auto` on a terminal
+- `-B` with `-y`, `-p` with an explicit format other than context or unified, `--color=always` with formats other than normal, unified and context, and `--color=auto` on a terminal
 - exclude patterns with `[`, `\` or `/`, and options with quotes or letters outside of ASCII
 - languages other than English, locales with another order than bytes or English, and with `-u` or `-c` time zones written out with summer time, such as `CET-1CEST,M3.5.0,M10.5.0/3`
 - in a UTF-8 locale `-y` and `-p` with folders and pipes, and with files where a letter outside of ASCII matters
