@@ -27,6 +27,8 @@ Put it in a folder that comes first on `PATH`. The original has to stay at `/usr
 - **What to ignore:** `-w`, `-b`, `-Z`, `-i`, `-B`, `--strip-trailing-cr`
 - **The rest:** `-a`, `-d`, `-p`, `--label`, `--color`, standard input, pipes, binary files, missing last line feeds
 
+`diff -u --from-file=BASE FILE` compares two regular files in the same order as `diff -u BASE FILE`. You can also give the base as a separate argument. Repeating `--from-file` requires the same spelling each time.
+
 `diff -ru --no-dereference old new` compares symbolic links by their stored targets. It prints unified hunks for regular files and reports changed links in words. Applying the patch leaves the links alone. With `-N`, a link missing on one side gives an error and exit status 2, just as in GNU diff 3.10.
 
 `LC_ALL=C diff -r -S main old new` skips top-level names that sort before `main` on either side. If `main` is absent, comparison starts with the next name. Inside each selected subfolder, all names are eligible. Exclusions still apply at every level.
@@ -37,7 +39,8 @@ Put it in a folder that comes first on `PATH`. The original has to stay at `/usr
 
 A call goes there as a whole or not at all, and before anything is printed or read from a pipe:
 
-- all other options, such as `-I`, `-F`, `-D`, `-E`, `-t`, `-T`, `-l`, `--from-file` and the `--*-format` ones, abbreviated long options, wrong calls, `--help` and `--version`
+- all other options, such as `-I`, `-F`, `-D`, `-E`, `-t`, `-T`, `-l`, `--to-file` and the `--*-format` ones, abbreviated long options, wrong calls, `--help` and `--version`
+- `--from-file` with zero or multiple targets, stdin, missing paths, symlinks, directories or other nonregular files
 - `-X` with stdin as a pattern file or operand, unreadable files, symlinks, nonregular files, more than 64 KiB of pattern files in total, or patterns outside printable ASCII after trimming
 - `-S` outside byte order or with conflicting starting names
 - `-B` with `-y`, `-p` without `-u` or `-c`, `--color` with other forms than normal and `-u`, and `--color=auto` on a terminal
@@ -72,7 +75,7 @@ test/real.py https://github.com/nginx/nginx.git 20000 -- -u
 test/small.py 6 3              # all pairs of files with up to 6 lines of 3 kinds
 test/hard.sh                   # files made to break the short way for mostly equal files
 test/streams.sh                # pipes, permissions, files being written to, and what can stand in the original's place
-test/links.py                  # symbolic links, loops, starting names, exclude files and early handover
+test/links.py                  # symbolic links, loops, starting names, exclude files, --from-file and early handover
 test/frequent.py               # the probes behind one of the rules
 ```
 

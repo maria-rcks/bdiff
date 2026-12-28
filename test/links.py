@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare link and directory options with GNU diff and check early handover."""
+"""Compare file and directory options with GNU diff and check early handover."""
 import os
 from pathlib import Path
 import subprocess
@@ -53,6 +53,8 @@ with tempfile.TemporaryDirectory() as tmp:
         (folder / "same").write_text("same\n")
     (root / "left/one").write_text("left\n")
     (root / "right/two").write_text("right\n")
+    os.utime(root / "left/main", ns=(0, 1716355000123456789))
+    os.utime(root / "right/main", ns=(0, 1726355000987654321))
     (root / "patterns").write_bytes(b"\nmain*\n\n?\t\r\n  \ndeep")
     (root / "skip list").write_bytes(b"one\n two\nsame \n")
     (root / "empty").write_bytes(b"")
@@ -93,6 +95,17 @@ with tempfile.TemporaryDirectory() as tmp:
     calls.extend((*args, "left", "right") for args in excludes)
     calls.append(("--no-dereference", "-rXpatterns", "a", "b"))
     calls.extend([("-rSsrc", "a", "b"), ("-Szz", "-", "left/main"), ("-Szz", "left", "right/main")])
+    calls.extend([
+        ("--from-file=left/main", "right/main"),
+        ("-u", "--from-file", "left/main", "right/main"),
+        ("-u", "--from-file=left/main", "-L", "old", "--label=new", "right/main"),
+        ("-u", "--label=old", "--from-file=left/main", "right/main"),
+        ("-q", "right/main", "--from-file=left/main"),
+        ("-s", "--from-file=left/same", "right/same"),
+        ("-u", "--from-file=left/main", "left/main"),
+        ("-u", "--from-file=skip list", "--", "empty"),
+        ("--from-file=left/main", "--from-file", "left/main", "right/main"),
+    ])
     for args in calls:
         want, got = (run(program, *args) for program in (theirs, ours))
         assert want == got, (args, want, got)
@@ -105,11 +118,20 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run(ours, "-Xpatterns", "--exclude-from=-", "left", "right") == (97, b"", b"")
     assert run(ours, "-Xlimit", "-Xpatterns", "left", "right") == (97, b"", b"")
     assert run(ours, "-Xpatterns", "-", "left/main") == (97, b"", b"")
+    for path in ("-", "pipe", "missing", "alias", "left"):
+        assert run(ours, "--from-file=left/main", path) == (97, b"", b""), path
+        assert run(ours, "--from-file", path, "right/main") == (97, b"", b""), path
+    for rest in ((), ("right/main", "-"), ("right/main", "left/same"),
+                 ("--from-file=./left/main", "right/main"), ("--to-file=right/main", "left/same")):
+        assert run(ours, "--from-file=left/main", *rest) == (97, b"", b""), rest
     if os.geteuid() != 0:
         mode = (root / "patterns").stat().st_mode
         (root / "patterns").chmod(0)
         try:
             assert run(ours, "-Xpatterns", "left", "right") == (97, b"", b"")
+            args = ("--from-file=patterns", "left/main")
+            want = run(theirs, *args)
+            assert want[0] == 2 and run(ours, *args) == want
         finally:
             (root / "patterns").chmod(mode)
     # Without the option, the original still follows live links.

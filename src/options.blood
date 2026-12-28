@@ -80,11 +80,12 @@ fn set_width(mut o: Options, mut given: bool, v: [u8]) fails { Unsure } {
     o.width = width
 }
 
-fn set_starting_file(mut o: Options, move v: std.bytes.Bytes) fails { Unsure } {
-    if o.starting_file is .Some(first) {
+/// Repeated -S or --from-file values must agree byte for byte.
+fn set_name(mut option: Option<std.bytes.Bytes>, move v: std.bytes.Bytes) fails { Unsure } {
+    if option is .Some(first) {
         if !first.view_of().eq(v.view_of()) { fail Unsure { why: 15 } }
     } else {
-        o.starting_file = .Some(move v)
+        option = .Some(move v)
     }
 }
 
@@ -144,6 +145,7 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
     }
     let given = false
     let width_given = false
+    let from_file: Option<std.bytes.Bytes> = .None
     let exclude_files: Vec<std.bytes.Bytes> = []
     let only_files = false
     let i: u64 = 0
@@ -166,7 +168,8 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
             let has = eq < w.len()
             let value: [u8] = if has { w[eq + 1..] } else { w[eq..] }
             // these take a value, from the next argument if need be
-            if name.eq("label") || name.eq("exclude") || name.eq("width") || name.eq("starting-file") || name.eq("exclude-from") {
+            if name.eq("label") || name.eq("exclude") || name.eq("width") || name.eq("starting-file") ||
+                name.eq("exclude-from") || name.eq("from-file") {
                 let v = std.bytes.Bytes.from_vec(value.to_vec())
                 if !has {
                     if i >= args.len() { fail Unsure { why: 4 } }
@@ -178,7 +181,8 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
                 if name.eq("label") { o.labels.push(move v) }
                 else if name.eq("exclude") { add_exclude(mut o, move v)? }
                 else if name.eq("exclude-from") { exclude_files.push(move v) }
-                else if name.eq("starting-file") { set_starting_file(mut o, move v)? }
+                else if name.eq("starting-file") { set_name(mut o.starting_file, move v)? }
+                else if name.eq("from-file") { set_name(mut from_file, move v)? }
                 else { set_width(mut o, mut width_given, v)? }
                 continue
             }
@@ -236,7 +240,7 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
                 if c == 'L' { o.labels.push(move v) }
                 else if c == 'x' { add_exclude(mut o, move v)? }
                 else if c == 'X' { exclude_files.push(move v) }
-                else if c == 'S' { set_starting_file(mut o, move v)? }
+                else if c == 'S' { set_name(mut o.starting_file, move v)? }
                 else if c == 'W' { set_width(mut o, mut width_given, v)? }
                 else {
                     set_form(mut o, mut given, if c == 'U' { .Unified } else { .Context })?
@@ -265,6 +269,18 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
             else if c == 'n' { set_form(mut o, mut given, .Rcs)? }
             else if c == 'y' { set_form(mut o, mut given, .Side)? }
             else { fail Unsure { why: 8 } }
+        }
+    }
+    // A single regular-file comparison has the same output as BASE FILE.
+    // Check both names before opening either operand or reading exclude files.
+    if from_file is .Some(base) {
+        if o.files.len() != 1 { fail Unsure { why: 18 } }
+        o.files.push(base.clone())
+        o.files.swap(0, 1)
+        for path in o.files {
+            if path.view_of().eq("-") { fail Unsure { why: 18 } }
+            let st = try { stat(path, true)? } catch { _ => { fail Unsure { why: 18 } } }
+            if st.kind() != .Regular { fail Unsure { why: 18 } }
         }
     }
     if o.files.len() != 2 || o.labels.len() > 2 { fail Unsure { why: 9 } }
