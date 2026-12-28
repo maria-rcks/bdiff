@@ -303,9 +303,9 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
         o.context = 3
     }
     if o.functions && o.form != .Unified && o.form != .Context { fail Unsure { why: 10 } }
-    if o.suppress_blank_empty && o.form != .Unified && o.form != .Context { fail Unsure { why: 20 } }
+    if o.suppress_blank_empty && o.form != .Normal && o.form != .Unified && o.form != .Context { fail Unsure { why: 20 } }
     if !o.blank_lines && !o.brief && o.form == .Side { fail Unsure { why: 11 } }
-    if o.color && o.form != .Normal && o.form != .Unified { fail Unsure { why: 12 } }
+    if o.color && o.form != .Unified && (o.form != .Normal || o.suppress_blank_empty) { fail Unsure { why: 12 } }
     if exclude_files.len() != 0 {
         for path in o.files { if path.view_of().eq("-") { fail Unsure { why: 17 } } }
         for path in exclude_files { if path.view_of().eq("-") { fail Unsure { why: 17 } } }

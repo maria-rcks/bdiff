@@ -84,7 +84,7 @@ fn Lines.left(l: Lines, i: u64) -> u64 { l.starts.len() - 1 - i }
 /// Prints line `at` behind `mark`.
 fn line(mut out: std.bytes.Bytes, text: [u8], l: Lines, at: u64, mark: [u8], paint: [u8], suppress_blank_empty: bool) {
     let start = l.starts[at].to_u64()
-    // In a context diff an empty line keeps only the change mark, if any.
+    // In normal and context diffs an empty line keeps only the change mark, if any.
     if suppress_blank_empty && text[start] == '\n' {
         if mark[0] != ' ' { out.push_byte(mark[0]) }
         out.push_byte('\n')
@@ -117,7 +117,7 @@ fn range(mut out: std.bytes.Bytes, from: u64, to: u64) {
 
 fn colored(mut out: std.bytes.Bytes, color: bool, paint: [u8]) { if color { out.push_bytes(paint) } }
 
-pub fn normal(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], color: bool) needs { bdiff.Sys } {
+pub fn normal(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], color: bool, suppress_blank_empty: bool) needs { bdiff.Sys } {
     let old: [u8] = if color { RED } else { "" }
     let new: [u8] = if color { GREEN } else { "" }
     for c in list {
@@ -128,9 +128,9 @@ pub fn normal(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [Ch
         range(mut to.bytes, y.number(c.b_from), y.number(c.b_to))
         colored(mut to.bytes, color, PLAIN)
         to.bytes.push_byte('\n')
-        for i in c.a_from..c.a_to { line(mut to.bytes, a, x, i, "< ", old, false) }
+        for i in c.a_from..c.a_to { line(mut to.bytes, a, x, i, "< ", old, suppress_blank_empty) }
         if c.a_from < c.a_to && c.b_from < c.b_to { to.bytes.push_str("---\n") }
-        for i in c.b_from..c.b_to { line(mut to.bytes, b, y, i, "> ", new, false) }
+        for i in c.b_from..c.b_to { line(mut to.bytes, b, y, i, "> ", new, suppress_blank_empty) }
     }
 }
 

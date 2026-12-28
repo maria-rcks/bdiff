@@ -383,7 +383,7 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
                 }
             },
             .Rcs => bdiff.print.rcs(mut r.out.bytes, p, y, q, list),
-            .Normal => bdiff.print.normal(mut r.out, x, p, y, q, list, color),
+            .Normal => bdiff.print.normal(mut r.out, x, p, y, q, list, color, r.o.suppress_blank_empty),
         }
         // nothing of this went out yet, see `print.unified`
         if f.unsure && !deep && !stream { r.hand_over() }

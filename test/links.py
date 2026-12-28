@@ -22,9 +22,9 @@ with tempfile.TemporaryDirectory() as tmp:
     guard.chmod(0o700)
     env = dict(os.environ, BDIFF_ORIGINAL=str(guard), LC_ALL="C", TZ="UTC0")
 
-    def run(program, *args, locale="C"):
+    def run(program, *args, locale="C", stdin=b"stdin\n"):
         p = subprocess.run(["diff", *args], executable=program, env=dict(env, LC_ALL=locale), cwd=root,
-                           input=b"stdin\n", capture_output=True, timeout=5)
+                           input=stdin, capture_output=True, timeout=5)
         return p.returncode, p.stdout, p.stderr
 
     assert run(ours, "--version")[0] == 97, "fallback guard did not run"
@@ -118,11 +118,17 @@ with tempfile.TemporaryDirectory() as tmp:
     suppress = "--suppress-blank-empty"
     for form in ("-u", "-U0", "-U1", "--unified=2", "-c", "-C0", "-C1", "--context=2"):
         calls.append((suppress, form, "old.txt", "new.txt"))
-    for form in ("-c", "-C0"):
+    for form in ("--normal", "-c", "-C0"):
         for other in ("filled", "joined"):
             calls.append((form, suppress, "gap", other))
             calls.append((form, suppress, other, "gap"))
     calls.extend([
+        (suppress, "old.txt", "empty"),
+        (suppress, "empty", "old.txt"),
+        (suppress, "--color=never", "gap", "filled"),
+        ("--normal", suppress, "--color=auto", "filled", "gap"),
+        ("--normal", "gap", "filled"),
+        ("-u", suppress, "--color=always", "gap", "filled"),
         ("-c", "old.txt", "new.txt"),
         ("-p", suppress, "-Lold", "--label=new", "old.c", "new.c"),
         ("-c", suppress, "-Lold", "-Lnew", "-", "gap"),
@@ -203,11 +209,16 @@ with tempfile.TemporaryDirectory() as tmp:
                                        stdin=stream, capture_output=True, timeout=5)
                     results.append((p.returncode, p.stdout, p.stderr, stream.read()))
             assert results[0] == results[1], args
+    blank_stdin = [(suppress, "-", "/dev/null"), ("--normal", suppress, "/dev/null", "-")]
+    for args in blank_stdin:
+        want, got = (run(program, *args, stdin=b"\n") for program in (theirs, ours))
+        assert want == got, (args, want, got)
     for args in calls:
         want, got = (run(program, *args) for program in (theirs, ours))
         assert want == got, (args, want, got)
     # The guard only returns 97 if it receives the original pipe contents.
-    for opts in ((), ("-e",), ("-n",), ("-y",), ("-uc",), ("-uT",), ("-ut",),
+    for opts in (("--color=always",), ("--normal", "--color=always"),
+                 ("-e",), ("-n",), ("-y",), ("-uc",), ("-uT",), ("-ut",),
                  ("-cT",), ("-ct",), ("-c", "--color=always")):
         assert run(ours, suppress, *opts, "-", "new.txt") == (97, b"", b""), opts
     assert run(ours, "-u", suppress + "=yes", "-", "new.txt") == (97, b"", b"")
@@ -259,4 +270,4 @@ with tempfile.TemporaryDirectory() as tmp:
     # Without the option, the original still follows live links.
     assert run(ours, "-u", "a/live", "b/live") == run(theirs, "-u", "a/live", "b/live")
     assert before == snapshot(root)
-    print(len(calls) + 1, "calls matched, inputs unchanged")
+    print(len(calls) + len(blank_stdin) + 1, "calls matched, inputs unchanged")
