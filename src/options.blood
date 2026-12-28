@@ -146,6 +146,7 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
     }
     let given = false
     let width_given = false
+    let expand_tabs = false
     let fixed_file: Option<std.bytes.Bytes> = .None
     let fixed_first = false
     let exclude_files: Vec<std.bytes.Bytes> = []
@@ -215,6 +216,7 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
             else if name.eq("rcs") { set_form(mut o, mut given, .Rcs)? }
             else if name.eq("side-by-side") { set_form(mut o, mut given, .Side)? }
             else if name.eq("brief") { o.brief = true }
+            else if name.eq("expand-tabs") { expand_tabs = true }
             else if name.eq("report-identical-files") { o.say_same = true }
             else if name.eq("recursive") { o.recursive = true }
             else if name.eq("no-dereference") { o.no_dereference = true }
@@ -265,6 +267,7 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
                 o.context = std.num.max(o.context, 3)
             }
             else if c == 'q' { o.brief = true }
+            else if c == 't' { expand_tabs = true }
             else if c == 's' { o.say_same = true }
             else if c == 'r' { o.recursive = true }
             else if c == 'N' { o.new_file = true }
@@ -283,6 +286,8 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
             else { fail Unsure { why: 8 } }
         }
     }
+    // Tab expansion affects only rendered lines. A later -q can still suppress them.
+    if expand_tabs && !o.brief { fail Unsure { why: 11 } }
     // --from-file supplies the first operand, --to-file the second.
     // Leave stdin to the ordinary two-operand comparison, even for two dashes.
     if fixed_file is .Some(fixed) {

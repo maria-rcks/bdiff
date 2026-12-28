@@ -115,6 +115,14 @@ with tempfile.TemporaryDirectory() as tmp:
             ("-r", *horizon, "left", "right"),
         ])
     calls.append(("-U1", "--horizon-lines=00", "--horizon-lines", "0", "old.c", "new.c"))
+    calls.extend([
+        ("-qt", "old.txt", "new.txt"),
+        ("-tqs", "left/same", "right/same"),
+        ("--brief", "--expand-tabs", "binary", "empty"),
+        ("--expand-tabs", "-qrs", "left", "right"),
+        ("-rqNt", "left", "right"),
+        ("-qy", "--expand-tabs", "--suppress-blank-empty", "-", "gap"),
+    ])
     for form in ("-y", "-e", "-n"):
         calls.extend([
             ("-q", form, "--color=always", "old.txt", "new.txt"),
@@ -261,7 +269,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert (p.returncode, p.stdout, p.stderr) == expected and stream.tell() == 2, args
         # A brief comparison can stop after the first differing block. Check
         # exactly what a later reader gets from the same pipe.
-        for args in (("-q", fixed, "-"), ("-q", option + "=-", "left/main"),
+        for args in (("-q", fixed, "-"), ("-q", option + "=-", "left/main"), ("-tq", fixed, "-"),
                      ("-qy", "--color=always", fixed, "-")):
             results = []
             for program in (theirs, ours):
@@ -274,6 +282,10 @@ with tempfile.TemporaryDirectory() as tmp:
                     results.append((p.returncode, p.stdout, p.stderr, stream.read()))
             assert results[0] == results[1], args
     stdin_cases = [
+        (b"stdin\t\n", ("-qt", "-", "stdin-copy")),
+        (b"stdin\t\n", ("-tqsw", "stdin-copy", "-")),
+        (b"\t\n", ("--expand-tabs", "--brief", "-s", "-", "empty")),
+        (b"main\0src", ("-qts", "-", "binary")),
         (b"\n", ("-y", suppress, "--color=always", "-W8", "-", "empty")),
         (b"\n", ("-y", suppress, "--color=always", "-W8", "empty", "-")),
         (b"\n", ("-By", suppress, "--color=always", "-W30", "-", "empty")),
@@ -323,7 +335,10 @@ with tempfile.TemporaryDirectory() as tmp:
         for option in ("-p", "-u", "-t", "--palette=ad=33", suppress + "=yes"):
             assert run(ours, form, suppress, option, "-", "new.txt") == (97, b"", b""), (form, option)
         assert run(ours, form, "--color=bad", "-", "new.txt") == (97, b"", b""), form
-    for opts in (("-y", "-u"), ("-y", "-W0"), ("-y", suppress, "-t"), ("-e", "-p"), ("-n", "-T")):
+    for opts in (("-t",), ("--expand-tabs",), ("-ts",), ("-tLq",), ("-qt", "--tabsize=4"),
+                 ("-qtT",), ("-qt", "-E"), ("-q", "--expand-tabs=yes"), ("-q", "--expand")):
+        assert run(ours, *opts, "-", "new.txt") == (97, b"", b""), opts
+    for opts in (("-y", "-u"), ("-y", "-W0"), ("-y", suppress, "-tT"), ("-e", "-p"), ("-n", "-T")):
         assert run(ours, "-q", "--color=always", *opts, "-", "new.txt") == (97, b"", b""), opts
     for opts in (("--color=bad",), ("--normal", "--color=always", "-T"), ("-c", "--color=bad"),
                  ("-en",), ("-uc",), ("-uT",), ("-ut",),
