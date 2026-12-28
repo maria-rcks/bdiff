@@ -75,6 +75,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # Four common lines split the hunks at -U1 and join them at -U2.
     (root / "old.txt").write_bytes(b"\nold\n\n \n\t\n\nbefore\n\nend")
     (root / "new.txt").write_bytes(b"\nnew\n\n \n\t\n\nafter\n\nend")
+    (root / "gap").write_bytes(b"first\n\nlast")
+    (root / "filled").write_bytes(b"first\nvalue\nlast")
+    (root / "joined").write_bytes(b"first\nlast")
 
     before = snapshot(root)
     cases = [
@@ -113,9 +116,17 @@ with tempfile.TemporaryDirectory() as tmp:
         ])
     calls.append(("-U1", "--horizon-lines=00", "--horizon-lines", "0", "old.c", "new.c"))
     suppress = "--suppress-blank-empty"
-    for form in ("-u", "-U0", "-U1", "--unified=2"):
+    for form in ("-u", "-U0", "-U1", "--unified=2", "-c", "-C0", "-C1", "--context=2"):
         calls.append((suppress, form, "old.txt", "new.txt"))
+    for form in ("-c", "-C0"):
+        for other in ("filled", "joined"):
+            calls.append((form, suppress, "gap", other))
+            calls.append((form, suppress, other, "gap"))
     calls.extend([
+        ("-c", "old.txt", "new.txt"),
+        ("-p", suppress, "-Lold", "--label=new", "old.c", "new.c"),
+        ("-c", suppress, "-Lold", "-Lnew", "-", "gap"),
+        ("-c", suppress, "-Lold", "-Lnew", "gap", "-"),
         ("-u", "old.txt", "new.txt"),
         ("-up", suppress, "-Lold", "--label=new", "old.c", "new.c"),
         ("-u", suppress, "empty", "old.txt"),
@@ -196,7 +207,8 @@ with tempfile.TemporaryDirectory() as tmp:
         want, got = (run(program, *args) for program in (theirs, ours))
         assert want == got, (args, want, got)
     # The guard only returns 97 if it receives the original pipe contents.
-    for opts in ((), ("-c",), ("-p",), ("-y",), ("-uc",), ("-uT",), ("-ut",)):
+    for opts in ((), ("-e",), ("-n",), ("-y",), ("-uc",), ("-uT",), ("-ut",),
+                 ("-cT",), ("-ct",), ("-c", "--color=always")):
         assert run(ours, suppress, *opts, "-", "new.txt") == (97, b"", b""), opts
     assert run(ours, "-u", suppress + "=yes", "-", "new.txt") == (97, b"", b"")
     for opts in (("--horizon-lines=1",), ("--horizon-lines", "-1"), ("--horizon-lines=",),
