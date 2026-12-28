@@ -33,7 +33,7 @@ Put it in a folder that comes first on `PATH`. The original has to stay at `/usr
 
 Even with `--color=always`, ed (`-e`) and RCS (`-n`) scripts stay plain. Brief comparisons (`-q`) also print plain status messages, including the identical-file message from `-s`.
 
-Brief comparisons accept `-t` (`--expand-tabs`) in either order. It affects only how lines are displayed, so `diff -qt` still counts differences between tabs and spaces.
+Brief comparisons accept `-t` (`--expand-tabs`) and `-T` (`--initial-tab`) before or after `-q`. Both affect only how lines are displayed, so `diff -qtT` still counts differences between tabs and spaces.
 
 `diff -y --color=always old new` colors left-only rows red and right-only rows green. Paired changes and common lines stay plain.
 
@@ -57,8 +57,8 @@ With two dashes, `diff -s --from-file=- -` and `diff -s --to-file=- -` report id
 
 A call goes there as a whole or not at all, and before anything is printed or read from a pipe:
 
-- all other options, such as `-I`, `-F`, `-D`, `-E`, `-T`, `-l` and the `--*-format` ones, abbreviated long options, wrong calls, `--help` and `--version`
-- `-t` or `--expand-tabs` without `-q` or `--brief`
+- all other options, such as `-I`, `-F`, `-D`, `-E`, `-l` and the `--*-format` ones, abbreviated long options, wrong calls, `--help` and `--version`
+- `-t` or `-T` without `-q` or `--brief`
 - `--from-file` or `--to-file` with zero or multiple positional operands, missing paths, symlinks, directories or other nonregular named files, and calls that mix both options
 - `-X` with stdin as a pattern file or operand, unreadable files, symlinks, nonregular files, more than 64 KiB of pattern files in total, or patterns outside printable ASCII after trimming
 - `-S` outside byte order or with conflicting starting names
