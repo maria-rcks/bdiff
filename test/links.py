@@ -115,6 +115,18 @@ with tempfile.TemporaryDirectory() as tmp:
             ("-r", *horizon, "left", "right"),
         ])
     calls.append(("-U1", "--horizon-lines=00", "--horizon-lines", "0", "old.c", "new.c"))
+    for form in ("-y", "-e", "-n"):
+        calls.extend([
+            ("-q", form, "--color=always", "old.txt", "new.txt"),
+            ("-q", form, "--color=always", "left/same", "right/same"),
+            (form, "--color=always", "--brief", "-s", "left/same", "right/same"),
+            ("--color=always", "-qs", form, "-", "stdin-copy"),
+            ("--color=always", "-qs", form, "gap", "-"),
+        ])
+    calls.extend([
+        ("--side-by-side", "--left-column", "-W40", "-qs", "--color=always", "left", "right"),
+        ("-qysB", "--suppress-common-lines", "--color=always", "gap", "joined"),
+    ])
     suppress = "--suppress-blank-empty"
     for form in ("-u", "-U0", "-U1", "--unified=2", "-c", "-C0", "-C1", "--context=2"):
         calls.append((suppress, form, "old.txt", "new.txt"))
@@ -198,7 +210,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ])
         # Two dashes name the same input. Keep the writer open so waiting
         # for EOF fails the test, then check what the next reader receives.
-        for flags in (("-s",), ("-q",), ("-qs", "-L", "first", "-L", "second")):
+        for flags in (("-s",), ("-q",), ("-qs", "-L", "first", "-L", "second"), ("-qys", "--color=always")):
             args = (*flags, option + "=-", "-")
             expected = run(theirs, *args)
             for program in (theirs, ours):
@@ -216,7 +228,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert (p.returncode, p.stdout, p.stderr) == expected and stream.tell() == 2, args
         # A brief comparison can stop after the first differing block. Check
         # exactly what a later reader gets from the same pipe.
-        for args in (("-q", fixed, "-"), ("-q", option + "=-", "left/main")):
+        for args in (("-q", fixed, "-"), ("-q", option + "=-", "left/main"),
+                     ("-qy", "--color=always", fixed, "-")):
             results = []
             for program in (theirs, ours):
                 read_fd, write_fd = os.pipe()
@@ -244,6 +257,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # The guard only returns 97 if it receives the original pipe contents.
     for style in ("-e", "-n", "-y", "-uc", "-cT"):
         assert run(ours, style, "--color=always", "-", "new.txt") == (97, b"", b""), style
+    for opts in (("-y", "-u"), ("-y", "-W0"), ("-y", suppress), ("-e", "-p"), ("-n", "-T")):
+        assert run(ours, "-q", "--color=always", *opts, "-", "new.txt") == (97, b"", b""), opts
     for opts in (("--color=bad",), ("--normal", "--color=always", "-T"), ("-c", "--color=bad"),
                  ("-e",), ("-n",), ("-y",), ("-uc",), ("-uT",), ("-ut",),
                  ("-cT",), ("-ct",)):
