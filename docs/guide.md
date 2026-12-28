@@ -31,7 +31,7 @@ Put it in a folder that comes first on `PATH`. The original has to stay at `/usr
 
 `--horizon-lines=0` and `--horizon-lines 0` keep the default comparison and leave the number of displayed context lines unchanged.
 
-Brief comparisons (`-q`) print plain status messages even with `--color=always`. This includes `-y`, `-e` and `-n`, and the identical-file message from `-s`.
+Even with `--color=always`, ed (`-e`) and RCS (`-n`) scripts stay plain. Brief comparisons (`-q`) also print plain status messages, including the identical-file message from `-s`.
 
 With normal, unified (`-u`) or context (`-c`) output, `--suppress-blank-empty` removes the prefix spaces on empty lines. Change marks (`<`, `>`, `+`, `-` or `!`) stay. Lines containing spaces or tabs keep their full prefixes.
 
@@ -57,7 +57,7 @@ A call goes there as a whole or not at all, and before anything is printed or re
 - `-S` outside byte order or with conflicting starting names
 - `--horizon-lines` with a nonzero value
 - `--suppress-blank-empty` with formats other than normal, unified and context
-- `-B` with `-y` or `--color=always` with `-y`, `-e` or `-n`, unless `-q` is set
+- `-y` with `-B` or `--color=always`, unless `-q` is set
 - `-p` with an explicit format other than context or unified, and `--color=auto` on a terminal
 - exclude patterns with `[`, `\` or `/`, and options with quotes or letters outside of ASCII
 - languages other than English, locales with another order than bytes or English, and with `-u` or `-c` time zones written out with summer time, such as `CET-1CEST,M3.5.0,M10.5.0/3`

@@ -127,6 +127,16 @@ with tempfile.TemporaryDirectory() as tmp:
         ("--side-by-side", "--left-column", "-W40", "-qs", "--color=always", "left", "right"),
         ("-qysB", "--suppress-common-lines", "--color=always", "gap", "joined"),
     ])
+    for form, long_form in (("-e", "--ed"), ("-n", "--rcs")):
+        calls.extend([
+            (form, "--color=always", "old.c", "new.c"),
+            ("--color=always", form, "-s", "left/same", "right/same"),
+            (form, "-s", "--color=always", "binary", "empty"),
+            (form, "--color=always", "-s", "old.txt", "new.txt"),
+            ("--color=always", long_form, "-Lold", "-Lnew", "-", "gap"),
+            (long_form, "--color=always", "gap", "-"),
+            (form, "--color=always", "-s", "-", "stdin-copy"),
+        ])
     suppress = "--suppress-blank-empty"
     for form in ("-u", "-U0", "-U1", "--unified=2", "-c", "-C0", "-C1", "--context=2"):
         calls.append((suppress, form, "old.txt", "new.txt"))
@@ -255,8 +265,11 @@ with tempfile.TemporaryDirectory() as tmp:
         want, got = (run(program, *args) for program in (theirs, ours))
         assert want == got, (args, want, got)
     # The guard only returns 97 if it receives the original pipe contents.
-    for style in ("-e", "-n", "-y", "-uc", "-cT"):
+    for style in ("-y", "-uc", "-cT", "-en", "-ep", "-nT"):
         assert run(ours, style, "--color=always", "-", "new.txt") == (97, b"", b""), style
+    for form in ("-e", "-n"):
+        assert run(ours, form, "--color=always", suppress, "-", "new.txt") == (97, b"", b""), form
+        assert run(ours, form, "--color=bad", "-", "new.txt") == (97, b"", b""), form
     for opts in (("-y", "-u"), ("-y", "-W0"), ("-y", suppress), ("-e", "-p"), ("-n", "-T")):
         assert run(ours, "-q", "--color=always", *opts, "-", "new.txt") == (97, b"", b""), opts
     for opts in (("--color=bad",), ("--normal", "--color=always", "-T"), ("-c", "--color=bad"),
