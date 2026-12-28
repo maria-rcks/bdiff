@@ -376,7 +376,7 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
             },
             .Ed => bdiff.print.ed(mut r.out.bytes, p, y, q, list),
             .Side => {
-                bdiff.print.side(mut r.out.bytes, x, p, y, q, list, r.o.width, r.o.left_column, r.o.only_changes)
+                bdiff.print.side(mut r.out.bytes, x, p, y, q, list, r.o.width, r.o.left_column, r.o.only_changes, color)
                 if same && r.out.broken == 0 && r.out.bytes.len() - start > 4096 {
                     r.out.flush()
                     r.out.in_copy = r.out.broken != 0

@@ -127,6 +127,16 @@ with tempfile.TemporaryDirectory() as tmp:
         ("--side-by-side", "--left-column", "-W40", "-qs", "--color=always", "left", "right"),
         ("-qysB", "--suppress-common-lines", "--color=always", "gap", "joined"),
     ])
+    for opts in ((), ("--left-column",), ("--suppress-common-lines",)):
+        side = ("-y", "-W30", "--color=always", *opts)
+        calls.extend([
+            (*side, "gap", "joined"),
+            (*side, "joined", "gap"),
+            (*side, "old.txt", "new.txt"),
+            (*side, "filled", "-"),
+            (*side, "-", "filled"),
+            (*side, "-s", "left/same", "right/same"),
+        ])
     for form, long_form in (("-e", "--ed"), ("-n", "--rcs")):
         calls.extend([
             (form, "--color=always", "old.c", "new.c"),
@@ -250,7 +260,11 @@ with tempfile.TemporaryDirectory() as tmp:
                                        stdin=stream, capture_output=True, timeout=5)
                     results.append((p.returncode, p.stdout, p.stderr, stream.read()))
             assert results[0] == results[1], args
-    blank_stdin = [
+    stdin_cases = [
+        (b"first\nother\nextra\nlast", ("--side-by-side", "--color=always", "-W32", "-", "filled")),
+        (b"first\nother\nextra\nlast", ("-y", "--color=always", "-W32", "filled", "-")),
+        (b"first\nlast\n", ("-y", "--color=always", "-", "joined")),
+        (b"first\nlast\n", ("-y", "--color=always", "joined", "-")),
         (b"\n", (suppress, "-", "/dev/null")),
         (b"\n", ("--normal", suppress, "/dev/null", "-")),
         (b"\n\n", (suppress, "--color=always", "-", "/dev/null")),
@@ -258,15 +272,17 @@ with tempfile.TemporaryDirectory() as tmp:
         (b"", (suppress, "--color=always", "-", "gap")),
         (b"\n", (suppress, "--color=auto", "-", "/dev/null")),
     ]
-    for data, args in blank_stdin:
+    for data, args in stdin_cases:
         want, got = (run(program, *args, stdin=data) for program in (theirs, ours))
         assert want == got, (args, want, got)
     for args in calls:
         want, got = (run(program, *args) for program in (theirs, ours))
         assert want == got, (args, want, got)
     # The guard only returns 97 if it receives the original pipe contents.
-    for style in ("-y", "-uc", "-cT", "-en", "-ep", "-nT"):
+    for style in ("-By", "-uc", "-cT", "-en", "-ep", "-nT"):
         assert run(ours, style, "--color=always", "-", "new.txt") == (97, b"", b""), style
+    for option in ("--palette=ad=33:de=35", "--ignore-blank-lines", "-W0", "--suppress-blank-empty"):
+        assert run(ours, "-y", "--color=always", option, "-", "gap") == (97, b"", b""), option
     for form in ("-e", "-n"):
         assert run(ours, form, "--color=always", suppress, "-", "new.txt") == (97, b"", b""), form
         assert run(ours, form, "--color=bad", "-", "new.txt") == (97, b"", b""), form
@@ -325,4 +341,4 @@ with tempfile.TemporaryDirectory() as tmp:
     # Without the option, the original still follows live links.
     assert run(ours, "-u", "a/live", "b/live") == run(theirs, "-u", "a/live", "b/live")
     assert before == snapshot(root)
-    print(len(calls) + len(blank_stdin) + 1, "calls matched, inputs unchanged")
+    print(len(calls) + len(stdin_cases) + 1, "calls matched, inputs unchanged")

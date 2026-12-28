@@ -536,7 +536,7 @@ fn row(mut out: std.bytes.Bytes, k: Columns, a: [u8], mark: u8, b: [u8]) {
     if (a.len() > 0 && a[a.len() - 1] == '\n') || (b.len() > 0 && b[b.len() - 1] == '\n') { out.push_byte('\n') }
 }
 
-pub fn side(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], width: u64, left_column: bool, only_changes: bool) {
+pub fn side(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], width: u64, left_column: bool, only_changes: bool, color: bool) {
     let k = columns(width)
     let i: u64 = 0
     let j: u64 = 0
@@ -547,7 +547,12 @@ pub fn side(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list
         while p < c.a_to || q < c.b_to {
             let left: [u8] = if p < c.a_to { a[x.starts[p].to_u64()..x.starts[p + 1].to_u64()] } else { a[0..0] }
             let right: [u8] = if q < c.b_to { b[y.starts[q].to_u64()..y.starts[q + 1].to_u64()] } else { b[0..0] }
-            row(mut out, k, left, if left.len() == 0 { '>' } else if right.len() == 0 { '<' } else { '|' }, right)
+            let mark: u8 = if left.len() == 0 { '>' } else if right.len() == 0 { '<' } else { '|' }
+            // GNU colors only one-sided rows, including padding and the final newline.
+            let paint = color && mark != '|'
+            colored(mut out, paint, if mark == '<' { RED } else { GREEN })
+            row(mut out, k, left, mark, right)
+            colored(mut out, paint, PLAIN)
             p += 1
             q += 1
         }
