@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare --no-dereference with GNU diff, failing on any handover."""
+"""Compare link and directory options with GNU diff and check early handover."""
 import os
 from pathlib import Path
 import subprocess
@@ -17,12 +17,12 @@ def snapshot(root):
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     guard = root / "guard"
-    guard.write_text("#!/bin/sh\nexit 97\n")
+    guard.write_text('#!/bin/sh\nIFS= read -r line && [ "$line" = stdin ] && exit 97\nexit 98\n')
     guard.chmod(0o700)
     env = dict(os.environ, BDIFF_ORIGINAL=str(guard), LC_ALL="C", TZ="UTC0")
 
-    def run(program, *args):
-        p = subprocess.run(["diff", *args], executable=program, env=env, cwd=root,
+    def run(program, *args, locale="C"):
+        p = subprocess.run(["diff", *args], executable=program, env=dict(env, LC_ALL=locale), cwd=root,
                            input=b"stdin\n", capture_output=True, timeout=5)
         return p.returncode, p.stdout, p.stderr
 
@@ -45,6 +45,15 @@ with tempfile.TemporaryDirectory() as tmp:
     (a / "mixed").symlink_to("src/file")
     (b / "mixed").write_bytes(b"text\n")
 
+    for side in "left", "right":
+        folder = root / side
+        (folder / "src/deep").mkdir(parents=True)
+        for name in ("10", "2", "Z", "main", "main.c", "src/a", "src/deep/A", "z"):
+            (folder / name).write_text(side + "\n")
+        (folder / "same").write_text("same\n")
+    (root / "left/one").write_text("left\n")
+    (root / "right/two").write_text("right\n")
+
     before = snapshot(root)
     cases = [
         ("-ru", "a", "b"), ("-ruN", "a", "b"), ("-ruP", "b", "a"),
@@ -55,12 +64,27 @@ with tempfile.TemporaryDirectory() as tmp:
         ("-iw", "a/changed", "b/changed"), ("-uN", "a/only", "b/only"),
         ("-uP", "a/new", "b/new"), ("-u", "a/dangling", "b/missing"),
         ("-ruNs", "-L", "old", "-L", "new", "a", "b"),
+        ("-rSnew", "a", "b"), ("-rNS", "only", "a", "b"),
     ]
-    for args in cases:
-        args = ("--no-dereference", *args)
+    starts = [
+        ("-S", "main"), ("--starting-file=mai",), ("--starting-file", "main.c"),
+        ("-rSsrc",), ("-ruS", "src"), ("-rSsrc/a",), ("-rSzz",),
+        ("-rNSone",), ("-rPS", "p"), ("-rqsS", "same"), ("-S", "2"),
+        ("--starting-file=",), ("-Smain", "--starting-file=main"),
+        ("-rSmain", "-x", "main*"), ("-rNS", "m", "--exclude=src"),
+        ("-r", "--starting-file=m n", "-x", "A"),
+    ]
+    calls = [("--no-dereference", *args) for args in cases]
+    calls.extend((*args, "left", "right") for args in starts)
+    calls.extend([("-rSsrc", "a", "b"), ("-Szz", "-", "left/main"), ("-Szz", "left", "right/main")])
+    for args in calls:
         want, got = (run(program, *args) for program in (theirs, ours))
         assert want == got, (args, want, got)
+    # The guard only returns 97 if it receives the original pipe contents.
+    for opts in (("-Sa", "-Sb"), ("-S", "", "-Sa"), ("-Sm", "-x", "[ab]"), ("--starting-file=é",)):
+        assert run(ours, *opts, "-", "left/main") == (97, b"", b"")
+    assert run(ours, "-Sm", "-", "left/main", locale="en_US.UTF-8") == (97, b"", b"")
     # Without the option, the original still follows live links.
     assert run(ours, "-u", "a/live", "b/live") == run(theirs, "-u", "a/live", "b/live")
     assert before == snapshot(root)
-    print(len(cases) + 1, "calls matched, inputs unchanged")
+    print(len(calls) + 1, "calls matched, inputs unchanged")

@@ -23,17 +23,20 @@ Put it in a folder that comes first on `PATH`. The original has to stay at `/usr
 ## What it answers itself
 
 - **Forms:** normal, `-u`, `-U`, `-c`, `-C`, `-e`, `-n`, `-y` with `-W`, `--left-column` and `--suppress-common-lines`, `-q`, `-s`
-- **Folders:** `-r`, `-N`, `-P`, `-x`, `--no-dereference`
+- **Folders:** `-r`, `-N`, `-P`, `-x`, `-S` (`--starting-file`) in byte order, `--no-dereference`
 - **What to ignore:** `-w`, `-b`, `-Z`, `-i`, `-B`, `--strip-trailing-cr`
 - **The rest:** `-a`, `-d`, `-p`, `--label`, `--color`, standard input, pipes, binary files, missing last line feeds
 
 `diff -ru --no-dereference old new` compares symbolic links by their stored targets. It prints unified hunks for regular files and reports changed links in words. Applying the patch leaves the links alone. With `-N`, a link missing on one side gives an error and exit status 2, just as in GNU diff 3.10.
 
+`LC_ALL=C diff -r -S main old new` skips top-level names that sort before `main` on either side. If `main` is absent, comparison starts with the next name. Inside each selected subfolder, all names are eligible. Exclusions still apply at every level.
+
 ## What goes to the original
 
 A call goes there as a whole or not at all, and before anything is printed or read from a pipe:
 
-- all other options, such as `-I`, `-F`, `-D`, `-E`, `-t`, `-T`, `-l`, `-X`, `-S`, `--from-file` and the `--*-format` ones, abbreviated long options, wrong calls, `--help` and `--version`
+- all other options, such as `-I`, `-F`, `-D`, `-E`, `-t`, `-T`, `-l`, `-X`, `--from-file` and the `--*-format` ones, abbreviated long options, wrong calls, `--help` and `--version`
+- `-S` outside byte order or with conflicting starting names
 - `-B` with `-y`, `-p` without `-u` or `-c`, `--color` with other forms than normal and `-u`, and `--color=auto` on a terminal
 - exclude patterns with `[`, `\` or `/`, and options with quotes or letters outside of ASCII
 - languages other than English, locales with another order than bytes or English, and with `-u` or `-c` time zones written out with summer time, such as `CET-1CEST,M3.5.0,M10.5.0/3`
@@ -66,7 +69,7 @@ test/real.py https://github.com/nginx/nginx.git 20000 -- -u
 test/small.py 6 3              # all pairs of files with up to 6 lines of 3 kinds
 test/hard.sh                   # files made to break the short way for mostly equal files
 test/streams.sh                # pipes, permissions, files being written to, and what can stand in the original's place
-test/links.py                  # symbolic links, loops and missing targets with handover disabled
+test/links.py                  # symbolic links, loops, starting names and early handover
 test/frequent.py               # the probes behind one of the rules
 ```
 

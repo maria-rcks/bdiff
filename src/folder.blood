@@ -63,8 +63,8 @@ fn is_excluded(name: [u8], excludes: [std.bytes.Bytes], utf8: bool) -> bool {
     false
 }
 
-/// The names in a folder that no pattern of `-x` excludes, in no order.
-pub fn list(path: [u8], excludes: [std.bytes.Bytes], utf8: bool, no_dereference: bool) -> Names needs { Sys } fails { std.os.Errno } {
+/// The names at or after `start` that no pattern of `-x` excludes, in no order.
+pub fn list(path: [u8], start: [u8], excludes: [std.bytes.Bytes], utf8: bool, no_dereference: bool) -> Names needs { Sys } fails { std.os.Errno } {
     let names = Names.empty()
     let fd = Sys.open(zero_ended(path), 0x90000 | follow_flags(no_dereference))?
     let buf: Vec<u8> = Vec.zeroed_u8(32768)
@@ -80,6 +80,7 @@ pub fn list(path: [u8], excludes: [std.bytes.Bytes], utf8: bool, no_dereference:
                 let kind = buf[at + 18]
                 at = next
                 if name.eq(".") || name.eq("..") { continue }
+                if start.len() != 0 && std.bytes.cmp(name, start) == .Less { continue }
                 if is_excluded(name, excludes, utf8) { continue }
                 let from = names.text.len().to_u32()
                 names.text.push_bytes(name)
@@ -385,8 +386,8 @@ fn look_into(v: Visit, excludes: [std.bytes.Bytes], w: Walk) -> Option<Found> ne
     let x = Names.empty()
     let y = Names.empty()
     try {
-        if v.place & 1 != 0 { x = list(v.a, excludes, w.utf8, w.no_dereference)? }
-        if v.place & 2 != 0 { y = list(v.b, excludes, w.utf8, w.no_dereference)? }
+        if v.place & 1 != 0 { x = list(v.a, "", excludes, w.utf8, w.no_dereference)? }
+        if v.place & 2 != 0 { y = list(v.b, "", excludes, w.utf8, w.no_dereference)? }
     } catch { std.os.Errno { .. } => return .None }
     let f = found(Pair.of(move x, move y), v.a, v.b, false, w)
     if w.look { f.pair.look(v.a, v.b) }

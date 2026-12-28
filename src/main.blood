@@ -581,7 +581,9 @@ const UNREAD: u64 = 18446744073709551615
 /// The names in one of the two folders, none if it isn't there.
 fn names_in(r: Run, f: Input, mut trouble: bool) -> Names needs { Sys } {
     if f.stat is .None { return Names.empty() }
-    try { list(f.path, r.o.excludes, !r.c_letters, r.o.no_dereference)? } catch {
+    // Only the outermost pair starts at -S, before recursive read-ahead.
+    let start: [u8] = if r.inside.len() == 0 && r.o.starting_file is .Some(s) { s.view_of() } else { "" }
+    try { list(f.path, start, r.o.excludes, !r.c_letters, r.o.no_dereference)? } catch {
         std.os.Errno { code } => {
             complain(r.program, f.path, reason(code))
             trouble = true
@@ -692,7 +694,7 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, 
     let whole = std.bytes.Bytes.new()
     push_arg(mut whole, program)
     for a in args { push_arg(mut whole, a) }
-    let o = try { read_options(args)? } catch {
+    let o = try { read_options(args, is_plain(order))? } catch {
         Unsure { .. } => {
             Sys.become(whole)
             let text = std.bytes.Bytes.new()
