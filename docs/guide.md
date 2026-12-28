@@ -27,7 +27,9 @@ Put it in a folder that comes first on `PATH`. The original has to stay at `/usr
 - **What to ignore:** `-w`, `-b`, `-Z`, `-i`, `-B`, `--strip-trailing-cr`
 - **The rest:** `-a`, `-d`, `-p`, `--label`, `--color`, standard input, pipes, binary files, missing last line feeds
 
-`diff -u --from-file=OLD NEW` and `diff -u --to-file=NEW OLD` both compare two regular files in the same order as `diff -u OLD NEW`. Either option also accepts the name as a separate argument. Repeating an option requires the same spelling of the name each time.
+`diff -u --from-file=OLD NEW` and `diff -u --to-file=NEW OLD` both compare files in the same order as `diff -u OLD NEW`. Either option also accepts the name as a separate argument. Repeating an option requires the same spelling of the name each time.
+
+Use two regular files or replace one with `-` for standard input. For example, `diff -u --from-file=original -` shows what changed from the original file to the text on stdin. In `diff -u --to-file=original -` the comparison goes the other way.
 
 `diff -ru --no-dereference old new` compares symbolic links by their stored targets. It prints unified hunks for regular files and reports changed links in words. Applying the patch leaves the links alone. With `-N`, a link missing on one side gives an error and exit status 2, just as in GNU diff 3.10.
 
@@ -40,7 +42,7 @@ Put it in a folder that comes first on `PATH`. The original has to stay at `/usr
 A call goes there as a whole or not at all, and before anything is printed or read from a pipe:
 
 - all other options, such as `-I`, `-F`, `-D`, `-E`, `-t`, `-T`, `-l` and the `--*-format` ones, abbreviated long options, wrong calls, `--help` and `--version`
-- `--from-file` or `--to-file` with zero or multiple positional operands, stdin, missing paths, symlinks, directories or other nonregular files, and calls that mix both options
+- `--from-file` or `--to-file` with zero or multiple positional operands, two `-` operands, missing paths, symlinks, directories or other nonregular named files, and calls that mix both options
 - `-X` with stdin as a pattern file or operand, unreadable files, symlinks, nonregular files, more than 64 KiB of pattern files in total, or patterns outside printable ASCII after trimming
 - `-S` outside byte order or with conflicting starting names
 - `-B` with `-y`, `-p` without `-u` or `-c`, `--color` with other forms than normal and `-u`, and `--color=auto` on a terminal

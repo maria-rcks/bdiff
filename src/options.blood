@@ -278,13 +278,14 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
         }
     }
     // --from-file supplies the first operand, --to-file the second.
-    // Check both names before opening either operand or reading exclude files.
+    // One side may be stdin. Check the named files before reading anything.
     if fixed_file is .Some(fixed) {
         if o.files.len() != 1 { fail Unsure { why: 18 } }
+        if fixed.view_of().eq("-") && o.files[0].view_of().eq("-") { fail Unsure { why: 18 } }
         o.files.push(fixed.clone())
         if fixed_first { o.files.swap(0, 1) }
         for path in o.files {
-            if path.view_of().eq("-") { fail Unsure { why: 18 } }
+            if path.view_of().eq("-") { continue }
             let st = try { stat(path, true)? } catch { _ => { fail Unsure { why: 18 } } }
             if st.kind() != .Regular { fail Unsure { why: 18 } }
         }

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Compare file and directory options with GNU diff and check early handover."""
+import fcntl
 import os
 from pathlib import Path
 import subprocess
@@ -62,6 +63,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "alias").symlink_to("patterns")
     (root / "bad").write_bytes(b"main\n[ab]\n")
     (root / "binary").write_bytes(b"main\0src")
+    (root / "stdin-copy").write_bytes(b"stdin\n")
     os.mkfifo(root / "pipe")
 
     before = snapshot(root)
@@ -109,7 +111,28 @@ with tempfile.TemporaryDirectory() as tmp:
             ("-u", fixed, "left/main"),
             ("-u", option + "=skip list", "--", "empty"),
             (fixed, option, "left/main", "right/main"),
+            (fixed, "-"),
+            (option, "-", "left/main"),
+            ("-q", fixed, "-"),
+            ("-q", option + "=-", "left/main"),
+            ("-s", option + "=stdin-copy", "-"),
+            ("-s", option + "=-", "stdin-copy"),
+            ("-u", "-L", "old", "-L", "new", fixed, "-"),
+            ("-u", option + "=-", "--label=old", "--label=new", option, "-", "left/main"),
         ])
+        # A brief comparison can stop after the first differing block. Check
+        # exactly what a later reader gets from the same pipe.
+        for args in (("-q", fixed, "-"), ("-q", option + "=-", "left/main")):
+            results = []
+            for program in (theirs, ours):
+                read_fd, write_fd = os.pipe()
+                with os.fdopen(read_fd, "rb") as stream:
+                    with os.fdopen(write_fd, "wb") as writer:
+                        writer.write(b"x" * min(8192, fcntl.fcntl(write_fd, fcntl.F_GETPIPE_SZ)))
+                    p = subprocess.run(["diff", *args], executable=program, env=env, cwd=root,
+                                       stdin=stream, capture_output=True, timeout=5)
+                    results.append((p.returncode, p.stdout, p.stderr, stream.read()))
+            assert results[0] == results[1], args
     for args in calls:
         want, got = (run(program, *args) for program in (theirs, ours))
         assert want == got, (args, want, got)
@@ -124,13 +147,19 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run(ours, "-Xpatterns", "-", "left/main") == (97, b"", b"")
     for option in directions:
         fixed = option + "=left/main"
-        for path in ("-", "pipe", "missing", "alias", "left"):
+        for path in ("pipe", "missing", "alias", "left"):
             assert run(ours, fixed, path) == (97, b"", b""), (fixed, path)
             assert run(ours, option, path, "right/main") == (97, b"", b""), (option, path)
+            assert run(ours, option + "=-", path) == (97, b"", b""), (option, path)
+            assert run(ours, option, path, "-") == (97, b"", b""), (option, path)
+        for rest in (("-",), ("left/main", "right/main"), ("-Xpatterns", "left/main"),
+                     ("-L1", "-L2", "-L3", "left/main"), (fixed, "left/main")):
+            assert run(ours, option + "=-", *rest) == (97, b"", b""), (option, rest)
         for rest in ((), ("right/main", "-"), ("right/main", "left/same"),
                      (option + "=./left/main", "right/main")):
             assert run(ours, fixed, *rest) == (97, b"", b""), (fixed, rest)
     for first, second in (directions, directions[::-1]):
+        assert run(ours, first + "=-", second, "-", "left/main") == (97, b"", b"")
         for target in ("left/main", "right/main"):
             assert run(ours, first + "=left/main", second, target, "left/same") == (97, b"", b"")
     if os.geteuid() != 0:
@@ -139,9 +168,10 @@ with tempfile.TemporaryDirectory() as tmp:
         try:
             assert run(ours, "-Xpatterns", "left", "right") == (97, b"", b"")
             for option in directions:
-                args = (option + "=patterns", "left/main")
-                want = run(theirs, *args)
-                assert want[0] == 2 and run(ours, *args) == want
+                for other in ("left/main", "-"):
+                    args = (option + "=patterns", other)
+                    want = run(theirs, *args)
+                    assert want[0] == 2 and run(ours, *args) == want
         finally:
             (root / "patterns").chmod(mode)
     # Without the option, the original still follows live links.
