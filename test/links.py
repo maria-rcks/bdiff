@@ -95,17 +95,21 @@ with tempfile.TemporaryDirectory() as tmp:
     calls.extend((*args, "left", "right") for args in excludes)
     calls.append(("--no-dereference", "-rXpatterns", "a", "b"))
     calls.extend([("-rSsrc", "a", "b"), ("-Szz", "-", "left/main"), ("-Szz", "left", "right/main")])
-    calls.extend([
-        ("--from-file=left/main", "right/main"),
-        ("-u", "--from-file", "left/main", "right/main"),
-        ("-u", "--from-file=left/main", "-L", "old", "--label=new", "right/main"),
-        ("-u", "--label=old", "--from-file=left/main", "right/main"),
-        ("-q", "right/main", "--from-file=left/main"),
-        ("-s", "--from-file=left/same", "right/same"),
-        ("-u", "--from-file=left/main", "left/main"),
-        ("-u", "--from-file=skip list", "--", "empty"),
-        ("--from-file=left/main", "--from-file", "left/main", "right/main"),
-    ])
+    # Keeping the same fixed name reverses the expected diff and timestamps.
+    directions = ("--from-file", "--to-file")
+    for option in directions:
+        fixed = option + "=left/main"
+        calls.extend([
+            (fixed, "right/main"),
+            ("-u", option, "left/main", "right/main"),
+            ("-u", fixed, "-L", "old", "--label=new", "right/main"),
+            ("-u", "--label=old", fixed, "right/main"),
+            ("-q", "right/main", fixed),
+            ("-s", option + "=left/same", "right/same"),
+            ("-u", fixed, "left/main"),
+            ("-u", option + "=skip list", "--", "empty"),
+            (fixed, option, "left/main", "right/main"),
+        ])
     for args in calls:
         want, got = (run(program, *args) for program in (theirs, ours))
         assert want == got, (args, want, got)
@@ -118,20 +122,26 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run(ours, "-Xpatterns", "--exclude-from=-", "left", "right") == (97, b"", b"")
     assert run(ours, "-Xlimit", "-Xpatterns", "left", "right") == (97, b"", b"")
     assert run(ours, "-Xpatterns", "-", "left/main") == (97, b"", b"")
-    for path in ("-", "pipe", "missing", "alias", "left"):
-        assert run(ours, "--from-file=left/main", path) == (97, b"", b""), path
-        assert run(ours, "--from-file", path, "right/main") == (97, b"", b""), path
-    for rest in ((), ("right/main", "-"), ("right/main", "left/same"),
-                 ("--from-file=./left/main", "right/main"), ("--to-file=right/main", "left/same")):
-        assert run(ours, "--from-file=left/main", *rest) == (97, b"", b""), rest
+    for option in directions:
+        fixed = option + "=left/main"
+        for path in ("-", "pipe", "missing", "alias", "left"):
+            assert run(ours, fixed, path) == (97, b"", b""), (fixed, path)
+            assert run(ours, option, path, "right/main") == (97, b"", b""), (option, path)
+        for rest in ((), ("right/main", "-"), ("right/main", "left/same"),
+                     (option + "=./left/main", "right/main")):
+            assert run(ours, fixed, *rest) == (97, b"", b""), (fixed, rest)
+    for first, second in (directions, directions[::-1]):
+        for target in ("left/main", "right/main"):
+            assert run(ours, first + "=left/main", second, target, "left/same") == (97, b"", b"")
     if os.geteuid() != 0:
         mode = (root / "patterns").stat().st_mode
         (root / "patterns").chmod(0)
         try:
             assert run(ours, "-Xpatterns", "left", "right") == (97, b"", b"")
-            args = ("--from-file=patterns", "left/main")
-            want = run(theirs, *args)
-            assert want[0] == 2 and run(ours, *args) == want
+            for option in directions:
+                args = (option + "=patterns", "left/main")
+                want = run(theirs, *args)
+                assert want[0] == 2 and run(ours, *args) == want
         finally:
             (root / "patterns").chmod(mode)
     # Without the option, the original still follows live links.
