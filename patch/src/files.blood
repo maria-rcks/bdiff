@@ -4,6 +4,7 @@ namespace bpatch
 
 pub extern service Os {
     fn open(dir: i32, @ptr path: [u8], flags: i32, mode: i32) -> i32 = "openat";
+    fn open_sync_dir(dir: i32, @ptr path: [u8], flags: i32, mode: i32) -> i32 fails { std.os.Errno } = "openat";
     fn close(fd: i32) -> i32 = "close";
     fn read(fd: i32, mut buf: [u8]) -> i64 = "read";
     fn write(fd: i32, buf: [u8]) -> i64 = "write";
@@ -27,12 +28,13 @@ fn terminated(s: [u8]) -> Vec<u8> {
 
 const NOFOLLOW: i32 = 0x20000
 const NOATIME: i32 = 0x40000
-const DIRECTORY: i32 = 0x210000 // O_PATH | O_DIRECTORY
+const DIRECTORY: i32 = 0x10000
+const PATH_ONLY: i32 = 0x200000
 const AT_SYMLINK_NOFOLLOW: i32 = 0x100
 
 /// The remaining descriptors are released on process exit, including on error.
 fn parent(path: [u8]) -> (i32, Vec<u8>) needs { Os } fails { Problem } {
-    let flags = DIRECTORY | NOFOLLOW
+    let flags = PATH_ONLY | DIRECTORY | NOFOLLOW
     let dir = Os.open(-100, if path[0] == '/' { "/\0" } else { ".\0" }, flags, 0)
     if dir < 0 { fail Problem.Unsafe }
     let at: u64 = 0
@@ -113,6 +115,14 @@ fn still_current(dir: i32, name: [u8], original: [i64]) -> bool needs { Os } {
 }
 
 fn replace(dir: i32, name: [u8], original: [i64], result: [u8]) needs { Os } fails { Problem } {
+    // O_PATH cannot be synced. Reopen the pinned parent, never the caller's path.
+    // Write and search permission alone suffice for rename, but not for O_RDONLY.
+    let sync_dir = try { Os.open_sync_dir(dir, ".\0", DIRECTORY | NOFOLLOW, 0)? } catch {
+        std.os.Errno { code } => {
+            if code != std.os.EACCES { fail Problem.Io }
+            -1
+        }
+    }
     let temp = temp_name()?
     // O_WRONLY | O_CREAT | O_EXCL, initially private. No existing file is truncated.
     let fd = Os.open(dir, temp, NOFOLLOW | 0xc1, 384)
@@ -123,6 +133,8 @@ fn replace(dir: i32, name: [u8], original: [i64], result: [u8]) needs { Os } fai
         let _ = Os.remove(dir, temp, 0)
         fail Problem.Io
     }
+    // The new file is already visible. Never undo it or unlink a reused name.
+    if sync_dir >= 0 && Os.sync(sync_dir) != 0 { fail Problem.AppliedUnsynced }
 }
 
 /// Check the opened file against the directory entry before reading it. Only

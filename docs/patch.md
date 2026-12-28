@@ -56,13 +56,17 @@ Binary patches, mode changes, adds, deletes, copies, renames, combined diffs and
 
 `--dry-run` opens the target and any named input with Linux `O_NOATIME`, applies all hunks in memory and checks that the target still matches the initial file information. It leaves file contents and metadata alone and creates no temporary files. Linux can deny `O_NOATIME` for a readable patch owned by another user. A dry run cannot test whether a later write, sync or rename will succeed. A real edit checks the file and patch again.
 
-Both modes use the same diagnostics and target checks. A missing target, symlink or directory exits 2 even where GNU patch 2.8 reports a failed or ignored hunk and exits 1. An empty patch, a symlink as input or repeated input options also exit 2, even where GNU patch accepts them.
+Both modes use the same input and target checks. A missing target, symlink or directory exits 2 even where GNU patch 2.8 reports a failed or ignored hunk and exits 1. An empty patch, a symlink as input or repeated input options also exit 2, even where GNU patch accepts them.
 
 ## Replacement
 
 Use an ordinary owner-writable file owned by the caller. The command refuses `..` components, symlinks at any level, hard-linked files, special permission bits and extended attributes. The directory must allow a temporary file. The filesystem needs directory-relative operations, extended attribute listing, file sync and atomic rename. The command also uses Linux `getrandom` for the temporary name.
 
-The entire edit is checked in memory before a temporary file is created beside the target. The replacement keeps the group and permission bits. After writing, syncing and closing it, the command checks the target's identity, size, mode, ownership and timestamps again before renaming. Use a trusted directory and serialize writers. Another writer can still race the final check and rename. A crash can leave a temporary file, and the parent directory is not synced.
+The entire edit is checked in memory before a temporary file is created beside the target. The replacement keeps the group and permission bits. After writing, syncing and closing it, the command checks the target's identity, size, mode, ownership and timestamps again before renaming.
+
+For a real edit, the command opens `.` relative to the pinned parent directory before creating the temporary file. This gives it a descriptor it can sync after the rename. If Linux denies read access (`EACCES`), the edit can still succeed with write and search permissions alone and skips the directory sync. Other errors opening the directory for sync stop the edit before replacement.
+
+If the directory sync fails, the command exits 2 and reports `patch applied but could not sync parent directory`. The new file is already visible. Check the target before retrying. Use a trusted directory and serialize writers. Another writer can still race the final check and rename. A crash can leave a temporary file. Durability depends on the filesystem and storage.
 
 ## Checks and measurements
 
@@ -70,7 +74,7 @@ Run `uv run --no-project python test/patch.py` after building. Set `ORIGINAL` to
 
 The named-input checks compare both spellings with GNU patch on a Git diff and a two-hunk edit with and without a line feed after the final marker. They also cover conflicting stdin, missing and malformed inputs, permissions, ambiguous options and unsafe paths.
 
-The stripped build measured 138,800 bytes on m64 with clang 19, up 768 bytes from `f83d4e0`. The timings below cover real edits on the earlier build at `f71b36e`. They are median wall times for 21 verified calls per program after three warmups, alternating order on one low-priority core. Python supplied a GNU diff 3.10 patch through stdin and captured both streams. Startup and file replacement on tmpfs are included. File preparation and result checks are excluded.
+The stripped build measured 138,928 bytes on m64 with clang 19, up 128 bytes from `cf386df`. The timings below cover real edits on the earlier build at `f71b36e`, before directory syncing. They are median wall times for 21 verified calls per program after three warmups, alternating order on one low-priority core. Python supplied a GNU diff 3.10 patch through stdin and captured both streams. Startup and file replacement on tmpfs are included. File preparation and result checks are excluded.
 
 | Original | Hunks | GNU patch 2.8 | out/patch |
 |---|---:|---:|---:|

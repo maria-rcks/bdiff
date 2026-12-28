@@ -4,6 +4,6 @@ Package {
     entry: "bpatch.main"
     toolchain: "0.0.22"
     ffi: Ffi {
-        symbols: ["openat", "close", "read", "write", "fstat", "fstatat", "flistxattr", "geteuid", "fchown", "fchmod", "fsync", "getrandom", "renameat", "unlinkat"]
+        symbols: ["openat", "__errno_location", "close", "read", "write", "fstat", "fstatat", "flistxattr", "geteuid", "fchown", "fchmod", "fsync", "getrandom", "renameat", "unlinkat"]
     }
 }

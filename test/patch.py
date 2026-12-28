@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exact unified edits against GNU patch, plus all-or-nothing failure checks."""
+"""Exact unified edits against GNU patch, plus replacement and refusal checks."""
 import ctypes
 import fcntl
 import os
@@ -61,6 +61,35 @@ def snapshot():
 def limit_write():
     signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
     resource.setrlimit(resource.RLIMIT_FSIZE, (2, 2))
+
+
+def parent_access(target, hunk):
+    # O_PATH traversal produces no IN_OPEN. Only a real edit should reopen
+    # sub/ for syncing. Watching its parent excludes files inside sub/.
+    libc = ctypes.CDLL(None)
+    watch = libc.inotify_init1(os.O_CLOEXEC)
+    assert watch >= 0
+    try:
+        assert libc.inotify_add_watch(watch, b".", 0x20) >= 0
+        assert run(ours, target, hunk, dry=True) == (0, b"", b"")
+        assert not select.select([watch], [], [], 0)[0]
+        assert run(ours, target, hunk) == (0, b"", b"")
+        assert select.select([watch], [], [], 0)[0]
+        assert os.read(watch, 4096)[16:].rstrip(b"\0") == os.fsencode(target.parent)
+    finally:
+        os.close(watch)
+
+    # Write and search are sufficient even without directory read permission.
+    target.write_bytes(b"old\n")
+    mode = stat.S_IMODE(target.parent.stat().st_mode)
+    target.parent.chmod(0o300)
+    try:
+        assert run(ours, target, hunk, dry=True) == (0, b"", b"")
+        assert target.read_bytes() == b"old\n"
+        assert run(ours, target, hunk) == (0, b"", b"")
+        assert target.read_bytes() == b"new\n"
+    finally:
+        target.parent.chmod(mode)
 
 
 def git_edits(target):
@@ -261,6 +290,8 @@ def check():
                 final_markers += 1
 
     hunk = b"@@ -1 +1 @@ function\n-old\n+new\n"
+    target.write_bytes(b"old\n")
+    parent_access(target, hunk)
     # Neither label may direct a write. Only the explicit absolute path is editable.
     victim = Path("other")
     victim.write_bytes(b"old\n")

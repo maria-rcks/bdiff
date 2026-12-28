@@ -2,7 +2,7 @@
 namespace bpatch
 
 @derive(Copy)
-pub enum Problem { Malformed, Mismatch, Unsafe, TooLarge, Io }
+pub enum Problem { Malformed, Mismatch, Unsafe, TooLarge, Io, AppliedUnsynced }
 
 /// Limit each input independently. Output is bounded by their combined size.
 pub const LIMIT: u64 = 16777216

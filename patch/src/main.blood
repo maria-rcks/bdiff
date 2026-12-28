@@ -68,6 +68,10 @@ pub fn main() -> u8 {
                 let _ = Os.write(2, "patch: cannot read input or save result\n")
                 2
             }
+            Problem.AppliedUnsynced => {
+                let _ = Os.write(2, "patch: patch applied but could not sync parent directory\n")
+                2
+            }
         }
     }
 }
