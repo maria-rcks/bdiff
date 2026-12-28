@@ -35,6 +35,8 @@ Even with `--color=always`, ed (`-e`) and RCS (`-n`) scripts stay plain. Brief c
 
 `diff -y --color=always old new` colors left-only rows red and right-only rows green. Paired changes and common lines stay plain.
 
+With `-By`, blank-only changes count as common lines. Unpaired common lines have a plain `(` on the left or `)` on the right. Use `--suppress-common-lines` to hide them. If all changes are ignored, the exit status is 0.
+
 With normal, unified (`-u`) or context (`-c`) output, `--suppress-blank-empty` removes the prefix spaces on empty lines. Change marks (`<`, `>`, `+`, `-` or `!`) stay. Lines containing spaces or tabs keep their full prefixes.
 
 `diff -u --from-file=OLD NEW` and `diff -u --to-file=NEW OLD` both compare files in the same order as `diff -u OLD NEW`. Either option also accepts the name as a separate argument. Repeating an option requires the same spelling of the name each time.
@@ -59,7 +61,7 @@ A call goes there as a whole or not at all, and before anything is printed or re
 - `-S` outside byte order or with conflicting starting names
 - `--horizon-lines` with a nonzero value
 - `--suppress-blank-empty` with formats other than normal, unified and context
-- `-y` with `-B` unless `-q` is set, and custom colors with `--palette`
+- custom colors with `--palette`
 - `-p` with an explicit format other than context or unified, and `--color=auto` on a terminal
 - exclude patterns with `[`, `\` or `/`, and options with quotes or letters outside of ASCII
 - languages other than English, locales with another order than bytes or English, and with `-u` or `-c` time zones written out with summer time, such as `CET-1CEST,M3.5.0,M10.5.0/3`

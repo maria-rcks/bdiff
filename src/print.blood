@@ -562,14 +562,15 @@ pub fn side(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list
     if !only_changes { both(mut out, k, a, i, a.len(), b, j, b.len(), left_column) }
 }
 
-/// The rows of a stretch without changes.
+/// Ignored blank edits can leave unequal numbers of lines between changes.
 fn both(mut out: std.bytes.Bytes, k: Columns, a: [u8], a_from: u64, a_to: u64, b: [u8], b_from: u64, b_to: u64, left_column: bool) {
     let i = a_from
     let j = b_from
-    while i < a_to {
+    while i < a_to || (!left_column && j < b_to) {
         let p = std.num.min(std.bytes.find_byte(a, i, a_to, '\n') + 1, a_to)
-        let q = std.num.min(std.bytes.find_byte(b, j, b_to, '\n') + 1, b_to)
-        if left_column { row(mut out, k, a[i..p], '(', b[0..0]) } else { row(mut out, k, a[i..p], ' ', b[j..q]) }
+        let q = if left_column { j } else { std.num.min(std.bytes.find_byte(b, j, b_to, '\n') + 1, b_to) }
+        let mark: u8 = if i == p { ')' } else if j == q { '(' } else { ' ' }
+        row(mut out, k, a[i..p], mark, b[j..q])
         i = p
         j = q
     }

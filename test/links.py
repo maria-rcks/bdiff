@@ -130,6 +130,9 @@ with tempfile.TemporaryDirectory() as tmp:
     for opts in ((), ("--left-column",), ("--suppress-common-lines",)):
         side = ("-y", "-W30", "--color=always", *opts)
         calls.extend([
+            (*side, "-Bs", "gap", "joined"),
+            (*side, "--ignore-blank-lines", "joined", "gap"),
+            (*side, "-B", "old.txt", "new.txt"),
             (*side, "gap", "joined"),
             (*side, "joined", "gap"),
             (*side, "old.txt", "new.txt"),
@@ -261,6 +264,14 @@ with tempfile.TemporaryDirectory() as tmp:
                     results.append((p.returncode, p.stdout, p.stderr, stream.read()))
             assert results[0] == results[1], args
     stdin_cases = [
+        (b"\n", ("-By", "-W8", "-", "empty")),
+        (b"\n", ("-By", "-W8", "empty", "-")),
+        (b"first\n\nlast", ("-By", "--color=always", "-", "joined")),
+        (b"first\n\nlast", ("-By", "--color=always", "joined", "-")),
+        (b"\nfirst\nlast\nextra\n", ("-By", "--color=always", "-W30", "-", "joined")),
+        (b"\nfirst\nlast\nextra\n", ("-By", "--suppress-common-lines", "-W30", "joined", "-")),
+        (b"first\n \nlast", ("-Byw", "-s", "joined", "-")),
+        (b"first\n \nlast", ("-By", "-s", "joined", "-")),
         (b"first\nother\nextra\nlast", ("--side-by-side", "--color=always", "-W32", "-", "filled")),
         (b"first\nother\nextra\nlast", ("-y", "--color=always", "-W32", "filled", "-")),
         (b"first\nlast\n", ("-y", "--color=always", "-", "joined")),
@@ -279,10 +290,12 @@ with tempfile.TemporaryDirectory() as tmp:
         want, got = (run(program, *args) for program in (theirs, ours))
         assert want == got, (args, want, got)
     # The guard only returns 97 if it receives the original pipe contents.
-    for style in ("-By", "-uc", "-cT", "-en", "-ep", "-nT"):
+    for style in ("-uc", "-cT", "-en", "-ep", "-nT"):
         assert run(ours, style, "--color=always", "-", "new.txt") == (97, b"", b""), style
-    for option in ("--palette=ad=33:de=35", "--ignore-blank-lines", "-W0", "--suppress-blank-empty"):
-        assert run(ours, "-y", "--color=always", option, "-", "gap") == (97, b"", b""), option
+    for option in ("--palette=ad=33:de=35", "-W0", "--suppress-blank-empty", "-u"):
+        for form in ("-y", "-By"):
+            assert run(ours, form, "--color=always", option, "-", "gap") == (97, b"", b""), option
+    assert run(ours, "-By", "-", "gap", locale="C.UTF-8") == (97, b"", b"")
     for form in ("-e", "-n"):
         assert run(ours, form, "--color=always", suppress, "-", "new.txt") == (97, b"", b""), form
         assert run(ours, form, "--color=bad", "-", "new.txt") == (97, b"", b""), form
