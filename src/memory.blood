@@ -45,6 +45,7 @@ pub shareable extern service MemSys {
     fn get_errno() -> i32 = "bdiff_mem_get_errno";
     fn set_errno(e: i32) = "bdiff_mem_set_errno";
     fn getrlimit(what: i32, mut r: Rlimit) -> i32 = "getrlimit";
+    fn sched_getaffinity(pid: i32, size: u64, @ptr mut mask: [u64]) -> i32 = "sched_getaffinity";
     fn sys_mmap(nr: i64, at: u64, len: u64, prot: i32, flags: i32, fd: i32, from: i64) -> u64 = "syscall";
     fn sys_munmap(nr: i64, at: u64, len: u64) -> i32 = "syscall";
     fn madvise(addr: u64, len: u64, advice: i32) -> i32 = "madvise";
@@ -115,13 +116,24 @@ priv fn under_limit(what: i32) -> bool needs { MemSys } {
     MemSys.getrlimit(what, mut room) == 0i32 && room.cur < (2u64 << 30u64)
 }
 
+/// Extra workers only take turns when the process can run on a single CPU.
+/// Keep the usual policy if the kernel can't return the mask in a cpu_set_t.
+@overflow(wrap)
+priv fn one_cpu() -> bool needs { MemSys } {
+    let mask: [u64; 16] = [0u64; 16]
+    if MemSys.sched_getaffinity(0i32, 128u64, mut mask) != 0i32 { return false }
+    let count: u64 = 0u64
+    for word in mask { count += word.popcount() }
+    count == 1u64
+}
+
 @c_fn("bdiff_scarce", signal_safe: true)
 @overflow(wrap)
 pub fn bdiff_scarce() -> i32 needs { MemSys } {
     let m = empty_meta()
     MemSys.load_meta(mut m)
     if m.scarce_known == 0i32 {
-        m.scarce_known = if under_limit(RLIMIT_AS) || under_limit(RLIMIT_DATA) { 2i32 } else { 1i32 }
+        m.scarce_known = if under_limit(RLIMIT_AS) || under_limit(RLIMIT_DATA) || one_cpu() { 2i32 } else { 1i32 }
         MemSys.save_meta(m)
     }
     if m.scarce_known == 2i32 { 1i32 } else { 0i32 }

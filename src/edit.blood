@@ -43,12 +43,12 @@ const PAGE: u64 = 262144
 pub shareable extern service Memory {
     /// Brings `d[at]` closer to the processor. `at` may lie outside.
     fn fetch(@ptr d: [u64], at: u64) = "bdiff_fetch";
-    /// 1 where addresses are so few that more threads would cost the answer.
+    /// 1 when memory limits or CPU affinity call for one thread.
     fn scarce() -> i32 = "bdiff_scarce";
 }
 
-/// Whether several threads share some work: only when there is much of it, and when addresses aren't scarce. Each
-/// thread reserves 8 MB for its stack, and under a limit the texts need them more.
+/// Share large jobs only when several CPUs are available and there is room
+/// for the 8 MB stack each worker reserves.
 @inline
 pub fn spread(much: bool) -> bool needs { Memory } { much && Memory.scarce() == 0 }
 

@@ -50,3 +50,23 @@ Start, the first version that was exact: two small files 0.9 ms, 1 MB with 20 ch
 
 - **100 MB with 30,000 changes**, against Blood's bdiff. By itself it is won now, 86 against 93 ms. In the table it is lost, because programs that use gigabytes run in between, and the virtual machine gives what they free back to its host: see [numbers.md](numbers.md). bdiff needs 300 MB of fresh memory for this row, two thirds of it for the copies of both files. Without them what is printed could be other text than what was compared. The time goes to the search (28 ms), splitting and hashing both files (17), reading and the end of the program (13), checking and sliding (8), counting (7), printing (5) and the rest (11). Blood's bdiff looks closely only around the places that differ. That alone can't show which of several shortest edits GNU picks: how often a line occurs in the whole file decides what is left out, and where a deep search is split depends on all changes before. The stand-ins of the short way are a proof of that kind, but they need about 200 equal lines between two changes, and here there are 113.
 - **Shuffled lines and lines of 5 kinds** need a deep search, which bdiff does on several threads. On a machine whose processors are taken by others that wins nothing.
+
+## When only one CPU is available
+
+On Linux, bdiff now checks the CPU affinity mask when it first decides whether to start workers. With one CPU it uses the serial paths for reading, comparing and printing. With more CPUs or an unavailable mask it keeps the previous memory-limit checks.
+
+These are separate single-core measurements on m64, with both release builds made using Blood 0.0.22 and clang 19. The table shows median wall times in milliseconds for 15 runs per program in rotating, shuffled order on one low-priority CPU. Python captured both output streams and checked them and the exit status against GNU diff 3.10 on every call. A guard caught any handoff. Files were on tmpfs, with setup and checks outside the timed calls.
+
+| 8 MiB files, `-u` | Before (`fa65ccc`) | After | GNU 3.10 | Faster than before |
+|---|---:|---:|---:|---:|
+| Identical | 5.40 | 4.94 | 31.46 | 11/15 |
+| First line changed | 15.13 | 13.48 | 31.18 | 14/15 |
+| Middle changed | 18.90 | 15.78 | 31.81 | 15/15 |
+| Last line changed | 18.65 | 17.60 | 30.19 | 13/15 |
+| 30 changes | 19.16 | 16.75 | 75.30 | 13/15 |
+
+To make the inputs, repeat the 32,768 lines `"line %06d: char *key = value;   \n" % i` starting at zero and cut at `n = 8 * 1024**2` bytes. In the second file replace a byte with `!` at offset 1, `n // 2`, `n - 2`, or each offset in `range(n // 31, n - 1, n // 30)`.
+
+With another 12 runs per program in a different order, the four edit rows improved again. Across the two runs, 96 of 108 matched edits were faster. Median involuntary context switches per edit fell from 8–10.5 to 3–4. GNU patch 2.8 accepted each patch in a dry run and reproduced the second file byte for byte on a disposable copy.
+
+The 32 MiB equal-file comparison was inconclusive (7 wins in 15, then 10 in 12). These results leave the four-core 100 MB comparison with Blood's bdiff in [numbers.md](numbers.md) open.
