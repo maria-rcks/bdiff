@@ -48,11 +48,19 @@ with tempfile.TemporaryDirectory() as tmp:
     for side in "left", "right":
         folder = root / side
         (folder / "src/deep").mkdir(parents=True)
-        for name in ("10", "2", "Z", "main", "main.c", "src/a", "src/deep/A", "z"):
+        for name in ("10", "2", "Z", "main", "main.c", "src/a", "src/main.c", "src/deep/A", "src/deep/file", "z"):
             (folder / name).write_text(side + "\n")
         (folder / "same").write_text("same\n")
     (root / "left/one").write_text("left\n")
     (root / "right/two").write_text("right\n")
+    (root / "patterns").write_bytes(b"\nmain*\n\n?\t\r\n  \ndeep")
+    (root / "skip list").write_bytes(b"one\n two\nsame \n")
+    (root / "empty").write_bytes(b"")
+    (root / "limit").write_bytes(b"\n" * 65532 + b"main")
+    (root / "alias").symlink_to("patterns")
+    (root / "bad").write_bytes(b"main\n[ab]\n")
+    (root / "binary").write_bytes(b"main\0src")
+    os.mkfifo(root / "pipe")
 
     before = snapshot(root)
     cases = [
@@ -76,6 +84,14 @@ with tempfile.TemporaryDirectory() as tmp:
     ]
     calls = [("--no-dereference", *args) for args in cases]
     calls.extend((*args, "left", "right") for args in starts)
+    excludes = [
+        ("-X", "patterns"), ("-ruXpatterns",), ("-rN", "--exclude-from=patterns"),
+        ("-rs", "--exclude-from", "skip list"), ("-rqX", "empty"), ("-rXlimit",),
+        ("-rSmain", "-Xpatterns", "-x", "same"),
+        ("-X", "skip list", "-rXpatterns", "-x", "two"),
+    ]
+    calls.extend((*args, "left", "right") for args in excludes)
+    calls.append(("--no-dereference", "-rXpatterns", "a", "b"))
     calls.extend([("-rSsrc", "a", "b"), ("-Szz", "-", "left/main"), ("-Szz", "left", "right/main")])
     for args in calls:
         want, got = (run(program, *args) for program in (theirs, ours))
@@ -84,6 +100,18 @@ with tempfile.TemporaryDirectory() as tmp:
     for opts in (("-Sa", "-Sb"), ("-S", "", "-Sa"), ("-Sm", "-x", "[ab]"), ("--starting-file=é",)):
         assert run(ours, *opts, "-", "left/main") == (97, b"", b"")
     assert run(ours, "-Sm", "-", "left/main", locale="en_US.UTF-8") == (97, b"", b"")
+    for path in ("-", "pipe", "missing", "alias", "left", "bad", "binary"):
+        assert run(ours, "-rX", path, "left", "right") == (97, b"", b""), path
+    assert run(ours, "-Xpatterns", "--exclude-from=-", "left", "right") == (97, b"", b"")
+    assert run(ours, "-Xlimit", "-Xpatterns", "left", "right") == (97, b"", b"")
+    assert run(ours, "-Xpatterns", "-", "left/main") == (97, b"", b"")
+    if os.geteuid() != 0:
+        mode = (root / "patterns").stat().st_mode
+        (root / "patterns").chmod(0)
+        try:
+            assert run(ours, "-Xpatterns", "left", "right") == (97, b"", b"")
+        finally:
+            (root / "patterns").chmod(mode)
     # Without the option, the original still follows live links.
     assert run(ours, "-u", "a/live", "b/live") == run(theirs, "-u", "a/live", "b/live")
     assert before == snapshot(root)

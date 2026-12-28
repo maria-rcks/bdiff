@@ -23,7 +23,7 @@ Put it in a folder that comes first on `PATH`. The original has to stay at `/usr
 ## What it answers itself
 
 - **Forms:** normal, `-u`, `-U`, `-c`, `-C`, `-e`, `-n`, `-y` with `-W`, `--left-column` and `--suppress-common-lines`, `-q`, `-s`
-- **Folders:** `-r`, `-N`, `-P`, `-x`, `-S` (`--starting-file`) in byte order, `--no-dereference`
+- **Folders:** `-r`, `-N`, `-P`, `-x`, `-X` (`--exclude-from`), `-S` (`--starting-file`) in byte order, `--no-dereference`
 - **What to ignore:** `-w`, `-b`, `-Z`, `-i`, `-B`, `--strip-trailing-cr`
 - **The rest:** `-a`, `-d`, `-p`, `--label`, `--color`, standard input, pipes, binary files, missing last line feeds
 
@@ -31,11 +31,14 @@ Put it in a folder that comes first on `PATH`. The original has to stay at `/usr
 
 `LC_ALL=C diff -r -S main old new` skips top-level names that sort before `main` on either side. If `main` is absent, comparison starts with the next name. Inside each selected subfolder, all names are eligible. Exclusions still apply at every level.
 
+`diff -r -X patterns old new` reads one pattern per line. Each works like `-x`. Blank lines and trailing whitespace are ignored. Leading spaces and `#` are literal, and the last line needs no final newline. You can combine several pattern files with `-x` and `-S`.
+
 ## What goes to the original
 
 A call goes there as a whole or not at all, and before anything is printed or read from a pipe:
 
-- all other options, such as `-I`, `-F`, `-D`, `-E`, `-t`, `-T`, `-l`, `-X`, `--from-file` and the `--*-format` ones, abbreviated long options, wrong calls, `--help` and `--version`
+- all other options, such as `-I`, `-F`, `-D`, `-E`, `-t`, `-T`, `-l`, `--from-file` and the `--*-format` ones, abbreviated long options, wrong calls, `--help` and `--version`
+- `-X` with stdin as a pattern file or operand, unreadable files, symlinks, nonregular files, more than 64 KiB of pattern files in total, or patterns outside printable ASCII after trimming
 - `-S` outside byte order or with conflicting starting names
 - `-B` with `-y`, `-p` without `-u` or `-c`, `--color` with other forms than normal and `-u`, and `--color=auto` on a terminal
 - exclude patterns with `[`, `\` or `/`, and options with quotes or letters outside of ASCII
@@ -69,7 +72,7 @@ test/real.py https://github.com/nginx/nginx.git 20000 -- -u
 test/small.py 6 3              # all pairs of files with up to 6 lines of 3 kinds
 test/hard.sh                   # files made to break the short way for mostly equal files
 test/streams.sh                # pipes, permissions, files being written to, and what can stand in the original's place
-test/links.py                  # symbolic links, loops, starting names and early handover
+test/links.py                  # symbolic links, loops, starting names, exclude files and early handover
 test/frequent.py               # the probes behind one of the rules
 ```
 

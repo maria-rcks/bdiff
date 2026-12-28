@@ -94,8 +94,48 @@ fn set_form(mut o: Options, mut given: bool, form: Form) fails { Unsure } {
     o.form = form
 }
 
+/// Read only a small regular file. Never open a known pipe, and don't block
+/// or follow a link if the entry changes between lstat and open.
+fn exclude_file(path: [u8], limit: u64) -> Vec<u8> needs { Sys, std.os.Libc } fails { Unsure } {
+    let before = try { stat(path, true)? } catch { _ => { fail Unsure { why: 17 } } }
+    if before.kind() != .Regular || before.size() > limit { fail Unsure { why: 17 } }
+    let flags = follow_flags(true) | 0x80900 // O_CLOEXEC | O_NONBLOCK | O_NOCTTY
+    let fd = try { Sys.open(zero_ended(path), flags)? } catch { _ => { fail Unsure { why: 17 } } }
+    let now = Stat.empty()
+    let size = before.size()
+    let data: Vec<u8> = Vec.with_capacity(size + 1)
+    let ok = try {
+        Sys.fstat(fd, mut now.words)?
+        // A positional read leaves the offset alone. One extra byte detects growth.
+        now.kind() == .Regular && before.same(now) && now.size() == size &&
+            data.read_at(fd, 0, size + 1)? == size
+    } catch { _ => false }
+    if Sys.close(fd) != 0 || !ok { fail Unsure { why: 17 } }
+    data
+}
+
+fn add_exclude(mut o: Options, move pattern: std.bytes.Bytes) fails { Unsure } {
+    for c in pattern.view_of() {
+        if c < ' ' || c > '~' || c == '[' || c == '\\' || c == '/' { fail Unsure { why: 13 } }
+    }
+    o.excludes.push(move pattern)
+}
+
+fn add_patterns(mut o: Options, data: [u8]) fails { Unsure } {
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.bytes.find_byte(data, at, data.len(), '\n')
+        let stop = end
+        while stop > at && bdiff.edit.is_space(data[stop - 1]) { stop -= 1 }
+        if stop > at {
+            add_exclude(mut o, std.bytes.Bytes.from_vec(data[at..stop].to_vec()))?
+        }
+        at = end + 1
+    }
+}
+
 /// Reads the arguments after the program's name.
-pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options fails { Unsure } {
+pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs { Sys, std.os.Libc } fails { Unsure } {
     let o = Options {
         form: .Normal, context: 0, brief: false, say_same: false, recursive: false, no_dereference: false, new_file: false, first_new_file: false,
         text: false, minimal: false, space: .All, any_case: false, blank_lines: true, strip_cr: false, functions: false,
@@ -104,6 +144,7 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options fails 
     }
     let given = false
     let width_given = false
+    let exclude_files: Vec<std.bytes.Bytes> = []
     let only_files = false
     let i: u64 = 0
     while i < args.len() {
@@ -125,7 +166,7 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options fails 
             let has = eq < w.len()
             let value: [u8] = if has { w[eq + 1..] } else { w[eq..] }
             // these take a value, from the next argument if need be
-            if name.eq("label") || name.eq("exclude") || name.eq("width") || name.eq("starting-file") {
+            if name.eq("label") || name.eq("exclude") || name.eq("width") || name.eq("starting-file") || name.eq("exclude-from") {
                 let v = std.bytes.Bytes.from_vec(value.to_vec())
                 if !has {
                     if i >= args.len() { fail Unsure { why: 4 } }
@@ -135,7 +176,8 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options fails 
                     o.given.push(v.clone())
                 }
                 if name.eq("label") { o.labels.push(move v) }
-                else if name.eq("exclude") { o.excludes.push(move v) }
+                else if name.eq("exclude") { add_exclude(mut o, move v)? }
+                else if name.eq("exclude-from") { exclude_files.push(move v) }
                 else if name.eq("starting-file") { set_starting_file(mut o, move v)? }
                 else { set_width(mut o, mut width_given, v)? }
                 continue
@@ -181,7 +223,7 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options fails 
         while k < w.len() {
             let c = w[k]
             k += 1
-            if c == 'U' || c == 'C' || c == 'L' || c == 'x' || c == 'W' || c == 'S' {
+            if c == 'U' || c == 'C' || c == 'L' || c == 'x' || c == 'X' || c == 'W' || c == 'S' {
                 let v = std.bytes.Bytes.from_vec(w[k..].to_vec())
                 k = w.len()
                 if v.len() == 0 {
@@ -192,7 +234,8 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options fails 
                     o.given.push(v.clone())
                 }
                 if c == 'L' { o.labels.push(move v) }
-                else if c == 'x' { o.excludes.push(move v) }
+                else if c == 'x' { add_exclude(mut o, move v)? }
+                else if c == 'X' { exclude_files.push(move v) }
                 else if c == 'S' { set_starting_file(mut o, move v)? }
                 else if c == 'W' { set_width(mut o, mut width_given, v)? }
                 else {
@@ -226,10 +269,19 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options fails 
     }
     if o.files.len() != 2 || o.labels.len() > 2 { fail Unsure { why: 9 } }
     if !byte_order && o.starting_file is .Some(_) { fail Unsure { why: 16 } }
-    for x in o.excludes { for c in x.view_of() { if c == '[' || c == '\\' || c == '/' { fail Unsure { why: 13 } } } }
     // `-p` alone means a context diff, and so on: leave the rare mixtures to the original
     if o.functions && o.form != .Unified && o.form != .Context { fail Unsure { why: 10 } }
     if !o.blank_lines && !o.brief && o.form == .Side { fail Unsure { why: 11 } }
     if o.color && o.form != .Normal && o.form != .Unified { fail Unsure { why: 12 } }
+    if exclude_files.len() != 0 {
+        for path in o.files { if path.view_of().eq("-") { fail Unsure { why: 17 } } }
+        for path in exclude_files { if path.view_of().eq("-") { fail Unsure { why: 17 } } }
+        let remaining: u64 = 65536
+        for path in exclude_files {
+            let data = exclude_file(path, remaining)?
+            remaining -= data.len()
+            add_patterns(mut o, data)?
+        }
+    }
     o
 }
