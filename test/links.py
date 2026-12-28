@@ -140,8 +140,14 @@ with tempfile.TemporaryDirectory() as tmp:
             (*side, "-", "filled"),
             (*side, "-s", "left/same", "right/same"),
         ])
+    suppress = "--suppress-blank-empty"
     for form, long_form in (("-e", "--ed"), ("-n", "--rcs")):
         calls.extend([
+            (form, suppress, "gap", "joined"),
+            (form, suppress, "joined", "gap"),
+            (form, suppress, "-B", "joined", "gap"),
+            (long_form, suppress, "--color=always", "empty", "old.txt"),
+            (suppress, form, "-s", "-", "stdin-copy"),
             (form, "--color=always", "old.c", "new.c"),
             ("--color=always", form, "-s", "left/same", "right/same"),
             (form, "-s", "--color=always", "binary", "empty"),
@@ -150,7 +156,6 @@ with tempfile.TemporaryDirectory() as tmp:
             (long_form, "--color=always", "gap", "-"),
             (form, "--color=always", "-s", "-", "stdin-copy"),
         ])
-    suppress = "--suppress-blank-empty"
     for form in ("-u", "-U0", "-U1", "--unified=2", "-c", "-C0", "-C1", "--context=2", "--side-by-side"):
         calls.append((suppress, form, "old.txt", "new.txt"))
     for form in ("--normal", "-c", "-C0", "-y"):
@@ -292,6 +297,13 @@ with tempfile.TemporaryDirectory() as tmp:
         (b"", (suppress, "--color=always", "-", "gap")),
         (b"\n", (suppress, "--color=auto", "-", "/dev/null")),
     ]
+    for form in ("-e", "-n"):
+        stdin_cases.extend([
+            (b"\n", (form, suppress, "-", "empty")),
+            (b"\n", (form, suppress, "empty", "-")),
+            (b"\n.\n..\n.\n \n\t\n", (suppress, form, "empty", "-")),
+            (b"\n.", (form, suppress, "empty", "-")),
+        ])
     for data, args in stdin_cases:
         want, got = (run(program, *args, stdin=data) for program in (theirs, ours))
         assert want == got, (args, want, got)
@@ -308,12 +320,13 @@ with tempfile.TemporaryDirectory() as tmp:
         assert run(ours, "-y", suppress, option, "-", "gap") == (97, b"", b""), option
     assert run(ours, "-By", "-", "gap", locale="C.UTF-8") == (97, b"", b"")
     for form in ("-e", "-n"):
-        assert run(ours, form, "--color=always", suppress, "-", "new.txt") == (97, b"", b""), form
+        for option in ("-p", "-u", "-t", "--palette=ad=33", suppress + "=yes"):
+            assert run(ours, form, suppress, option, "-", "new.txt") == (97, b"", b""), (form, option)
         assert run(ours, form, "--color=bad", "-", "new.txt") == (97, b"", b""), form
     for opts in (("-y", "-u"), ("-y", "-W0"), ("-y", suppress, "-t"), ("-e", "-p"), ("-n", "-T")):
         assert run(ours, "-q", "--color=always", *opts, "-", "new.txt") == (97, b"", b""), opts
     for opts in (("--color=bad",), ("--normal", "--color=always", "-T"), ("-c", "--color=bad"),
-                 ("-e",), ("-n",), ("-uc",), ("-uT",), ("-ut",),
+                 ("-en",), ("-uc",), ("-uT",), ("-ut",),
                  ("-cT",), ("-ct",)):
         assert run(ours, suppress, *opts, "-", "new.txt") == (97, b"", b""), opts
     assert run(ours, "-u", suppress + "=yes", "-", "new.txt") == (97, b"", b"")
