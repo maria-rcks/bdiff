@@ -278,10 +278,9 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
         }
     }
     // --from-file supplies the first operand, --to-file the second.
-    // One side may be stdin. Check the named files before reading anything.
+    // Leave stdin to the ordinary two-operand comparison, even for two dashes.
     if fixed_file is .Some(fixed) {
         if o.files.len() != 1 { fail Unsure { why: 18 } }
-        if fixed.view_of().eq("-") && o.files[0].view_of().eq("-") { fail Unsure { why: 18 } }
         o.files.push(fixed.clone())
         if fixed_first { o.files.swap(0, 1) }
         for path in o.files {

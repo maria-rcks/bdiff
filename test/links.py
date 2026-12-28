@@ -119,7 +119,29 @@ with tempfile.TemporaryDirectory() as tmp:
             ("-s", option + "=-", "stdin-copy"),
             ("-u", "-L", "old", "-L", "new", fixed, "-"),
             ("-u", option + "=-", "--label=old", "--label=new", option, "-", "left/main"),
+            (option + "=-", "-"),
+            ("-s", option, "-", "-"),
+            ("-su", "--label=first", option + "=-", "-"),
+            ("-y", option + "=-", "-"),
         ])
+        # Two dashes name the same input. Keep the writer open so waiting
+        # for EOF fails the test, then check what the next reader receives.
+        for flags in (("-s",), ("-q",), ("-qs", "-L", "first", "-L", "second")):
+            args = (*flags, option + "=-", "-")
+            expected = run(theirs, *args)
+            for program in (theirs, ours):
+                read_fd, write_fd = os.pipe()
+                with os.fdopen(read_fd, "rb") as stream:
+                    with os.fdopen(write_fd, "wb", buffering=0) as writer:
+                        writer.write(b"stdin\n")
+                        p = subprocess.run(["diff", *args], executable=program, env=env, cwd=root,
+                                           stdin=stream, capture_output=True, timeout=5)
+                    assert (p.returncode, p.stdout, p.stderr) == expected and stream.read() == b"stdin\n", args
+                with (root / "stdin-copy").open("rb") as stream:
+                    stream.seek(2)
+                    p = subprocess.run(["diff", *args], executable=program, env=env, cwd=root,
+                                       stdin=stream, capture_output=True, timeout=5)
+                    assert (p.returncode, p.stdout, p.stderr) == expected and stream.tell() == 2, args
         # A brief comparison can stop after the first differing block. Check
         # exactly what a later reader gets from the same pipe.
         for args in (("-q", fixed, "-"), ("-q", option + "=-", "left/main")):
@@ -152,7 +174,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert run(ours, option, path, "right/main") == (97, b"", b""), (option, path)
             assert run(ours, option + "=-", path) == (97, b"", b""), (option, path)
             assert run(ours, option, path, "-") == (97, b"", b""), (option, path)
-        for rest in (("-",), ("left/main", "right/main"), ("-Xpatterns", "left/main"),
+        for rest in (("-", "-"), ("-Xpatterns", "-"), ("left/main", "right/main"), ("-Xpatterns", "left/main"),
                      ("-L1", "-L2", "-L3", "left/main"), (fixed, "left/main")):
             assert run(ours, option + "=-", *rest) == (97, b"", b""), (option, rest)
         for rest in ((), ("right/main", "-"), ("right/main", "left/same"),
