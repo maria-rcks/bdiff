@@ -66,6 +66,12 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "stdin-copy").write_bytes(b"stdin\n")
     os.mkfifo(root / "pipe")
 
+    # Two changes far enough apart for separate function headings with -p.
+    source = (b"int first(void)\n{\n  int x = 1;\n  x++;\n  x++;\n  return x;\n}\n\n"
+              b"int second(void)\n{\n  int y = 2;\n  y++;\n  y++;\n  return y;\n}\n")
+    (root / "old.c").write_bytes(source)
+    (root / "new.c").write_bytes(source.replace(b"return x;", b"return 1;").replace(b"return y;", b"return 2;"))
+
     before = snapshot(root)
     cases = [
         ("-ru", "a", "b"), ("-ruN", "a", "b"), ("-ruP", "b", "a"),
@@ -87,6 +93,12 @@ with tempfile.TemporaryDirectory() as tmp:
         ("-r", "--starting-file=m n", "-x", "A"),
     ]
     calls = [("--no-dereference", *args) for args in cases]
+    for opts in (("-p",), ("--show-c-function",), ("-p", "-Lold", "--label=new"),
+                 ("-pc",), ("-cp",), ("-p", "-u"), ("-up",), ("-p", "-C0"), ("-U1", "-p")):
+        calls.append((*opts, "old.c", "new.c"))
+    calls.extend([("-sp", "old.c", "old.c"), ("-pq", "old.c", "new.c"),
+                  ("-p", "-Lold", "-Lnew", "-", "new.c"),
+                  ("--show-c-function", "-Lold", "-Lnew", "old.c", "-")])
     calls.extend((*args, "left", "right") for args in starts)
     excludes = [
         ("-X", "patterns"), ("-ruXpatterns",), ("-rN", "--exclude-from=patterns"),
@@ -159,6 +171,9 @@ with tempfile.TemporaryDirectory() as tmp:
         want, got = (run(program, *args) for program in (theirs, ours))
         assert want == got, (args, want, got)
     # The guard only returns 97 if it receives the original pipe contents.
+    for style in ("--normal", "-e", "-n", "-y", "-uc", "--color=always"):
+        assert run(ours, "-p", style, "-", "new.c") == (97, b"", b""), style
+    assert run(ours, "-p", "-", "new.c", locale="C.UTF-8") == (97, b"", b"")
     for opts in (("-Sa", "-Sb"), ("-S", "", "-Sa"), ("-Sm", "-x", "[ab]"), ("--starting-file=é",)):
         assert run(ours, *opts, "-", "left/main") == (97, b"", b"")
     assert run(ours, "-Sm", "-", "left/main", locale="en_US.UTF-8") == (97, b"", b"")
