@@ -54,7 +54,7 @@ A call goes there as a whole or not at all, and before anything is printed or re
 - `-X` with stdin as a pattern file or operand, unreadable files, symlinks, nonregular files, more than 64 KiB of pattern files in total, or patterns outside printable ASCII after trimming
 - `-S` outside byte order or with conflicting starting names
 - `--horizon-lines` with a nonzero value
-- `--suppress-blank-empty` with colored normal output or with formats other than normal, unified and context
+- `--suppress-blank-empty` with formats other than normal, unified and context
 - `-B` with `-y`, `-p` with an explicit format other than context or unified, `--color` with other forms than normal and `-u`, and `--color=auto` on a terminal
 - exclude patterns with `[`, `\` or `/`, and options with quotes or letters outside of ASCII
 - languages other than English, locales with another order than bytes or English, and with `-u` or `-c` time zones written out with summer time, such as `CET-1CEST,M3.5.0,M10.5.0/3`

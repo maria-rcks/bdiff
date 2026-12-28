@@ -84,22 +84,20 @@ fn Lines.left(l: Lines, i: u64) -> u64 { l.starts.len() - 1 - i }
 /// Prints line `at` behind `mark`.
 fn line(mut out: std.bytes.Bytes, text: [u8], l: Lines, at: u64, mark: [u8], paint: [u8], suppress_blank_empty: bool) {
     let start = l.starts[at].to_u64()
+    let end = l.starts[at + 1].to_u64()
+    let ended = text[end - 1] == '\n'
+    if paint.len() > 0 { out.push_bytes(paint) }
     // In normal and context diffs an empty line keeps only the change mark, if any.
     if suppress_blank_empty && text[start] == '\n' {
         if mark[0] != ' ' { out.push_byte(mark[0]) }
-        out.push_byte('\n')
-        return
-    }
-    let end = l.starts[at + 1].to_u64()
-    let ended = text[end - 1] == '\n'
-    if paint.len() > 0 {
-        out.push_bytes(paint)
+    } else {
         out.push_bytes(mark)
+    }
+    if paint.len() > 0 {
         out.push_bytes(text[start..if ended { end - 1 } else { end }])
         out.push_bytes(PLAIN)
         out.push_byte('\n')
     } else {
-        out.push_bytes(mark)
         out.push_bytes(text[start..end])
         if !ended { out.push_byte('\n') }
     }

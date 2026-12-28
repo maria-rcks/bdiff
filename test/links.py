@@ -127,6 +127,12 @@ with tempfile.TemporaryDirectory() as tmp:
         (suppress, "empty", "old.txt"),
         (suppress, "--color=never", "gap", "filled"),
         ("--normal", suppress, "--color=auto", "filled", "gap"),
+        (suppress, "--color=always", "gap", "joined"),
+        ("--normal", "--color=always", suppress, "joined", "gap"),
+        (suppress, "--color=always", "gap", "filled"),
+        ("--normal", suppress, "--color=always", "filled", "gap"),
+        ("--color=always", suppress, "old.txt", "empty"),
+        ("--color=always", suppress, "empty", "old.txt"),
         ("--normal", "gap", "filled"),
         ("-u", suppress, "--color=always", "gap", "filled"),
         ("-c", "old.txt", "new.txt"),
@@ -209,15 +215,22 @@ with tempfile.TemporaryDirectory() as tmp:
                                        stdin=stream, capture_output=True, timeout=5)
                     results.append((p.returncode, p.stdout, p.stderr, stream.read()))
             assert results[0] == results[1], args
-    blank_stdin = [(suppress, "-", "/dev/null"), ("--normal", suppress, "/dev/null", "-")]
-    for args in blank_stdin:
-        want, got = (run(program, *args, stdin=b"\n") for program in (theirs, ours))
+    blank_stdin = [
+        (b"\n", (suppress, "-", "/dev/null")),
+        (b"\n", ("--normal", suppress, "/dev/null", "-")),
+        (b"\n\n", (suppress, "--color=always", "-", "/dev/null")),
+        (b"\n", ("--normal", suppress, "--color=always", "/dev/null", "-")),
+        (b"", (suppress, "--color=always", "-", "gap")),
+        (b"\n", (suppress, "--color=auto", "-", "/dev/null")),
+    ]
+    for data, args in blank_stdin:
+        want, got = (run(program, *args, stdin=data) for program in (theirs, ours))
         assert want == got, (args, want, got)
     for args in calls:
         want, got = (run(program, *args) for program in (theirs, ours))
         assert want == got, (args, want, got)
     # The guard only returns 97 if it receives the original pipe contents.
-    for opts in (("--color=always",), ("--normal", "--color=always"),
+    for opts in (("--color=bad",), ("--normal", "--color=always", "-T"), ("-p", "--color=always"),
                  ("-e",), ("-n",), ("-y",), ("-uc",), ("-uT",), ("-ut",),
                  ("-cT",), ("-ct",), ("-c", "--color=always")):
         assert run(ours, suppress, *opts, "-", "new.txt") == (97, b"", b""), opts
