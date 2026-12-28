@@ -15,6 +15,7 @@ ours = Path(os.environ.get("PATCH", "out/patch")).resolve()
 gnu = os.environ.get("GNU_PATCH", "/usr/bin/patch")
 diff = os.environ.get("ORIGINAL", "/usr/bin/diff")
 env = dict(LC_ALL="C", TZ="UTC0", PATH="")
+marker = b"\\ No newline at end of file"
 
 
 def run(program, target, patch, dry=False, source=(), **kwargs):
@@ -96,11 +97,11 @@ def git_edits(target):
                 data = git("-c", "core.quotePath=" + quote, "diff", "--no-color", *flags, "--", name)
                 assert data.startswith(b"diff --git ") and b"\nindex " in data
                 patches.append(data)
-                compare_git_edit(target, data, mode, before, after)
+                compare_edit(target, data, mode, before, after)
         return patches
 
 
-def compare_git_edit(target, data, mode, before, after):
+def compare_edit(target, data, mode, before, after):
     for program in (gnu, ours):
         target.write_bytes(before)
         target.chmod(mode)
@@ -123,8 +124,9 @@ def named_input(target, git_patch):
     forms = [("-i", change), ("--input=" + str(change.resolve()),)]
     old = b"old\nkeep\nlast\n"
     hunk = b"@@ -1 +1 @@\n-old\n+new\n"
-    edits = [(git_patch, b"new\nkeep\nlast\n"),
-             (hunk + b"@@ -3 +3 @@\n-last\n+end\n\\ No newline at end of file\n", b"new\nkeep\nend")]
+    two_hunks = hunk + b"@@ -3 +3 @@\n-last\n+end\n" + marker
+    edits = [(git_patch, b"new\nkeep\nlast\n"), (two_hunks + b"\n", b"new\nkeep\nend"),
+             (two_hunks, b"new\nkeep\nend")]
     for data, after in edits:
         change.write_bytes(data)
         change.chmod(0o444)
@@ -206,6 +208,7 @@ def check():
         (b"a" * 20000 + b"\n", b"b" * 20000 + b"\n"),
     ]
     successes = 0
+    final_markers = 0
     for before, after in edits:
         old.write_bytes(before)
         new.write_bytes(after)
@@ -229,6 +232,10 @@ def check():
                 assert old.read_bytes() == before and new.read_bytes() == after
                 assert list(target.parent.iterdir()) == [target]
             successes += 1
+            if d.stdout.endswith(marker + b"\n"):
+                # Only the marker loses its terminator, never a line of file content.
+                compare_edit(target, d.stdout[:-1], 0o751, before, after)
+                final_markers += 1
 
     hunk = b"@@ -1 +1 @@ function\n-old\n+new\n"
     # Neither label may direct a write. Only the explicit absolute path is editable.
@@ -279,6 +286,12 @@ def check():
         hunk + b"\0", b"@@ -1 +1 @@\n-old\n+bad\0data\n",
     ]
     first = patches[0]
+    last = b"@@ -3 +3 @@\n-last\n+new\n"
+    invalid.extend([
+        last + marker[:-1], last + marker + b" ", last + marker + hunk,
+        last.replace(b"+3 @@", b"+3,2 @@") + marker,
+        b"@@ -3 +3 @@\n-last\n+\n" + marker, hunk + marker,
+    ])
     preamble = first.split(b"@@", 1)[0]
     index = preamble.splitlines()[1]
     invalid.extend([
@@ -357,7 +370,7 @@ def check():
     refuse(target, hunk)
     Path("binary").write_bytes(b"old\n\0")
     refuse("binary", hunk)
-    print(successes, "unified and", len(patches), "Git comparisons, 2 explicit-path checks,",
+    print(successes, "unified,", final_markers, "markers at EOF and", len(patches), "Git comparisons, 2 explicit-path checks,",
           refusals, "safe refusals")
 
 

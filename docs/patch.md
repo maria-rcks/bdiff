@@ -23,6 +23,8 @@ The patch comes from standard input unless you give one `-i CHANGE` or `--input=
 
 Hunks must apply in order at their stated line numbers, with exact context, deletions, counts and final newlines. Zero-context edits, empty ranges, multiple hunks and the English `\ No newline at end of file` marker work. The file and patch can each be up to 16 MiB and must contain no NUL bytes.
 
+The marker can describe the old file, the new file or both. If the patch ends immediately after the complete marker, its own line feed is optional. Hunk rows still need a line feed. Use LF for patch headers and markers. The command preserves CRLF in file content but does not convert an entire CRLF-formatted patch.
+
 There is no path stripping, offset search, fuzz, reversal, file creation or removal, or multi-file input. Deleting all lines leaves an empty file. A mismatch exits 1. Invalid input, unsafe targets and I/O errors exit 2. Success is silent and exits 0. Errors go to standard error. No backups or rejects are produced.
 
 ## Git text diffs
@@ -58,11 +60,11 @@ The entire edit is checked in memory before a temporary file is created beside t
 
 ## Checks and measurements
 
-Run `uv run --no-project python test/patch.py` after building. Set `ORIGINAL` to an absolute path to `out/diff` to generate the same unified diffs with bdiff. The test compares 36 unified diffs and 21 patches from a disposable Git repository against GNU patch, first as dry runs and then as real edits. It checks explicit destinations and exercises 93 refusals including malformed Git headers, a second patch, a late hunk mismatch, a short write and a concurrent edit. It checks timestamps and uses Linux inotify to detect even short-lived files during dry runs.
+Run `uv run --no-project python test/patch.py` after building. Set `ORIGINAL` to an absolute path to `out/diff` to generate the same unified diffs with bdiff. The test compares 36 unified diffs, 11 variants ending immediately after a complete marker and 21 patches from a disposable Git repository against GNU patch, first as dry runs and then as real edits. It checks explicit destinations and exercises 99 refusals including truncated markers, malformed Git headers, a second patch, a late hunk mismatch, a short write and a concurrent edit. It checks timestamps and uses Linux inotify to detect even short-lived files during dry runs.
 
-The named-input checks compare both spellings with GNU patch on a Git diff and a two-hunk edit without a final newline. They also cover conflicting stdin, missing and malformed inputs, permissions, ambiguous options and unsafe paths.
+The named-input checks compare both spellings with GNU patch on a Git diff and a two-hunk edit with and without a line feed after the final marker. They also cover conflicting stdin, missing and malformed inputs, permissions, ambiguous options and unsafe paths.
 
-The stripped build with named input measured 138,032 bytes on m64 with clang 19, up from 135,024 bytes. The timings below cover real edits on the earlier build at `f71b36e`. They are median wall times for 21 verified calls per program after three warmups, alternating order on one low-priority core. Python supplied a GNU diff 3.10 patch through stdin and captured both streams. Startup and file replacement on tmpfs are included. File preparation and result checks are excluded.
+The stripped build measured 138,032 bytes on m64 with clang 19, unchanged from `1313f9e`. The timings below cover real edits on the earlier build at `f71b36e`. They are median wall times for 21 verified calls per program after three warmups, alternating order on one low-priority core. Python supplied a GNU diff 3.10 patch through stdin and captured both streams. Startup and file replacement on tmpfs are included. File preparation and result checks are excluded.
 
 | Original | Hunks | GNU patch 2.8 | out/patch |
 |---|---:|---:|---:|

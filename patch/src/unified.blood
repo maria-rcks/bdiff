@@ -187,7 +187,9 @@ pub fn apply(original: [u8], patch: [u8]) -> Vec<u8> fails { Problem } {
             at = e + 1
             let to = at
             if at < patch.len() && patch[at] == '\\' {
-                expect(patch, mut at, "\\ No newline at end of file\n")?
+                // The complete marker may end at EOF. Hunk rows still require a line feed.
+                expect(patch, mut at, "\\ No newline at end of file")?
+                if at < patch.len() { expect(patch, mut at, "\n")? }
                 if from == e { fail Problem.Malformed }
                 to = e
             }
