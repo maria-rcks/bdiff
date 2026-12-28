@@ -37,7 +37,7 @@ Even with `--color=always`, ed (`-e`) and RCS (`-n`) scripts stay plain. Brief c
 
 With `-By`, blank-only changes count as common lines. Unpaired common lines have a plain `(` on the left or `)` on the right. Use `--suppress-common-lines` to hide them. If all changes are ignored, the exit status is 0.
 
-With normal, unified (`-u`) or context (`-c`) output, `--suppress-blank-empty` removes the prefix spaces on empty lines. Change marks (`<`, `>`, `+`, `-` or `!`) stay. Lines containing spaces or tabs keep their full prefixes.
+With normal, unified (`-u`) or context (`-c`) output, `--suppress-blank-empty` removes the prefix spaces on empty lines. Change marks (`<`, `>`, `+`, `-` or `!`) stay. Lines containing spaces or tabs keep their full prefixes. The option has no effect on side-by-side output (`-y`).
 
 `diff -u --from-file=OLD NEW` and `diff -u --to-file=NEW OLD` both compare files in the same order as `diff -u OLD NEW`. Either option also accepts the name as a separate argument. Repeating an option requires the same spelling of the name each time.
 
@@ -60,7 +60,7 @@ A call goes there as a whole or not at all, and before anything is printed or re
 - `-X` with stdin as a pattern file or operand, unreadable files, symlinks, nonregular files, more than 64 KiB of pattern files in total, or patterns outside printable ASCII after trimming
 - `-S` outside byte order or with conflicting starting names
 - `--horizon-lines` with a nonzero value
-- `--suppress-blank-empty` with formats other than normal, unified and context
+- `--suppress-blank-empty` with `-e` or `-n`
 - custom colors with `--palette`
 - `-p` with an explicit format other than context or unified, and `--color=auto` on a terminal
 - exclude patterns with `[`, `\` or `/`, and options with quotes or letters outside of ASCII
