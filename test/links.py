@@ -72,6 +72,10 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "old.c").write_bytes(source)
     (root / "new.c").write_bytes(source.replace(b"return x;", b"return 1;").replace(b"return y;", b"return 2;"))
 
+    # Four common lines split the hunks at -U1 and join them at -U2.
+    (root / "old.txt").write_bytes(b"\nold\n\n \n\t\n\nbefore\n\nend")
+    (root / "new.txt").write_bytes(b"\nnew\n\n \n\t\n\nafter\n\nend")
+
     before = snapshot(root)
     cases = [
         ("-ru", "a", "b"), ("-ruN", "a", "b"), ("-ruP", "b", "a"),
@@ -108,6 +112,18 @@ with tempfile.TemporaryDirectory() as tmp:
             ("-r", *horizon, "left", "right"),
         ])
     calls.append(("-U1", "--horizon-lines=00", "--horizon-lines", "0", "old.c", "new.c"))
+    suppress = "--suppress-blank-empty"
+    for form in ("-u", "-U0", "-U1", "--unified=2"):
+        calls.append((suppress, form, "old.txt", "new.txt"))
+    calls.extend([
+        ("-u", "old.txt", "new.txt"),
+        ("-up", suppress, "-Lold", "--label=new", "old.c", "new.c"),
+        ("-u", suppress, "empty", "old.txt"),
+        ("-u", suppress, "old.txt", "empty"),
+        ("-u", suppress, "-Lold", "-Lnew", "-", "new.txt"),
+        ("-u", suppress, "-Lold", "-Lnew", "old.txt", "-"),
+        ("-u", suppress, "old.txt", "old.txt"),
+    ])
     calls.extend((*args, "left", "right") for args in starts)
     excludes = [
         ("-X", "patterns"), ("-ruXpatterns",), ("-rN", "--exclude-from=patterns"),
@@ -180,6 +196,9 @@ with tempfile.TemporaryDirectory() as tmp:
         want, got = (run(program, *args) for program in (theirs, ours))
         assert want == got, (args, want, got)
     # The guard only returns 97 if it receives the original pipe contents.
+    for opts in ((), ("-c",), ("-p",), ("-y",), ("-uc",), ("-uT",), ("-ut",)):
+        assert run(ours, suppress, *opts, "-", "new.txt") == (97, b"", b""), opts
+    assert run(ours, "-u", suppress + "=yes", "-", "new.txt") == (97, b"", b"")
     for opts in (("--horizon-lines=1",), ("--horizon-lines", "-1"), ("--horizon-lines=",),
                  ("--horizon-lines=bad",), ("--horizon-lines=0", "--horizon-lines", "1"),
                  ("--horizon-lines=2", "--horizon-lines=0")):

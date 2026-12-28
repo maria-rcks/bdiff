@@ -31,6 +31,8 @@ Put it in a folder that comes first on `PATH`. The original has to stay at `/usr
 
 `--horizon-lines=0` and `--horizon-lines 0` keep the default comparison and leave the number of displayed context lines unchanged.
 
+`diff -u --suppress-blank-empty old new` omits the leading space on empty context lines. Added and deleted empty lines keep their `+` and `-` marks. Other output formats with this option go to the original.
+
 `diff -u --from-file=OLD NEW` and `diff -u --to-file=NEW OLD` both compare files in the same order as `diff -u OLD NEW`. Either option also accepts the name as a separate argument. Repeating an option requires the same spelling of the name each time.
 
 Use regular files or `-` for standard input. For example, `diff -u --from-file=original -` shows what changed from the original file to the text on stdin. In `diff -u --to-file=original -` the comparison goes the other way.

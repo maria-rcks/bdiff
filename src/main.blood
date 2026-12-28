@@ -367,7 +367,7 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
             .Unified => {
                 header(mut r.out.bytes, r.o, 0, a, "---", false)
                 header(mut r.out.bytes, r.o, 1, b, "+++", false)
-                bdiff.print.unified(mut r.out, x, p, y, q, list, context, mut f, r.o.functions, color)
+                bdiff.print.unified(mut r.out, x, p, y, q, list, context, mut f, r.o.functions, color, r.o.suppress_blank_empty)
             },
             .Context => {
                 header(mut r.out.bytes, r.o, 0, a, "***", r.old_dates)

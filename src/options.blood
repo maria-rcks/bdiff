@@ -24,6 +24,7 @@ pub struct Options {
     blank_lines: bool
     strip_cr: bool
     functions: bool
+    suppress_blank_empty: bool
     color: bool
     /// Colors only on a terminal.
     color_auto: bool
@@ -140,7 +141,7 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
     let o = Options {
         form: .Normal, context: 0, brief: false, say_same: false, recursive: false, no_dereference: false, new_file: false, first_new_file: false,
         text: false, minimal: false, space: .All, any_case: false, blank_lines: true, strip_cr: false, functions: false,
-        color: false, color_auto: false, left_column: false, only_changes: false, width: 130, labels: [], excludes: [],
+        suppress_blank_empty: false, color: false, color_auto: false, left_column: false, only_changes: false, width: 130, labels: [], excludes: [],
         starting_file: .None, words: std.bytes.Bytes.new(), given: [], files: []
     }
     let given = false
@@ -228,6 +229,7 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
             else if name.eq("ignore-blank-lines") { o.blank_lines = false }
             else if name.eq("strip-trailing-cr") { o.strip_cr = true }
             else if name.eq("show-c-function") { o.functions = true }
+            else if name.eq("suppress-blank-empty") { o.suppress_blank_empty = true }
             else if name.eq("left-column") { o.left_column = true }
             else if name.eq("suppress-common-lines") { o.only_changes = true }
             else { fail Unsure { why: 7 } }
@@ -301,6 +303,7 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
         o.context = 3
     }
     if o.functions && o.form != .Unified && o.form != .Context { fail Unsure { why: 10 } }
+    if o.suppress_blank_empty && o.form != .Unified { fail Unsure { why: 20 } }
     if !o.blank_lines && !o.brief && o.form == .Side { fail Unsure { why: 11 } }
     if o.color && o.form != .Normal && o.form != .Unified { fail Unsure { why: 12 } }
     if exclude_files.len() != 0 {

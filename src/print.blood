@@ -223,7 +223,7 @@ fn span(mut out: std.bytes.Bytes, from: u64, len: u64) {
     }
 }
 
-pub fn unified(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], context: u64, mut f: Function, functions: bool, color: bool) needs { bdiff.Sys, std.tasks.Tasks, bdiff.edit.Memory } {
+pub fn unified(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], context: u64, mut f: Function, functions: bool, color: bool, suppress_blank_empty: bool) needs { bdiff.Sys, std.tasks.Tasks, bdiff.edit.Memory } {
     let all = blocks(x, y, list, context)
     let done: u64 = 0
     // Many are printed by several threads, each some blocks in a row, and go out in their order. Only a few megabytes
@@ -243,7 +243,10 @@ pub fn unified(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [C
         }
         let texts = std.tasks.par_map_dynamic(parts, 1) { p =>
             let out = std.bytes.Bytes.with_capacity(p.bytes)
-            for k in all[p.from..p.to] { unified_head(mut out, x, y, k, color); unified_body(mut out, a, x, b, y, list, k, color) }
+            for k in all[p.from..p.to] {
+                unified_head(mut out, x, y, k, color)
+                unified_body(mut out, a, x, b, y, list, k, color, suppress_blank_empty)
+            }
             out
         }
         to.flush()
@@ -261,7 +264,7 @@ pub fn unified(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [C
             function_line(mut to.bytes, a, x.starts[k.a_from].to_u64(), mut f)
             to.bytes.push_byte('\n')
         }
-        unified_body(mut to.bytes, a, x, b, y, list, k, color)
+        unified_body(mut to.bytes, a, x, b, y, list, k, color, suppress_blank_empty)
     }
 }
 
@@ -296,31 +299,31 @@ fn unified_head(mut out: std.bytes.Bytes, x: Lines, y: Lines, k: Block, color: b
     out.push_byte('\n')
 }
 
-fn unified_body(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], k: Block, color: bool) {
+fn unified_body(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], k: Block, color: bool, suppress_blank_empty: bool) {
     let old: [u8] = if color { RED } else { "" }
     let new: [u8] = if color { GREEN } else { "" }
     let i = k.a_from
     for c in list[k.from..k.to] {
-        same_lines(mut out, a, x, i, c.a_from)
+        same_lines(mut out, a, x, i, c.a_from, suppress_blank_empty)
         for z in c.a_from..c.a_to { line(mut out, a, x, z, "-", old) }
         for z in c.b_from..c.b_to { line(mut out, b, y, z, "+", new) }
         i = c.a_to
     }
-    same_lines(mut out, a, x, i, k.a_to)
+    same_lines(mut out, a, x, i, k.a_to, suppress_blank_empty)
 }
 
-fn same_lines(mut out: std.bytes.Bytes, a: [u8], x: Lines, from: u64, to: u64) {
+fn same_lines(mut out: std.bytes.Bytes, a: [u8], x: Lines, from: u64, to: u64, suppress_blank_empty: bool) {
     if from == to { return }
     let end = x.starts[to].to_u64()
-    if a[end - 1] != '\n' {
-        for i in from..to { line(mut out, a, x, i, " ", "") }
-        return
-    }
+    let stop = if a[end - 1] == '\n' { to } else { to - 1 }
     out.reserve(end - x.starts[from].to_u64() + to - from)
-    for i in from..to {
-        out.push_byte(' ')
-        out.push_bytes(a[x.starts[i].to_u64()..x.starts[i + 1].to_u64()])
+    for i in from..stop {
+        let start = x.starts[i].to_u64()
+        if !suppress_blank_empty || a[start] != '\n' { out.push_byte(' ') }
+        out.push_bytes(a[start..x.starts[i + 1].to_u64()])
     }
+    // An unterminated line always has content and needs the missing-newline notice.
+    if stop < to { line(mut out, a, x, stop, " ", "") }
 }
 
 /// `3` or `3,5` as a context diff has it.
