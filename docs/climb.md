@@ -70,3 +70,24 @@ To make the inputs, repeat the 32,768 lines `"line %06d: char *key = value;   \n
 With another 12 runs per program in a different order, the four edit rows improved again. Across the two runs, 96 of 108 matched edits were faster. Median involuntary context switches per edit fell from 8–10.5 to 3–4. GNU patch 2.8 accepted each patch in a dry run and reproduced the second file byte for byte on a disposable copy.
 
 The 32 MiB equal-file comparison was inconclusive (7 wins in 15, then 10 in 12). These results leave the four-core 100 MB comparison with Blood's bdiff in [numbers.md](numbers.md) open.
+
+## Deep searches on one CPU
+
+On the 100 MB unified diff with 30,000 changes, a timed build of `ea87feb` spent 204 ms of 591 ms in the search, 129 ms reading and 121 ms splitting and hashing lines. These are medians from five runs on one low-priority CPU on m64.
+
+Each step compares up to 64 pairs of lines. A bit in one word now records each match. Taking the lowest set bit first visits the matches in the same order as before and skips the second visit to every mismatch.
+
+The table gives two separate median wall times in milliseconds for each program. Both release builds used Blood 0.0.22 and clang 19. The inputs came from `bench/run.py` on warm tmpfs. Within each group of three rounds the programs ran in shuffled, rotating order. Timing included startup, writing output, cleanup and process exit. A guard caught fallback. Every run matched GNU diff 3.10 on stdout, stderr and exit status.
+
+| Workload | Before (`ea87feb`) | After | GNU 3.10 | Faster than before |
+|---|---:|---:|---:|---:|
+| 20,000 lines of five kinds | 117 / 117 | 84 / 86 | 87 / 88 | 18/18 |
+| 1 MB shuffled | 791 / 795 | 656 / 656 | 646 / 631 | 12/12 |
+| Five kinds, second seed | 16.8 / 16.9 | 13.5 / 14.0 | 11.6 / 11.9 | 18/18 |
+| Shuffled, second seed | 240 / 231 | 189 / 192 | 181 / 175 | 12/12 |
+| 1 MB, 1,500 changes, `-u` | 4.67 / 4.62 | 4.65 / 4.62 | 11.05 / 10.95 | 34/60 |
+| 100 MB, 30,000 changes, `-u` | 600 / 603 | 576 / 590 | 3,001 / 2,999 | 7/12 |
+
+The large unified diff was closer. Two more batches comparing just the two builds took 572 / 601 ms before and 559 / 594 ms after (17 wins in 20). The output was 7,500,557 bytes. The main gain was on shuffled and repeated lines.
+
+Identical files skip the search. For two distinct 99,826,869-byte files, closing both maps took 11.7 ms of 44.1 ms in the timed build. In a separate probe, reversing the close order, unmapping adjacent regions together and discarding pages before unmapping won only 6, 7 and 6 of 12 trials respectively through process exit. The mapping code stayed unchanged. These single-core trials do not resolve either four-core comparison with Blood's bdiff.

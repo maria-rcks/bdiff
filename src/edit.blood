@@ -1017,15 +1017,15 @@ fn have_met(both: [i32], size: u64, core: i64, some: i64, a_lo: i64, b_lo: i64, 
     false
 }
 
-/// So many diagonals are looked at together.
+/// Each diagonal in a batch has one bit in a u64.
 const TOGETHER: u64 = 64
 
 /// One step on `n` diagonals: `k`, `k - 2`, ... are every second place of `window`, from its end.
 @overflow(wrap)
 @inline
 fn step_ahead(xs: [u64], ys: [u64], far: bool, mut window: [i32], y_less: u64, n: u64) needs { Memory } {
-    // 0 where the next lines are equal
-    let apart: [u64; 64] = [1; 64]
+    // Only the diagonals whose next lines match need a second visit.
+    let matches: u64 = 0
     for t in 0..n {
         let at = n * 2 - 1 - t * 2
         let p = window[at - 1] + 1
@@ -1033,14 +1033,16 @@ fn step_ahead(xs: [u64], ys: [u64], far: bool, mut window: [i32], y_less: u64, n
         let x = (if p > q { p } else { q }).to_i64().to_u64()
         let y = x - y_less + t * 2
         window[at] = x.to_i32()
-        apart[t] = if x < xs.len() && y < ys.len() { xs[x] ^ ys[y] } else { 1 }
+        let hit = if x < xs.len() && y < ys.len() && xs[x] == ys[y] { 1u64 } else { 0u64 }
+        matches = matches | (hit << t)
         if far {
             Memory.fetch(ys, y + 8)
             Memory.fetch(ys, y - 8)
         }
     }
-    for t in 0..n {
-        if apart[t] != 0 { continue }
+    while matches != 0 {
+        let t = matches.trailing_zeros()
+        matches = matches & (matches - 1)
         let at = n * 2 - 1 - t * 2
         let x = window[at].to_u64() + 1
         let y = x - y_less + t * 2
@@ -1062,7 +1064,7 @@ fn step_ahead(xs: [u64], ys: [u64], far: bool, mut window: [i32], y_less: u64, n
 @overflow(wrap)
 @inline
 fn step_back(xs: [u64], ys: [u64], far: bool, mut window: [i32], y_less: u64, al: u64, n: u64) needs { Memory } {
-    let apart: [u64; 64] = [1; 64]
+    let matches: u64 = 0
     for t in 0..n {
         let at = n * 2 - 1 - t * 2
         let p = window[at - 1]
@@ -1072,14 +1074,16 @@ fn step_back(xs: [u64], ys: [u64], far: bool, mut window: [i32], y_less: u64, al
         let i = x.to_i64().to_u64() - al - 1
         let j = i - y_less + t * 2
         window[at] = x
-        apart[t] = if i < xs.len() && j < ys.len() { xs[i] ^ ys[j] } else { 1 }
+        let hit = if i < xs.len() && j < ys.len() && xs[i] == ys[j] { 1u64 } else { 0u64 }
+        matches = matches | (hit << t)
         if far {
             Memory.fetch(ys, j + 8)
             Memory.fetch(ys, j - 8)
         }
     }
-    for t in 0..n {
-        if apart[t] != 0 { continue }
+    while matches != 0 {
+        let t = matches.trailing_zeros()
+        matches = matches & (matches - 1)
         let at = n * 2 - 1 - t * 2
         let i = window[at].to_i64().to_u64() - al - 2
         let j = i - y_less + t * 2
