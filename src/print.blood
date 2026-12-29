@@ -246,12 +246,12 @@ pub fn unified(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [C
             sum += bytes
         }
         let texts = std.tasks.par_map_dynamic(parts, 1) { p =>
-            let out = std.bytes.Bytes.with_capacity(p.bytes)
+            let out = bdiff.Out { bytes: std.bytes.Bytes.with_capacity(p.bytes), broken: 0 }
             for k in all[p.from..p.to] {
-                unified_head(mut out, x, y, k, color)
-                unified_body(mut out, a, x, b, y, list, k, color, suppress_blank_empty)
+                unified_head(mut out.bytes, x, y, k, color)
+                unified_body(mut out, a, x, b, y, list, k, color, suppress_blank_empty, false)
             }
-            out
+            std.mem.take(mut out.bytes)
         }
         to.flush()
         for t in mut texts {
@@ -268,7 +268,7 @@ pub fn unified(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [C
             function_line(mut to.bytes, a, x.starts[k.a_from].to_u64(), mut f)
             to.bytes.push_byte('\n')
         }
-        unified_body(mut to.bytes, a, x, b, y, list, k, color, suppress_blank_empty)
+        unified_body(mut to, a, x, b, y, list, k, color, suppress_blank_empty, !functions)
     }
 }
 
@@ -303,17 +303,20 @@ fn unified_head(mut out: std.bytes.Bytes, x: Lines, y: Lines, k: Block, color: b
     out.push_byte('\n')
 }
 
-fn unified_body(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], k: Block, color: bool, suppress_blank_empty: bool) {
+fn unified_body(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], k: Block, color: bool, suppress_blank_empty: bool, stream: bool) needs { bdiff.Sys } {
     let old: [u8] = if color { RED } else { "" }
     let new: [u8] = if color { GREEN } else { "" }
     let i = k.a_from
     for c in list[k.from..k.to] {
-        same_lines(mut out, a, x, i, c.a_from, suppress_blank_empty)
-        for z in c.a_from..c.a_to { line(mut out, a, x, z, "-", old, false) }
-        for z in c.b_from..c.b_to { line(mut out, b, y, z, "+", new, false) }
+        same_lines(mut to.bytes, a, x, i, c.a_from, suppress_blank_empty)
+        for z in c.a_from..c.a_to { line(mut to.bytes, a, x, z, "-", old, false) }
+        for z in c.b_from..c.b_to { line(mut to.bytes, b, y, z, "+", new, false) }
+        // One hunk can span both files. Only the serial writer can flush here,
+        // and only when function headers cannot require a handover.
+        if stream { to.settle() }
         i = c.a_to
     }
-    same_lines(mut out, a, x, i, k.a_to, suppress_blank_empty)
+    same_lines(mut to.bytes, a, x, i, k.a_to, suppress_blank_empty)
 }
 
 fn same_lines(mut out: std.bytes.Bytes, a: [u8], x: Lines, from: u64, to: u64, suppress_blank_empty: bool) {

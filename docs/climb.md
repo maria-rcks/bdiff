@@ -118,3 +118,54 @@ Each program cell gives median elapsed time (ms) / median CPU time (ms) / maximu
 | 20 changes, 7, `-u` | 2.526 / 2.345 / 2924<br>2.369 / 2.222 / 2924 | 2.498 / 2.325 / 2924<br>2.38 / 2.238 / 2924 | 9.592 / 9.122 / 5780<br>9.158 / 8.808 / 5784 | 19/30<br>14/30 |
 
 The smaller unified shuffle still lost to GNU in both batches. In the second batch the two seed 7 edit controls slowed by 0.008 and 0.011 ms. The largest increase in peak RSS was 132 KiB on the seed 7 normal shuffle. Four-core performance remains unverified.
+
+## Memory for one large unified hunk
+
+One hunk covered all 1,885 changes in the seed 77 shuffle. Before profiling, `556f32e` used 7,196 KiB for `-u` and 2,884 KiB for normal output. The earlier time loss varied. In six fresh runs, `-u` took 181.55 ms against GNU's 189.90 ms, normal output 184.60 against 183.10 ms.
+
+In a timed build, the search took 173.45 ms. Grouping the changes into a hunk took 0.005 ms and left peak RSS at 2,884 KiB. Formatting all 606,136 bytes before writing raised it to 7,188 KiB. Formatting and flushing together took 1.25 ms (medians of three runs).
+
+The serial writer now checks the existing 64 KiB flush threshold between changes. One change or stretch of context can still be larger. Workers still buffer their output for ordered writes, and `-p` keeps the whole result until it is clear whether the original is needed. The search releases its old scratch buffer before requesting a larger one so the allocator can reuse a block of the same size class. Search order and the 4,096-step cutoff are unchanged.
+
+On one low-priority CPU on m64, both batches used the same inputs and checks as above. Four programs ran in shuffled rotations on warm tmpfs, with seed 77 first in batch one and last in batch two. Every timed call matched GNU on both streams and exit status with fallback trapped. Inputs stayed unchanged. Blood 0.0.22 and clang 19 produced stripped binaries of 789,320 bytes before, 790,280 with flushing alone and 790,344 with both changes.
+
+Each program cell gives median wall ms / median CPU ms / maximum RSS in KiB, with batch one above batch two. The last column counts paired wall-time wins for both changes together against the previous build and GNU.
+
+| Input, seed, option | Before | Flush only | After | GNU 3.10 | Wins vs before · vs GNU |
+|---|---:|---:|---:|---:|---:|
+| Shuffled, 77, `-u` | 177.722 / 174.732 / 7196<br>191.147 / 188.184 / 7196 | 182.058 / 179.103 / 2884<br>179.463 / 176.86 / 2884 | 184.405 / 181.532 / 2756<br>176.522 / 173.608 / 2756 | 188.992 / 185.585 / 3380<br>185.531 / 182.604 / 3400 | 4/12 · 8/12<br>10/12 · 10/12 |
+| Shuffled, 77 | 181.344 / 177.778 / 2884<br>182.869 / 179.707 / 2884 | 180.718 / 178.101 / 2884<br>175.364 / 172.264 / 2884 | 179.594 / 176.782 / 2756<br>180.795 / 177.913 / 2756 | 186.87 / 183.983 / 3364<br>184.499 / 181.338 / 3360 | 5/12 · 10/12<br>7/12 · 8/12 |
+| Five kinds, 77, `-u` | 11.106 / 10.706 / 1608<br>11.211 / 10.791 / 1608 | 11.232 / 10.796 / 1608<br>10.875 / 10.52 / 1608 | 10.906 / 10.553 / 1608<br>11.138 / 10.712 / 1608 | 11.957 / 11.526 / 2436<br>11.894 / 11.486 / 2444 | 11/16 · 15/16<br>9/16 · 14/16 |
+| Five kinds, 77 | 11.731 / 11.264 / 1608<br>11.82 / 11.303 / 1608 | 11.867 / 11.395 / 1608<br>11.478 / 11.002 / 1608 | 11.364 / 10.941 / 1608<br>11.289 / 10.845 / 1608 | 12.519 / 12.002 / 2396<br>12.487 / 11.973 / 2388 | 10/16 · 12/16<br>10/16 · 13/16 |
+| 1,500 changes, 77, `-u` | 3.988 / 3.763 / 1988<br>3.909 / 3.704 / 1988 | 4.246 / 4 / 1988<br>3.936 / 3.699 / 1988 | 4.299 / 4.034 / 1988<br>3.935 / 3.689 / 1988 | 5.663 / 5.332 / 3272<br>4.887 / 4.633 / 3288 | 10/32 · 32/32<br>14/32 · 30/32 |
+| 20 changes, 77, `-u` | 1.813 / 1.684 / 1476<br>1.819 / 1.676 / 1476 | 1.848 / 1.667 / 1476<br>1.829 / 1.696 / 1476 | 1.991 / 1.844 / 1476<br>1.78 / 1.635 / 1476 | 4.131 / 3.897 / 3308<br>3.838 / 3.563 / 3316 | 7/32 · 32/32<br>17/32 · 32/32 |
+| Shuffled, 7, `-u` | 618.06 / 608.982 / 10408<br>598.999 / 589.549 / 10408 | 616.771 / 607 / 8744<br>594.361 / 585.753 / 8744 | 609.269 / 601.342 / 8488<br>608.264 / 598.918 / 8488 | 635.261 / 625.81 / 5952<br>634.119 / 624.627 / 5984 | 5/8 · 6/8<br>5/8 · 8/8 |
+| Shuffled, 7 | 594.037 / 586.423 / 8744<br>591.875 / 582.945 / 8744 | 582.051 / 574.715 / 8744<br>603.483 / 595.203 / 8744 | 610.41 / 601.565 / 8488<br>590.594 / 583.112 / 8488 | 638.503 / 629.189 / 5940<br>643.799 / 635.462 / 5944 | 2/8 · 8/8<br>4/8 · 7/8 |
+| Five kinds, 7, `-u` | 69.694 / 68.378 / 6284<br>72.142 / 70.737 / 6284 | 69.495 / 68.215 / 6284<br>73.962 / 72.242 / 6284 | 69.52 / 68.096 / 6280<br>74.692 / 72.819 / 6284 | 88.46 / 86.797 / 3588<br>90.073 / 88.143 / 3588 | 11/16 · 16/16<br>8/16 · 16/16 |
+| Five kinds, 7 | 70.976 / 69.734 / 6280<br>75.899 / 74.137 / 6284 | 71.843 / 70.191 / 6284<br>75.347 / 71.945 / 6280 | 69.986 / 68.513 / 6284<br>75.034 / 73.266 / 6284 | 87.378 / 85.808 / 3540<br>90.291 / 88.555 / 3548 | 8/16 · 16/16<br>11/16 · 16/16 |
+| 1,500 changes, 7, `-u` | 5.046 / 4.785 / 5160<br>5.162 / 4.88 / 5160 | 5.008 / 4.764 / 5160<br>5.237 / 4.945 / 5160 | 5.053 / 4.821 / 5160<br>5.108 / 4.834 / 5160 | 12.135 / 11.652 / 5860<br>12.292 / 11.681 / 5864 | 14/32 · 32/32<br>14/32 · 32/32 |
+| 20 changes, 7, `-u` | 2.498 / 2.341 / 2924<br>2.59 / 2.446 / 2924 | 2.465 / 2.292 / 2924<br>2.621 / 2.446 / 2924 | 2.563 / 2.401 / 2924<br>2.587 / 2.419 / 2924 | 9.876 / 9.448 / 5784<br>9.908 / 9.451 / 5784 | 19/32 · 32/32<br>15/32 · 32/32 |
+
+The seed 77 unified shuffle used 4,440 KiB less and beat GNU in 18 of 24 pairs. Against the previous build it lost 6.68 ms in one batch and gained 14.63 ms in the other, winning 14 of 24 pairs. The reliable gain is memory. The seed 7 normal shuffle saved 256 KiB but still used more memory than GNU. The 1,500-change control on seed 77 slowed in both batches, by 0.311 and 0.026 ms. Both five-kinds seeds stayed ahead of GNU. Four-core performance remains unverified.
+
+<details>
+<summary>Earlier trials with two discarded search changes</summary>
+
+Both builds flushed between changes. Capping the search array growth at the cutoff raised peak RSS for the seed 77 normal shuffle by 128 KiB. Deriving the diagonal count from each window's length as well slowed both shuffles. The binaries were 790,344 and 790,536 bytes respectively. These batches used the same measurements, with separate shuffled orders and fresh baseline runs.
+
+| Input, seed, option | Before | Capped | Window length | GNU 3.10 | Runs |
+|---|---:|---:|---:|---:|---:|
+| Shuffled, 77, `-u` | 187.894 / 184.388 / 7196<br>180.876 / 177.582 / 7196 | 185.269 / 182.589 / 3012<br>178.791 / 176.245 / 3012 | 194.58 / 191.798 / 3012<br>196.011 / 193.031 / 3012 | 194.395 / 191.882 / 3364<br>188.157 / 185.267 / 3400 | 12<br>12 |
+| Shuffled, 77 | 178.564 / 175.631 / 2884<br>185.358 / 182.024 / 2884 | 179.65 / 177.123 / 3012<br>183.233 / 180.07 / 3012 | 190.856 / 188.09 / 3012<br>197.797 / 194.134 / 3012 | 187.343 / 184.602 / 3364<br>193.466 / 189.749 / 3360 | 12<br>12 |
+| Five kinds, 77, `-u` | 11.589 / 11.141 / 1608<br>11.234 / 10.816 / 1608 | 11.657 / 11.19 / 1608<br>11.166 / 10.8 / 1608 | 11.59 / 11.159 / 1608<br>11.509 / 11.09 / 1608 | 12.036 / 11.582 / 2444<br>11.889 / 11.49 / 2444 | 16<br>16 |
+| Five kinds, 77 | 11.481 / 11.021 / 1608<br>11.078 / 10.619 / 1608 | 11.423 / 10.952 / 1608<br>11.386 / 10.904 / 1608 | 11.576 / 11.103 / 1608<br>11.555 / 11.152 / 1608 | 12.177 / 11.694 / 2396<br>12.111 / 11.659 / 2388 | 16<br>16 |
+| 1,500 changes, 77, `-u` | 4.143 / 3.921 / 1988<br>4.114 / 3.845 / 1988 | 4.076 / 3.85 / 1988<br>4.211 / 3.982 / 1988 | 4.35 / 4.115 / 1988<br>4.182 / 3.942 / 1988 | 5.44 / 5.17 / 3284<br>5.339 / 5.033 / 3268 | 32<br>32 |
+| 20 changes, 77, `-u` | 1.908 / 1.736 / 1476<br>1.899 / 1.754 / 1476 | 1.886 / 1.719 / 1476<br>1.904 / 1.73 / 1476 | 1.971 / 1.772 / 1476<br>1.815 / 1.66 / 1476 | 4.286 / 4.004 / 3308<br>4.115 / 3.821 / 3316 | 32<br>32 |
+| Shuffled, 7, `-u` | 596.35 / 587.652 / 10408<br>613.353 / 603.655 / 10408 | 594.404 / 586.234 / 8744<br>592.003 / 583.659 / 8744 | 642.74 / 633.187 / 8740<br>671.094 / 661.03 / 8740 | 628.227 / 619.369 / 5932<br>635.695 / 627.046 / 5980 | 8<br>8 |
+| Shuffled, 7 | 598.676 / 590.432 / 8744<br>595.73 / 587.585 / 8744 | 599.331 / 590.443 / 8744<br>618.78 / 609.715 / 8740 | 650.231 / 640.929 / 8740<br>633.583 / 624.143 / 8740 | 627.473 / 618.943 / 5928<br>637.868 / 627.918 / 5932 | 8<br>8 |
+| Five kinds, 7, `-u` | 70.959 / 69.679 / 6284<br>71.863 / 70.465 / 6284 | 73.4 / 71.944 / 6284<br>72.217 / 70.84 / 6284 | 74.219 / 72.768 / 6280<br>74.309 / 73.024 / 6280 | 89.004 / 87.062 / 3596<br>86.791 / 85.166 / 3596 | 16<br>16 |
+| Five kinds, 7 | 72.389 / 70.853 / 6284<br>69.326 / 68.159 / 6280 | 71.739 / 70.285 / 6284<br>70.898 / 69.497 / 6284 | 74.791 / 72.04 / 6280<br>71.525 / 70.138 / 6280 | 87.834 / 86.081 / 3540<br>87.116 / 85.609 / 3548 | 16<br>16 |
+| 1,500 changes, 7, `-u` | 4.841 / 4.585 / 5160<br>5.117 / 4.845 / 5160 | 4.848 / 4.633 / 5160<br>5.101 / 4.858 / 5160 | 4.842 / 4.62 / 5156<br>5.249 / 5.003 / 5156 | 11.253 / 10.852 / 5888<br>12.396 / 11.918 / 5888 | 32<br>32 |
+| 20 changes, 7, `-u` | 2.268 / 2.128 / 2924<br>2.602 / 2.418 / 2924 | 2.351 / 2.2 / 2924<br>2.469 / 2.33 / 2924 | 2.407 / 2.276 / 2920<br>2.527 / 2.37 / 2920 | 8.934 / 8.543 / 5780<br>9.795 / 9.323 / 5784 | 32<br>32 |
+
+</details>

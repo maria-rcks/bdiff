@@ -901,11 +901,16 @@ fn middle(xs: [u64], ys: [u64], c: Box, mut s: Search, shortest: bool, threads: 
             let some: i64 = if threads && d >= DEEP { std.num.min(wide / SHARE + 1, 4) } else { 1 }
             let core = (wide + some - 1) / some
             let size = (core + MARGIN * 2).to_u64()
-            if both.len() < size * some.to_u64() * 2 { both = Vec.filled(size * some.to_u64() * 2, 0i32) }
+            let used = size * some.to_u64() * 2
+            if both.len() < used {
+                // The previous block is already saved. Release its scratch space before
+                // asking the allocator for another buffer in the same size class.
+                both = []
+                both = Vec.filled(used, 0i32)
+            }
             let f_old = f
             let b_old = b
             let v = Shares { f, b, f_lo: f_all.lo, b_lo: b_all.lo, some, core, zero, steps }
-            let used = size * some.to_u64() * 2
             if some > 1 || (threads && d >= DEEP) {
                 let ahead: [i32] = s.ahead
                 let back: [i32] = s.back
