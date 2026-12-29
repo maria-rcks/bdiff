@@ -91,3 +91,30 @@ The table gives two separate median wall times in milliseconds for each program.
 The large unified diff was closer. Two more batches comparing just the two builds took 572 / 601 ms before and 559 / 594 ms after (17 wins in 20). The output was 7,500,557 bytes. The main gain was on shuffled and repeated lines.
 
 Identical files skip the search. For two distinct 99,826,869-byte files, closing both maps took 11.7 ms of 44.1 ms in the timed build. In a separate probe, reversing the close order, unmapping adjacent regions together and discarding pages before unmapping won only 6, 7 and 6 of 12 trials respectively through process exit. The mapping code stayed unchanged. These single-core trials do not resolve either four-core comparison with Blood's bdiff.
+
+## Shorter search blocks on one CPU
+
+With seed 77 and five kinds of lines, `e686aaa` took 14.15 ms for `-u` against GNU's 11.76 ms in ten runs before profiling. Seed 7 took 88.86 against 87.07 ms. In a timed build, seven blocks on seed 77 took 3.25 ms to replay. Running all speculative blocks took 5.36 ms and checking the first 128 steps of each search took 2.78 ms (medians of three runs).
+
+When the two searches meet, bdiff repeats the last block one step at a time to find the first meeting in GNU's order. A full serial search now checks the first 32 steps and runs in blocks of 32 after that. This limits replay and keeps the same split at the 4,096-step cutoff. Parallel searches and searches with stand-ins keep 128 steps.
+
+Both batches used one low-priority CPU on m64, Blood 0.0.22, clang 19 and warm tmpfs. The stripped binary grew from 789,000 to 789,320 bytes. Inputs follow [bench/run.py](../bench/run.py), including the smaller sizes for seed 77. The programs ran in shuffled rotations of three, with seed 77 first in batch one and seed 7 first in batch two. Each call included startup, writing both streams and exit. CPU time and peak RSS came from `wait4`. Both streams and status matched GNU on every timed call. A guard trapped fallback and the inputs stayed unchanged.
+
+Each program cell gives median elapsed time (ms) / median CPU time (ms) / maximum RSS (KiB), with batch one above batch two. The last column counts paired wall-time wins for the new build over the old one.
+
+| Input, seed, option | Before (`e686aaa`) | After | GNU 3.10 | Faster than before |
+|---|---:|---:|---:|---:|
+| Five kinds, 77 | 14.937 / 14.302 / 1604<br>14.173 / 13.749 / 1604 | 11.531 / 11.119 / 1608<br>11.146 / 10.764 / 1608 | 12.558 / 12.065 / 2388<br>11.635 / 11.231 / 2388 | 14/15<br>15/15 |
+| Five kinds, 77, `-u` | 14.073 / 13.662 / 1604<br>14.369 / 13.927 / 1604 | 11.032 / 10.665 / 1608<br>11.073 / 10.695 / 1608 | 11.833 / 11.439 / 2436<br>11.676 / 11.271 / 2444 | 15/15<br>14/15 |
+| Shuffled, 77 | 206.766 / 203.603 / 2880<br>203.367 / 200.029 / 2880 | 186.289 / 183.197 / 2884<br>183.326 / 180.551 / 2884 | 188.323 / 185.306 / 3356<br>190.125 / 186.922 / 3348 | 6/6<br>6/6 |
+| Shuffled, 77, `-u` | 209.206 / 205.448 / 7192<br>209.76 / 206.675 / 7192 | 190.504 / 187.43 / 7196<br>190.272 / 187.277 / 7196 | 189.674 / 186.25 / 3400<br>187.825 / 184.817 / 3364 | 5/6<br>6/6 |
+| 1,500 changes, 77, `-u` | 3.939 / 3.72 / 1984<br>3.99 / 3.77 / 1984 | 3.925 / 3.706 / 1988<br>3.947 / 3.715 / 1988 | 4.935 / 4.7 / 3292<br>5.146 / 4.87 / 3288 | 16/30<br>16/30 |
+| 20 changes, 77, `-u` | 1.847 / 1.711 / 1472<br>1.732 / 1.595 / 1472 | 1.813 / 1.676 / 1476<br>1.729 / 1.61 / 1476 | 3.947 / 3.716 / 3320<br>3.9 / 3.643 / 3320 | 18/30<br>13/30 |
+| Five kinds, 7 | 86.131 / 84.433 / 6280<br>86.246 / 84.673 / 6284 | 71.991 / 70.473 / 6284<br>72.794 / 71.211 / 6284 | 89.405 / 87.778 / 3548<br>89.789 / 88.344 / 3548 | 15/15<br>15/15 |
+| Five kinds, 7, `-u` | 87.31 / 85.808 / 6284<br>85.058 / 83.507 / 6284 | 71.495 / 70.129 / 6284<br>70.891 / 69.569 / 6284 | 89.304 / 87.813 / 3588<br>87.177 / 85.69 / 3560 | 14/15<br>14/15 |
+| Shuffled, 7 | 660.613 / 651.211 / 8612<br>670.742 / 661.654 / 8616 | 593.86 / 585.823 / 8744<br>612.747 / 604.772 / 8744 | 620.279 / 611.787 / 5936<br>663.383 / 654.335 / 5936 | 6/6<br>6/6 |
+| Shuffled, 7, `-u` | 632.053 / 623.904 / 10408<br>678.183 / 668.292 / 10404 | 584.782 / 577.651 / 10408<br>615.359 / 607.085 / 10408 | 620.448 / 612.75 / 5956<br>646.493 / 638.473 / 5992 | 6/6<br>5/6 |
+| 1,500 changes, 7, `-u` | 4.801 / 4.571 / 5160<br>4.778 / 4.557 / 5160 | 4.747 / 4.501 / 5160<br>4.786 / 4.575 / 5160 | 10.918 / 10.503 / 5968<br>11.341 / 10.97 / 5860 | 20/30<br>16/30 |
+| 20 changes, 7, `-u` | 2.526 / 2.345 / 2924<br>2.369 / 2.222 / 2924 | 2.498 / 2.325 / 2924<br>2.38 / 2.238 / 2924 | 9.592 / 9.122 / 5780<br>9.158 / 8.808 / 5784 | 19/30<br>14/30 |
+
+The smaller unified shuffle still lost to GNU in both batches. In the second batch the two seed 7 edit controls slowed by 0.008 and 0.011 ms. The largest increase in peak RSS was 132 KiB on the seed 7 normal shuffle. Four-core performance remains unverified.

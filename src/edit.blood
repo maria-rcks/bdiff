@@ -783,9 +783,9 @@ fn Band.within(b: Band, own: Band, i: i64) -> Band {
 
 /// The band after a block of steps.
 @overflow(wrap)
-fn Band.after(from: Band, least: i64, most: i64) -> Band {
+fn Band.after(from: Band, least: i64, most: i64, steps: i64) -> Band {
     let b = from
-    for i in 0..BLOCK {
+    for i in 0..steps {
         if b.lo > least { b.lo -= 1 } else { b.lo += 1 }
         if b.hi < most { b.hi += 1 } else { b.hi -= 1 }
     }
@@ -793,7 +793,7 @@ fn Band.after(from: Band, least: i64, most: i64) -> Band {
 }
 
 /// The diagonals that a block of steps may write to.
-fn Band.near(b: Band) -> Band { Band { lo: b.lo - BLOCK - 1, hi: b.hi + BLOCK + 1 } }
+fn Band.near(b: Band, steps: i64) -> Band { Band { lo: b.lo - steps - 1, hi: b.hi + steps + 1 } }
 
 /// Several threads can share a block of steps. A step on a diagonal needs its two neighbours, so what a thread has
 /// to know for its own diagonals after a block lies within as many diagonals on either side as there are steps. It
@@ -804,7 +804,7 @@ const SHARE: i64 = 1024
 
 /// How a block of steps is shared out: both searches in `some` parts of `core` diagonals each.
 @derive(Copy)
-struct Shares { f: Band, b: Band, f_lo: i64, b_lo: i64, some: i64, core: i64, zero: i64 }
+struct Shares { f: Band, b: Band, f_lo: i64, b_lo: i64, some: i64, core: i64, zero: i64, steps: i64 }
 
 /// Does part `i` in `part`. The second half of the parts belongs to the search from the lower corner.
 @overflow(wrap)
@@ -813,7 +813,7 @@ fn Shares.run(v: Shares, i: i64, xs: [u64], ys: [u64], c: Box, ahead: [i32], bac
     let at = if first { v.f_lo + v.core * i } else { v.b_lo + v.core * (i - v.some) }
     load_part(mut part, if first { ahead } else { back }, at - MARGIN + v.zero)
     let own = Band { lo: at - BLOCK, hi: at + v.core - 1 + BLOCK }
-    if first { run_ahead(xs, ys, c, mut part, MARGIN - at, v.f, own) } else { run_back(xs, ys, c, mut part, MARGIN - at, v.b, own) }
+    if first { run_ahead(xs, ys, c, mut part, MARGIN - at, v.f, own, v.steps) } else { run_back(xs, ys, c, mut part, MARGIN - at, v.b, own, v.steps) }
 }
 
 /// Fills `part` with what `from` has from `at` on. There may be nothing on either side of it.
@@ -841,8 +841,11 @@ fn widen(mut v: Vec<i32>, by: u64) {
     v.copy_within(by, 0, old)
 }
 
-/// Searches deeper than this many steps go on in blocks of as many.
+/// A parallel block and the search limit when using stand-ins.
 const BLOCK: i64 = 128
+/// Shorter serial blocks reduce the work redone to find the first meeting.
+/// Both block sizes divide DEEPEST so the search limit stays exact.
+const SERIAL_BLOCK: i64 = 32
 /// From this depth on a block is worth a second thread.
 const DEEP: i64 = 512
 
@@ -856,7 +859,8 @@ fn middle(xs: [u64], ys: [u64], c: Box, mut s: Search, shortest: bool, threads: 
     // the diagonals from `lowest - room` to `highest + room` have a place
     let lowest = std.num.min(f_mid, b_mid)
     let highest = std.num.max(f_mid, b_mid)
-    let room: i64 = BLOCK
+    let steps = if threads || s.short { BLOCK } else { SERIAL_BLOCK }
+    let room = steps
     let zero = room + 1 - lowest
     let places = (highest - lowest + room * 2 + 3).to_u64()
     if s.ahead.len() < places {
@@ -891,8 +895,8 @@ fn middle(xs: [u64], ys: [u64], c: Box, mut s: Search, shortest: bool, threads: 
         if !careful {
             // Both searches only ever get further, so once they have met it shows at the end of the
             // block too. Then the block is done again, step by step, for the first place they meet.
-            let f_all = f.near()
-            let b_all = b.near()
+            let f_all = f.near(steps)
+            let b_all = b.near(steps)
             let wide = std.num.max(f_all.hi - f_all.lo, b_all.hi - b_all.lo) + 1
             let some: i64 = if threads && d >= DEEP { std.num.min(wide / SHARE + 1, 4) } else { 1 }
             let core = (wide + some - 1) / some
@@ -900,7 +904,7 @@ fn middle(xs: [u64], ys: [u64], c: Box, mut s: Search, shortest: bool, threads: 
             if both.len() < size * some.to_u64() * 2 { both = Vec.filled(size * some.to_u64() * 2, 0i32) }
             let f_old = f
             let b_old = b
-            let v = Shares { f, b, f_lo: f_all.lo, b_lo: b_all.lo, some, core, zero }
+            let v = Shares { f, b, f_lo: f_all.lo, b_lo: b_all.lo, some, core, zero, steps }
             let used = size * some.to_u64() * 2
             if some > 1 || (threads && d >= DEEP) {
                 let ahead: [i32] = s.ahead
@@ -910,8 +914,8 @@ fn middle(xs: [u64], ys: [u64], c: Box, mut s: Search, shortest: bool, threads: 
                 v.run(0, xs, ys, c, s.ahead, s.back, mut both.slice_mut(0, size))
                 v.run(1, xs, ys, c, s.ahead, s.back, mut both.slice_mut(size, size * 2))
             }
-            f = f_old.after(least, most)
-            b = b_old.after(least, most)
+            f = f_old.after(least, most, steps)
+            b = b_old.after(least, most, steps)
             careful = have_met(both, size, core, some, f_all.lo, b_all.lo, std.num.max(f_all.lo, b_all.lo), std.num.min(f_all.hi, b_all.hi))
             if careful {
                 f = f_old
@@ -926,7 +930,7 @@ fn middle(xs: [u64], ys: [u64], c: Box, mut s: Search, shortest: bool, threads: 
             }
         }
         if careful {
-            for i in 1..BLOCK + 1 {
+            for i in 1..steps + 1 {
                 if s.short && stopped_at_stand_in(xs, ys, s.ahead, s.back, zero, f, b, c) {
                     s.touched = true
                     return Split { x: c.al, y: c.bl, steps: d }
@@ -947,7 +951,7 @@ fn middle(xs: [u64], ys: [u64], c: Box, mut s: Search, shortest: bool, threads: 
                 }
             }
         }
-        d += BLOCK
+        d += steps
         continue()
     }
 }
@@ -1113,12 +1117,12 @@ fn step_back(xs: [u64], ys: [u64], far: bool, mut window: [i32], y_less: u64, al
 /// The slices end where the rectangle does, so one comparison both ends a run of equal lines and
 /// keeps the access in bounds.
 @overflow(wrap)
-fn run_ahead(all_xs: [u64], all_ys: [u64], c: Box, mut ahead: [i32], zero: i64, from: Band, own: Band) needs { Memory } {
+fn run_ahead(all_xs: [u64], all_ys: [u64], c: Box, mut ahead: [i32], zero: i64, from: Band, own: Band, steps: i64) needs { Memory } {
     let xs = all_xs[..c.ah.to_u64()]
     let ys = all_ys[..c.bh.to_u64()]
     let far = ys.len() > MANY
     let f = from
-    for i in 0..BLOCK {
+    for i in 0..steps {
         f.step(mut ahead, zero, c.al - c.bh, c.ah - c.bl, -1)
         let now = f.within(own, i)
         let k = now.hi
@@ -1132,14 +1136,14 @@ fn run_ahead(all_xs: [u64], all_ys: [u64], c: Box, mut ahead: [i32], zero: i64, 
 
 /// The same from the lower corner.
 @overflow(wrap)
-fn run_back(all_xs: [u64], all_ys: [u64], c: Box, mut back: [i32], zero: i64, from: Band, own: Band) needs { Memory } {
+fn run_back(all_xs: [u64], all_ys: [u64], c: Box, mut back: [i32], zero: i64, from: Band, own: Band, steps: i64) needs { Memory } {
     let xs = all_xs[c.al.to_u64()..]
     let ys = all_ys[c.bl.to_u64()..]
     let al = c.al.to_u64()
     let bl = c.bl.to_u64()
     let far = ys.len() > MANY
     let b = from
-    for i in 0..BLOCK {
+    for i in 0..steps {
         b.step(mut back, zero, c.al - c.bh, c.ah - c.bl, FAR)
         let now = b.within(own, i)
         let k = now.hi
