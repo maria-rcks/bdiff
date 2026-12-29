@@ -169,3 +169,58 @@ Both builds flushed between changes. Capping the search array growth at the cuto
 | 20 changes, 7, `-u` | 2.268 / 2.128 / 2924<br>2.602 / 2.418 / 2924 | 2.351 / 2.2 / 2924<br>2.469 / 2.33 / 2924 | 2.407 / 2.276 / 2920<br>2.527 / 2.37 / 2920 | 8.934 / 8.543 / 5780<br>9.795 / 9.323 / 5784 | 32<br>32 |
 
 </details>
+
+## Counting repeated lines and finding nearby edits
+
+The seed 77 unified diff with 1,500 changes previously slowed by 0.311 and 0.026 ms. To separate the costs, the comparison used `556f32e` (789,320 bytes), builds adding just the output flushing (790,280 bytes) or just the earlier release of the search buffer (789,384 bytes), and two independent builds of `efa4626` (byte-identical, 790,344 bytes). The three batches below each used 60 rounds for unified output and 24 for normal output.
+
+| Output | `556f32e` | Flush only | Release only | `efa4626` | Rebuild | GNU 3.10 |
+|---|---:|---:|---:|---:|---:|---:|
+| Unified | 3.968 / 3.77 / 1988<br>3.944 / 3.716 / 1988<br>3.912 / 3.694 / 1988 | 4.071 / 3.854 / 1988<br>4.007 / 3.804 / 1988<br>4.048 / 3.802 / 1988 | 4.027 / 3.801 / 1988<br>4 / 3.745 / 1988<br>3.97 / 3.775 / 1988 | 4.011 / 3.812 / 1988<br>3.963 / 3.737 / 1988<br>3.952 / 3.732 / 1988 | 3.961 / 3.728 / 1988<br>3.955 / 3.734 / 1988<br>3.989 / 3.763 / 1988 | 5.074 / 4.827 / 3284<br>5.152 / 4.888 / 3288<br>5.143 / 4.878 / 3288 |
+| Normal | 3.781 / 3.567 / 1860<br>3.868 / 3.638 / 1860<br>3.674 / 3.486 / 1860 | 3.816 / 3.635 / 1860<br>3.9 / 3.666 / 1860<br>3.782 / 3.572 / 1860 | 3.87 / 3.628 / 1860<br>3.801 / 3.582 / 1860<br>3.867 / 3.591 / 1860 | 3.887 / 3.646 / 1860<br>3.84 / 3.609 / 1860<br>3.752 / 3.514 / 1860 | 3.878 / 3.617 / 1860<br>3.864 / 3.654 / 1860<br>3.742 / 3.506 / 1860 | 5.284 / 4.974 / 3236<br>5.251 / 4.954 / 3276<br>4.768 / 4.521 / 3276 |
+
+The median paired penalty against `556f32e` was 0.037 ms for each rebuild. Flushing alone cost 0.052 ms and releasing the buffer alone cost 0.043 ms. Adding either change to the other shifted the median by less than 0.005 ms. This leaves a small possible loss, with no clear single cause. In a timed build, finding nearby matches took 0.708 ms, the search took 0.378 ms with 11 scratch buffer allocations, and formatting 1,245 changes with three flushes took 0.322 ms (nine runs).
+
+On the seed 7 five-kinds input, normal output needed 39,150 requests to count just five distinct lines. Making the list raised peak RSS from 1,604 to 3,964 KiB. Building a 65,536-slot table raised it to 6,012 KiB, before the search. Remembering the last hash in each of 64 slots skips redundant requests. A slot collision can add a duplicate request. The later scan still counts every occurrence in both files.
+
+For nearby edits, the first pass looks for a matching pair of lines in a window of four. If that fails, trying eight lines before hashing 26 on each side saves work on small changes. Each window tries candidate pairs in the same order. The search cutoff stays at 4,096 steps.
+
+The measurements ran in shuffled rotations on one low-priority CPU on m64 with warm tmpfs, Blood 0.0.22 and clang 19. The tables give median wall ms / median CPU ms / maximum RSS in KiB, one line per batch. The programs wrote both streams and exited inside the timed interval. Every timed call matched GNU on both streams and status, the fallback guard was active, and inputs stayed unchanged. Both new binaries were 790,472 bytes. The last column counts paired wins for the combined change.
+
+| Input, seed, option | `efa4626` | Fewer requests | Both changes | GNU 3.10 | Wins vs `efa4626` · vs GNU |
+|---|---:|---:|---:|---:|---:|
+| 1,500 changes, 77, `-u` | 4.027 / 3.76 / 1988<br>3.846 / 3.639 / 1988 | 3.972 / 3.751 / 1860<br>3.814 / 3.591 / 1860 | 3.84 / 3.62 / 1860<br>3.73 / 3.518 / 1860 | 5.166 / 4.866 / 3288<br>5.002 / 4.744 / 3284 | 90/120 · 118/120<br>90/120 · 118/120 |
+| Five kinds, 77, `-u` | 11.633 / 11.204 / 1608<br>10.938 / 10.582 / 1608 | 11.082 / 10.696 / 1344<br>10.339 / 10.014 / 1340 | 10.812 / 10.362 / 1344<br>10.613 / 10.278 / 1344 | 11.908 / 11.5 / 2444<br>11.65 / 11.298 / 2436 | 18/20 · 17/20<br>15/20 · 19/20 |
+| Five kinds, 77 | 11.523 / 11.079 / 1608<br>11.157 / 10.762 / 1608 | 10.782 / 10.369 / 1344<br>10.577 / 10.164 / 1344 | 10.658 / 10.299 / 1340<br>10.782 / 10.337 / 1344 | 12.277 / 11.836 / 2396<br>12.211 / 11.733 / 2396 | 16/20 · 17/20<br>17/20 · 20/20 |
+| Shuffled, 77, `-u` | 175.196 / 172.526 / 2756<br>176.953 / 174.401 / 2756 | 175.029 / 172.41 / 2756<br>176.057 / 173.281 / 2756 | 176.8 / 174.254 / 2756<br>174.464 / 172.073 / 2756 | 182.889 / 180.449 / 3408<br>184.277 / 181.55 / 3404 | 5/8 · 5/8<br>6/8 · 6/8 |
+| Shuffled, 77 | 185.865 / 182.859 / 2756<br>177.402 / 174.932 / 2756 | 182.993 / 180.099 / 2756<br>175.898 / 173.132 / 2756 | 179.639 / 176.976 / 2756<br>178.309 / 175.762 / 2756 | 194.118 / 190.566 / 3356<br>183.69 / 180.71 / 3360 | 4/8 · 6/8<br>5/8 · 7/8 |
+| 20 changes, 77, `-u` | 1.651 / 1.503 / 1476<br>1.754 / 1.623 / 1476 | 1.646 / 1.53 / 1348<br>1.739 / 1.605 / 1348 | 1.707 / 1.581 / 1348<br>1.773 / 1.618 / 1348 | 3.67 / 3.445 / 3316<br>3.789 / 3.566 / 3320 | 22/40 · 40/40<br>23/40 · 40/40 |
+| 1,500 changes, 7, `-u` | 4.834 / 4.633 / 5160<br>5.106 / 4.829 / 5160 | 4.676 / 4.471 / 5156<br>5.027 / 4.753 / 5156 | 4.694 / 4.495 / 5160<br>4.865 / 4.646 / 5160 | 11.705 / 11.258 / 5916<br>12.625 / 12.032 / 5864 | 25/40 · 40/40<br>24/40 · 40/40 |
+| Five kinds, 7, `-u` | 71.475 / 70.06 / 6284<br>69.691 / 68.438 / 6284 | 70.209 / 68.906 / 1864<br>70.654 / 69.412 / 1864 | 69.703 / 68.581 / 1864<br>70.651 / 69.239 / 1864 | 87.254 / 85.774 / 3596<br>88.18 / 86.666 / 3596 | 12/20 · 19/20<br>11/20 · 19/20 |
+| Five kinds, 7 | 69.494 / 68.101 / 6284<br>72.73 / 71.337 / 6284 | 68.536 / 67.255 / 1864<br>71.036 / 69.611 / 1864 | 70.417 / 68.958 / 1864<br>71.197 / 69.522 / 1864 | 87.038 / 85.68 / 3540<br>88.97 / 87.391 / 3540 | 11/20 · 20/20<br>12/20 · 20/20 |
+| Shuffled, 7, `-u` | 622.408 / 613.174 / 8488<br>616.204 / 606.567 / 8488 | 612.196 / 603.34 / 7204<br>595.006 / 586.05 / 7204 | 618.65 / 610.051 / 7204<br>587.434 / 579.562 / 7204 | 648.082 / 637.861 / 5956<br>628.52 / 619.863 / 5984 | 4/8 · 6/8<br>7/8 · 7/8 |
+| Shuffled, 7 | 603.873 / 595.552 / 8488<br>624.803 / 615.9 / 8488 | 594.147 / 586.438 / 7204<br>610.115 / 600.788 / 7204 | 594.697 / 587.133 / 7204<br>600.888 / 591.89 / 7204 | 626.691 / 618.101 / 5936<br>632.832 / 623.962 / 5940 | 4/8 · 8/8<br>6/8 · 7/8 |
+| 20 changes, 7, `-u` | 2.623 / 2.434 / 2924<br>2.162 / 2.023 / 2924 | 2.606 / 2.44 / 2920<br>2.303 / 2.181 / 2920 | 2.588 / 2.403 / 2920<br>2.23 / 2.089 / 2920 | 10.5 / 10.03 / 5780<br>8.477 / 8.123 / 5780 | 20/40 · 40/40<br>19/40 · 40/40 |
+
+For the 1,500 edits on seed 77, the final two batches also included `556f32e` (4.050 / 3.812 / 1988 and 3.861 / 3.646 / 1988) and the independent rebuild of `efa4626` (4.092 / 3.862 / 1988 and 3.847 / 3.647 / 1988). The combined change won 174 of 240 pairs against `556f32e`, 180 against `efa4626`, 175 against its rebuild and 160 against skipping duplicates alone. The earlier 0.311 ms loss did not recur.
+
+On seed 7, peak RSS fell by 4,420 KiB for five kinds and 1,284 KiB for the shuffle. The shuffle still used more memory than GNU. The five-kinds time rose by 0.923 ms in normal output in batch one and 0.960 ms with `-u` in batch two. On seed 77 the unified shuffle rose by 1.604 ms in batch one and fell by 2.489 ms in batch two. The two medians for 20 edits on that seed rose by 0.056 and 0.019 ms despite winning 45 of 80 pairs. Other increases in batch two were 0.907 ms for the seed 77 normal shuffle and 0.068 ms for 20 edits on seed 7. Four-core performance remains unverified.
+
+<details>
+<summary>Controls before profiling, in the same units</summary>
+
+| Input, seed, option | `efa4626` | GNU 3.10 | Runs per program |
+|---|---:|---:|---:|
+| 1,500 changes, 7, `-u` | 4.858 / 4.638 / 5160 | 11.3 / 10.919 / 5864 | 8 |
+| Five kinds, 7, `-u` | 72.621 / 71.292 / 6280 | 88.156 / 86.778 / 3548 | 8 |
+| Five kinds, 7 | 71.348 / 69.921 / 6284 | 87.059 / 85.714 / 3548 | 8 |
+| Shuffled, 7, `-u` | 583.101 / 575.904 / 8488 | 622.417 / 614.856 / 5952 | 4 |
+| Shuffled, 7 | 627.432 / 618.767 / 8488 | 647.09 / 638.31 / 5944 | 4 |
+| 20 changes, 7, `-u` | 2.494 / 2.362 / 2920 | 9.559 / 9.124 / 5740 | 8 |
+| Five kinds, 77, `-u` | 11.315 / 10.878 / 1608 | 11.897 / 11.469 / 2436 | 8 |
+| Five kinds, 77 | 11.12 / 10.751 / 1608 | 11.58 / 11.177 / 2372 | 8 |
+| Shuffled, 77, `-u` | 178.313 / 175.838 / 2756 | 189.411 / 186.444 / 3396 | 4 |
+| Shuffled, 77 | 187.952 / 184.502 / 2756 | 193.245 / 190.079 / 3360 | 4 |
+| 20 changes, 77, `-u` | 1.772 / 1.647 / 1476 | 3.889 / 3.644 / 3316 | 8 |
+
+</details>

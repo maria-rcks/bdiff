@@ -170,7 +170,8 @@ fn cut(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, g: Ignore) -> Option
         if places > PLACES { return .None }
         // on to the next two lines in a row that are equal
         let found = (std.u64.MAX, 0u64)
-        for window in [4u64, 26, 300] {
+        // Try a few more lines before hashing 26 on each side of a small edit.
+        for window in [4u64, 8, 26, 300] {
             if window == 300 { wide += 1 }
             if wide > 50 { return .None }
             xs.clear()
@@ -332,13 +333,22 @@ fn Counts.bump(c: Counts, n: [std.sync.Atomic<u32>], at: u64, shared: bool) {
 /// those without a partner, and the ones behind them up to the first that isn't short. Short lines are often
 /// frequent, and then the next one matters too. What is missing after all takes another round.
 fn want(mut wanted: Vec<u64>, d: [u64], starts: [u32], alone: [u32]) {
+    // Only membership matters here. Remember one requested hash per slot so
+    // repeated lines do not inflate both this list and the count table.
+    let recent: [u64; 64] = [0u64; 64]
     let next: u64 = 0
     for k in alone {
         let from = k.to_u64()
         let z = std.num.max(from, next)
         let end = std.num.min(from + 16, d.len())
         while z < end {
-            wanted.push(d[z])
+            let h = d[z]
+            let slot = (h >> 32) & 63
+            // A collision just adds another request. Zero is also the empty slot.
+            if h == 0 || recent[slot] != h {
+                wanted.push(h)
+                recent[slot] = h
+            }
             z += 1
             if z > from + 1 && starts[z] - starts[z - 1] > 12 { break }
         }
