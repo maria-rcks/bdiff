@@ -72,6 +72,7 @@ const SYS_MUNMAP: i64 = 11i64
 const PROT_RW: i32 = 3i32
 const MAP_PRIV_ANON: i32 = 34i32
 const MADV_HUGEPAGE: i32 = 14i32
+const MADV_NOHUGEPAGE: i32 = 15i32
 const MREMAP_MAYMOVE: i32 = 1i32
 const ENOMEM: i32 = 12i32
 const RLIMIT_AS: i32 = 9i32
@@ -242,6 +243,20 @@ priv fn open_wide(mut m: AllocMeta) needs { MemSys } {
     let _ = MemSys.madvise(m.wide, len, MADV_HUGEPAGE)
 }
 
+/// Leave the page used for the input texts alone. If the second large page
+/// is still empty, let the following lists fault in just the pages they use.
+@c_fn("bdiff_sparse_lists", signal_safe: true)
+@overflow(wrap)
+pub fn bdiff_sparse_lists() needs { MemSys } {
+    MemSys.lock()
+    let m = empty_meta()
+    MemSys.load_meta(mut m)
+    if m.wide_end - m.wide >= HUGE_PAGE {
+        let _ = MemSys.madvise(m.wide_end - HUGE_PAGE, HUGE_PAGE, MADV_NOHUGEPAGE)
+    }
+    MemSys.unlock()
+}
+
 @overflow(wrap)
 priv fn get_block(size: u64, align: u64, zero_in: i32) -> u64 needs { MemSys } {
     let need: u64 = size + align + HEAD_SIZE - 16u64
@@ -384,6 +399,7 @@ pub fn memory_root_hooks() needs { MemSys } {
         let empty: [u8; 0] = []
         let _ = bdiff_getenv(empty)
         let _ = bdiff_scarce()
+        bdiff_sparse_lists()
         let _ = bdiff_mmap(0u64, 0u64, 0i32, 0i32, 0i32, 0i64)
         let _ = bdiff_munmap(0u64, 0u64)
         let _ = bdiff_malloc(0u64)

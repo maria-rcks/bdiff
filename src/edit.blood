@@ -45,6 +45,8 @@ pub shareable extern service Memory {
     fn fetch(@ptr d: [u64], at: u64) = "bdiff_fetch";
     /// 1 when memory limits or CPU affinity call for one thread.
     fn scarce() -> i32 = "bdiff_scarce";
+    /// Prefer ordinary pages for the lists that follow the short comparison.
+    fn sparse_lists() = "bdiff_sparse_lists";
 }
 
 /// Share large jobs only when several CPUs are available and there is room
@@ -176,7 +178,7 @@ fn lines_of(text: [u8], from: u64, to: u64, g: Ignore) -> Hashed needs { std.tas
     let key: Vec<u8> = []
     // Lists that grow need twice their room for a moment, so for a large text the lines are counted first. A few more
     // may come for the context.
-    let guess = if to - from >= LARGE { std.bytes.count_byte(text[from..to], '\n') + 2 } else { (to - from) / 24 + 16 }
+    let guess = if to - from >= PIECE { std.bytes.count_byte(text[from..to], '\n') + 2 } else { (to - from) / 24 + 16 }
     let starts: Vec<u32> = Vec.with_capacity(guess + 64)
     let hashes: Vec<u64> = Vec.with_capacity(guess)
     let start = from
@@ -717,8 +719,10 @@ fn frequent_in_run(mut out: Vec<u8>, from: u64, to: u64, frequent: u64) {
 }
 
 /// Lines `from..to` of what is searched, in the first or the second file, that aren't in the other.
+/// Each line takes at least one byte. Like line starts, these endpoints fit in
+/// u32 under the input size limit, even for a file of empty lines.
 @derive(Copy)
-struct Found { second: bool, from: u64, to: u64 }
+struct Found { second: bool, from: u32, to: u32 }
 
 /// How far each diagonal was reached from either corner, and what was found so far.
 struct Search {
@@ -731,8 +735,8 @@ struct Search {
 }
 
 /// Marks lines as changed. `from..to` counts without the lines in `out`.
-fn mark(mut changed: Vec<u8>, out: [u32], from: u64, to: u64) {
-    let i = from
+fn mark(mut changed: Vec<u8>, out: [u32], from: u32, to: u32) {
+    let i = from.to_u64()
     // how many of `out` come before line `i`
     let lo: u64 = 0
     let hi = out.len()
@@ -740,7 +744,7 @@ fn mark(mut changed: Vec<u8>, out: [u32], from: u64, to: u64) {
         let mid = (lo + hi) / 2
         if out[mid].to_u64() - mid <= i { lo = mid + 1 } else { hi = mid }
     }
-    while i < to {
+    while i < to.to_u64() {
         while lo < out.len() && out[lo].to_u64() == i + lo { lo += 1 }
         changed[i + lo] = 1
         i += 1
@@ -1215,12 +1219,12 @@ fn search(xs: [u64], ys: [u64], whole: Box, mut s: Search, shortest: bool, threa
         if s.touched { return }
         if c.al == c.ah {
             if s.short { for h in ys[c.bl.to_u64()..c.bh.to_u64()] { if is_stand_in(h) { s.touched = true } } }
-            if c.bl < c.bh { s.found.push(Found { second: true, from: c.bl.to_u64(), to: c.bh.to_u64() }) }
+            if c.bl < c.bh { s.found.push(Found { second: true, from: c.bl.to_u32(), to: c.bh.to_u32() }) }
             return
         }
         if c.bl == c.bh {
             if s.short { for h in xs[c.al.to_u64()..c.ah.to_u64()] { if is_stand_in(h) { s.touched = true } } }
-            s.found.push(Found { second: false, from: c.al.to_u64(), to: c.ah.to_u64() })
+            s.found.push(Found { second: false, from: c.al.to_u32(), to: c.ah.to_u32() })
             return
         }
         let m = middle(xs, ys, c, mut s, shortest, threads)
@@ -1464,6 +1468,9 @@ pub fn compare(a: [u8], b: [u8], same: u64, shortest: bool, g: Ignore, keep: u64
         tail = if nl < a.len() { a.len() - nl - 1 } else { 0 }
     }
     if compare_short(a, a.len() - tail, b, b.len() - tail, head, shortest, g, keep) is .Some(s) { return s }
+    // Full comparisons grow several lists separately and leave parts of
+    // their blocks unused. The short comparison benefits from large pages.
+    if a.len() - head - tail >= PIECE || b.len() - head - tail >= PIECE { Memory.sparse_lists() }
     let Hashed { starts: xs, hashes: xh } = lines_of(a, head, a.len() - tail, g)
     let Hashed { starts: ys, hashes: yh } = lines_of(b, head, b.len() - tail, g)
     let f = decide_surely(Keys { text: a, starts: xs, g }, move xh, Keys { text: b, starts: ys, g }, move yh, shortest)

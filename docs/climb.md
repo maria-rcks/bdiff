@@ -224,3 +224,34 @@ On seed 7, peak RSS fell by 4,420 KiB for five kinds and 1,284 KiB for the shuff
 | 20 changes, 77, `-u` | 1.772 / 1.647 / 1476 | 3.889 / 3.644 / 3316 | 8 |
 
 </details>
+
+## Line lists and saved changes on shuffled files
+
+On seed 7, six runs of `43cb44d` reproduced the 7,204 KiB peak in both formats. GNU diff 3.10 used 5,940 KiB for normal output and 5,980 KiB for unified output. In a separate instrumented build, live blocks totaled 2,049 KiB after copying the two inputs. The first line list raised peak RSS from 2,536 to 4,644 KiB by touching a second large page. Each file had 30,000 lines, but estimating one line per 24 bytes put the starts and hashes in 256 and 512 KiB blocks. The starts and hashes across both files needed about 704 KiB of data in total.
+
+By the start of the search, live blocks were down from 7,617 to 3,649 KiB, but peak RSS had reached 6,436 KiB. The search saved 21,460 ranges in a 1 MiB block and raised peak RSS to 7,076 KiB. Printing the 5,839 changes added nothing to that peak. These are medians of three unified comparisons, counting live blocks by allocator size class.
+
+For a full comparison, bdiff counts newlines before reserving lists for spans of at least 256 KiB. It saves the endpoints of finished ranges in 32 bits, like the line starts. Each line takes at least one byte and the input limit is 4 billion bytes per side. Search coordinates, tie choices and the 4,096-step cutoff stay the same. These changes alone reached 6,696 KiB. Reserving space up front for unmatched lines and their requests brought that to 6,440 KiB.
+
+Using ordinary pages throughout the second 2 MiB of the allocator's pool reached 5,864 KiB, but the seed 7 unified diff with 1,500 changes slowed from 5.114 to 5.895 ms and from 4.721 to 5.223 ms, winning just 10 of 80 pairs. Instead, the program requests ordinary pages there only if the short comparison gave up, at least 256 KiB remain on one side and that part of the pool is still unused. The advice lasts for that mapping, including later files in the same process. The allocator can still use the memory if Linux declines the advice.
+
+The two final batches used shuffled rotations on one low-priority CPU on m64 with warm tmpfs, Blood 0.0.22 and clang 19. The release grew from 790,472 to 790,920 bytes. Each line gives median wall ms / median CPU ms / maximum RSS in KiB for one batch. Timing included launch, writing to temporary files and exit. Both streams and status matched GNU on every timed call with a fallback guard, and the inputs stayed unchanged.
+
+| Input, seed, option | `43cb44d` | New | GNU 3.10 | Wins vs `43cb44d` · vs GNU |
+|---|---:|---:|---:|---:|
+| Shuffled, 7, `-u` | 577.331 / 569.922 / 7200<br>603.972 / 594.759 / 6948 | 599.035 / 591.06 / 5860<br>599.194 / 589.844 / 5732 | 633.376 / 625.138 / 5992<br>644.176 / 633.616 / 5976 | 2/6 · 6/6<br>3/6 · 5/6 |
+| Shuffled, 7 | 605.35 / 596.674 / 7204<br>609.491 / 600.775 / 6944 | 590.784 / 583.271 / 5860<br>600.7 / 592.006 / 5732 | 627.459 / 619.417 / 5928<br>642.778 / 633.904 / 5936 | 5/6 · 5/6<br>2/6 · 6/6 |
+| 1,500 changes, 7, `-u` | 4.757 / 4.528 / 5160<br>5.149 / 4.888 / 4912 | 4.795 / 4.566 / 5160<br>5.061 / 4.801 / 5032 | 10.981 / 10.604 / 5888<br>12.535 / 12.041 / 5908 | 10/30 · 30/30<br>20/30 · 30/30 |
+| Five kinds, 7, `-u` | 69.188 / 67.824 / 1864<br>70.772 / 69.29 / 1588 | 69.185 / 68.06 / 1860<br>69.986 / 68.582 / 1596 | 90.363 / 87.705 / 3596<br>87.886 / 86.345 / 3596 | 6/15 · 15/15<br>9/15 · 15/15 |
+| Five kinds, 7 | 74.171 / 72.689 / 1864<br>70.545 / 68.905 / 1588 | 70.929 / 69.706 / 1860<br>70.863 / 69.37 / 1596 | 90.792 / 89.279 / 3548<br>91.929 / 89.575 / 3540 | 12/15 · 15/15<br>7/15 · 15/15 |
+| 20 changes, 7, `-u` | 2.765 / 2.611 / 2920<br>2.617 / 2.455 / 2672 | 2.684 / 2.515 / 2920<br>2.662 / 2.507 / 2800 | 10.581 / 10.069 / 5784<br>9.916 / 9.527 / 5772 | 16/30 · 30/30<br>13/30 · 30/30 |
+| Shuffled, 77, `-u` | 183.671 / 181.031 / 2756<br>187.998 / 184.74 / 2508 | 179.894 / 177.432 / 2628<br>186.902 / 183.895 / 2512 | 188.545 / 185.923 / 3364<br>193.087 / 189.796 / 3352 | 4/6 · 5/6<br>3/6 · 5/6 |
+| Shuffled, 77 | 183.407 / 180.655 / 2756<br>174.994 / 172.495 / 2508 | 181.039 / 178.399 / 2628<br>181.114 / 178.567 / 2512 | 194.257 / 191.248 / 3356<br>189.937 / 186.851 / 3356 | 3/6 · 5/6<br>1/6 · 5/6 |
+| 1,500 changes, 77, `-u` | 3.921 / 3.683 / 1860<br>3.83 / 3.608 / 1612 | 3.935 / 3.707 / 1860<br>3.785 / 3.556 / 1748 | 5.042 / 4.796 / 3280<br>5.123 / 4.904 / 3284 | 10/30 · 28/30<br>20/30 · 30/30 |
+| Five kinds, 77, `-u` | 10.854 / 10.443 / 1344<br>10.379 / 10.028 / 1344 | 10.717 / 10.3 / 1344<br>10.412 / 10.041 / 1340 | 12.267 / 11.74 / 2436<br>11.649 / 11.26 / 2444 | 9/15 · 15/15<br>7/15 · 14/15 |
+| Five kinds, 77 | 11.066 / 10.663 / 1344<br>10.325 / 9.95 / 1344 | 11.009 / 10.621 / 1340<br>10.351 / 9.983 / 1344 | 12.364 / 11.891 / 2388<br>11.673 / 11.284 / 2388 | 9/15 · 14/15<br>5/15 · 15/15 |
+| 20 changes, 77, `-u` | 1.758 / 1.614 / 1348<br>1.622 / 1.497 / 1368 | 1.742 / 1.589 / 1368<br>1.633 / 1.497 / 1344 | 3.842 / 3.6 / 3320<br>3.615 / 3.415 / 3320 | 56/100 · 100/100<br>50/100 · 100/100 |
+
+On seed 7 the shuffle used less memory than GNU in both formats and both batches. Unified output took 21.704 ms longer than before in the first batch and 4.778 ms less in the second. The seed 77 normal shuffle lost 6.120 ms in the second batch. The 1,500-edit rows each won 30 of 60 pairs against the previous build. In batch two, maximum RSS also rose by 120 to 136 KiB for the seed 7 edit rows and the seed 77 1,500-edit row. This is a memory saving on the shuffle, with no clear overall speed gain. Other page policies and four-core performance remain unverified.
+
+For 20 edits on seed 77, the earlier 0.056 and 0.019 ms losses did not repeat consistently. Before profiling, three batches of 100 pairs gave wall medians of 1.735, 1.851 and 2.024 ms for `efa4626` (790,344 bytes), 1.741, 1.792 and 1.945 for `43cb44d`, and 1.742, 1.837 and 2.031 for its byte-identical rebuild. Against `efa4626` those two copies won 185 and 144 pairs respectively. Against each other the first won 182, with a median paired difference of −0.043 ms. The final batches included both controls again. The new build won 99 of 200 pairs against `efa4626` (median paired difference +0.001 ms), 106 against `43cb44d` and 110 against its rebuild.
