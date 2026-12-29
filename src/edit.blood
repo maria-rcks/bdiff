@@ -19,7 +19,13 @@ pub struct Side {
 }
 
 /// The lines of a text, and a hash of each. Equal lines have equal hashes, in both files.
-struct Hashed { starts: Vec<u32>, hashes: Vec<u64> }
+struct Hashed {
+    starts: Vec<u32>
+    hashes: Vec<u64>
+    /// On a large serial comparison keep lengths instead of offsets until
+    /// the search lets go of the hashes. 255 means at least 255 bytes.
+    widths: Vec<u8> = []
+}
 
 pub struct Script {
     pub a: Side
@@ -178,7 +184,12 @@ fn lines_of(text: [u8], from: u64, to: u64, g: Ignore) -> Hashed needs { std.tas
     let key: Vec<u8> = []
     // Lists that grow need twice their room for a moment, so for a large text the lines are counted first. A few more
     // may come for the context.
-    let guess = if to - from >= PIECE { std.bytes.count_byte(text[from..to], '\n') + 2 } else { (to - from) / 24 + 16 }
+    let guess = (to - from) / 24 + 16
+    if to - from >= PIECE {
+        let count = std.bytes.count_byte(text[from..to], '\n')
+        if count >= MANY { return compact_lines(text, from, to, count, g) }
+        guess = count + 2
+    }
     let starts: Vec<u32> = Vec.with_capacity(guess + 64)
     let hashes: Vec<u64> = Vec.with_capacity(guess)
     let start = from
@@ -200,6 +211,54 @@ fn lines_of(text: [u8], from: u64, to: u64, g: Ignore) -> Hashed needs { std.tas
     }
     starts.push(to.to_u32())
     Hashed { starts: move starts, hashes: move hashes }
+}
+
+/// The number of line feeds is known, so write both lists in place.
+fn compact_lines(text: [u8], from: u64, to: u64, count: u64, g: Ignore) -> Hashed {
+    let n = count + if text[to - 1] == '\n' { 0 } else { 1 }
+    let widths = Vec.zeroed_u8(n)
+    let hashes = Vec.filled(n, 0u64)
+    let key: Vec<u8> = []
+    let start = from
+    let at = from
+    let i: u64 = 0
+    while at < to {
+        let found = feeds(text, at, to)
+        while found != 0 {
+            let end = at + found.trailing_zeros().to_u64() + 1
+            widths[i] = std.num.min(end - start, 255).to_u8()
+            hashes[i] = hash_line(text, start, end, g, mut key)
+            start = end
+            i += 1
+            found = found & (found - 1)
+        }
+        at += 32
+    }
+    if start < to {
+        widths[i] = std.num.min(to - start, 255).to_u8()
+        hashes[i] = hash_line(text, start, to, g, mut key)
+    }
+    Hashed { starts: [], hashes: move hashes, widths: move widths }
+}
+
+/// The only question about line offsets before sliding is whether the line is long.
+fn long_line(starts: [u32], widths: [u8], i: u64) -> bool {
+    if widths.len() == 0 { starts[i + 1] - starts[i] > 12 } else { widths[i] > 12 }
+}
+
+/// The hashes are gone now. Expand lengths for sliding, checking and printing.
+/// A byte of 255 asks for the real end of the line in the saved input.
+fn expand(mut starts: Vec<u32>, widths: [u8], text: [u8], from: u64, to: u64) {
+    if widths.len() == 0 { return }
+    starts = Vec.filled(widths.len() + 65, 0u32)
+    starts.truncate(widths.len() + 1)
+    let at = from
+    for i in 0..widths.len() {
+        starts[i] = at.to_u32()
+        let len = widths[i]
+        at = if len == 255 { line_end(text, at, to) } else { at + len.to_u64() }
+    }
+    starts[widths.len()] = to.to_u32()
 }
 
 /// Has each large page of new lists made ready by one thread. Many that come to the same page at once would clear
@@ -554,6 +613,20 @@ fn Counts.scan_part(c: Counts, d: [u64], second: bool, shared: bool) {
         if seen > c.enough { continue }
         if shared { n[at].fetch_add(1, .Relaxed) } else { n[at].store(seen + 1, .Relaxed) }
     }
+}
+
+/// Quick pairing leaves the same hashes in the same order on both sides.
+/// Count each such hash for both files with one lookup, then add the misses.
+fn Counts.scan_pairs(c: Counts, x: [u64], y: [u64], alone: Alone) {
+    let start: u64 = 0
+    for k in alone.a {
+        let end = k.to_u64()
+        for h in x[start..end] { c.note(h, false) }
+        c.note_one(c.in_a, x[end])
+        start = end + 1
+    }
+    for h in x[start..] { c.note(h, false) }
+    for k in alone.b { c.note_one(c.in_b, y[k.to_u64()]) }
 }
 
 /// How often `h` is in the other file, or `std.u32.MAX` when that wasn't counted.
@@ -1376,8 +1449,9 @@ fn slide_both(a: Keys, b: Keys, x: Vec<u8>, y: Vec<u8>) -> Flags {
 }
 
 /// Finds what changed, going by the hashes alone.
-fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) -> Flags needs { std.tasks.Tasks, Memory } {
-    let f = Flags { a: Vec.zeroed_u8(x.len()), b: Vec.zeroed_u8(y.len()), sure: false }
+fn decide(a: [u32], aw: [u8], move x: Vec<u64>, b: [u32], bw: [u8], move y: Vec<u64>, shortest: bool) -> Flags needs { std.tasks.Tasks, Memory } {
+    let nx = x.len()
+    let ny = y.len()
     // the lines that are left out of each file
     let x_out: Vec<u32> = []
     let y_out: Vec<u32> = []
@@ -1385,14 +1459,18 @@ fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) 
         let alone = quick_pairs(x, y)
         let wanted: Vec<u64> = []
         let reach: u64 = 4
-        want(mut wanted, x, a.starts, alone.a)
-        want(mut wanted, y, b.starts, alone.b)
+        want(mut wanted, x, alone.a) { i => long_line(a, aw, i) }
+        want(mut wanted, y, alone.b) { i => long_line(b, bw, i) }
         let rounds: Vec<Counts> = []
         let enough = std.num.max(often(x.len()), often(y.len()))
         while wanted.len() > 0 {
             let c = Counts.of(wanted, enough)
-            c.scan(x, false)
-            c.scan(y, true)
+            if x.len() >= MANY && !spread(true) && alone.a.len() + alone.b.len() < x.len() / 2 {
+                c.scan_pairs(x, y, alone)
+            } else {
+                c.scan(x, false)
+                c.scan(y, true)
+            }
             rounds.push(move c)
             wanted.clear()
             reach *= 4
@@ -1405,15 +1483,22 @@ fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) 
             wanted.append_copy(q_missing)
         }
     }
-    for k in x_out { f.a[k.to_u64()] = 1 }
-    for k in y_out { f.b[k.to_u64()] = 1 }
     let xs = move x
     let ys = move y
     if spread(xs.len() >= MANY) { xs = without(xs, x_out) } else { take_out(mut xs, x_out) }
     if spread(ys.len() >= MANY) { ys = without(ys, y_out) } else { take_out(mut ys, y_out) }
     let s = Search { ahead: [], back: [], found: [], short: false, touched: false }
     search(xs, ys, Box { al: 0, ah: xs.len().to_i64(), bl: 0, bh: ys.len().to_i64() }, mut s, shortest, spread(true))
+    // The search no longer needs the hashes. Only now make the change flags.
+    let f = Flags { a: Vec.zeroed_u8(nx), b: Vec.zeroed_u8(ny), sure: false }
+    for k in x_out { f.a[k.to_u64()] = 1 }
+    for k in y_out { f.b[k.to_u64()] = 1 }
     for k in s.found { if k.second { mark(mut f.b, y_out, k.from, k.to) } else { mark(mut f.a, x_out, k.from, k.to) } }
+    f
+}
+
+/// Slide changes and verify the remaining pairs against the input copies.
+fn finish(a: Keys, b: Keys, move f: Flags) -> Flags needs { std.tasks.Tasks, Memory } {
     if spread(f.a.len() + f.b.len() >= MANY * 2) {
         // Sliding only swaps lines that are equal, so the pairs can be checked at the same time.
         let (slid, sure) = all { slide_both(a, b, f.a, f.b), holds(a, f.a, b, f.b) }
@@ -1426,9 +1511,9 @@ fn decide(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) 
     f
 }
 
-/// Decides with hashes, and once more with numbers if the hashes were wrong.
-fn decide_surely(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest: bool) -> Flags needs { std.tasks.Tasks, Memory } {
-    let f = decide(a, move x, b, move y, shortest)
+/// Checks the script and repeats the search with exact line numbers if hashes disagreed with the text.
+fn decide_surely(a: Keys, b: Keys, move flags: Flags, shortest: bool) -> Flags needs { std.tasks.Tasks, Memory } {
+    let f = finish(a, b, move flags)
     if f.sure { return f }
     // equal numbers mean equal lines without any doubt
     let n = a.starts.len() + b.starts.len()
@@ -1439,7 +1524,9 @@ fn decide_surely(a: Keys, move x: Vec<u64>, b: Keys, move y: Vec<u64>, shortest:
     let q: Vec<u64> = []
     number(mut p, a, a.text, b.text, mut t, false)
     number(mut q, b, a.text, b.text, mut t, true)
-    decide(a, move p, b, move q, shortest)
+    let empty: [u8; 0] = []
+    let exact = decide(a.starts, empty, move p, b.starts, empty, move q, shortest)
+    finish(a, b, move exact)
 }
 
 /// Compares two texts that differ. `same` is how many bytes both begin with. `shortest` is
@@ -1471,9 +1558,12 @@ pub fn compare(a: [u8], b: [u8], same: u64, shortest: bool, g: Ignore, keep: u64
     // Full comparisons grow several lists separately and leave parts of
     // their blocks unused. The short comparison benefits from large pages.
     if a.len() - head - tail >= PIECE || b.len() - head - tail >= PIECE { Memory.sparse_lists() }
-    let Hashed { starts: xs, hashes: xh } = lines_of(a, head, a.len() - tail, g)
-    let Hashed { starts: ys, hashes: yh } = lines_of(b, head, b.len() - tail, g)
-    let f = decide_surely(Keys { text: a, starts: xs, g }, move xh, Keys { text: b, starts: ys, g }, move yh, shortest)
+    let Hashed { starts: xs, hashes: xh, widths: xw } = lines_of(a, head, a.len() - tail, g)
+    let Hashed { starts: ys, hashes: yh, widths: yw } = lines_of(b, head, b.len() - tail, g)
+    let flags = decide(xs, xw, move xh, ys, yw, move yh, shortest)
+    expand(mut xs, xw, a, head, a.len() - tail)
+    expand(mut ys, yw, b, head, b.len() - tail)
+    let f = decide_surely(Keys { text: a, starts: xs, g }, Keys { text: b, starts: ys, g }, move flags, shortest)
     let Flags { a: fa, b: fb, .. } = move f
     Script { a: Side { starts: move xs, changed: move fa, skips: [] }, b: Side { starts: move ys, changed: move fb, skips: [] }, before: count_lines(a[0..head]) }
 }

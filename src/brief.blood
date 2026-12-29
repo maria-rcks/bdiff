@@ -332,7 +332,7 @@ fn Counts.bump(c: Counts, n: [std.sync.Atomic<u32>], at: u64, shared: bool) {
 /// The lines whose number of occurrences decides what is left out, as far as one can tell before counting:
 /// those without a partner, and the ones behind them up to the first that isn't short. Short lines are often
 /// frequent, and then the next one matters too. What is missing after all takes another round.
-fn want(mut wanted: Vec<u64>, d: [u64], starts: [u32], alone: [u32]) {
+fn want(mut wanted: Vec<u64>, d: [u64], alone: [u32], long: |u64| -> bool) {
     // Only membership matters here. Remember one requested hash per slot so
     // repeated lines do not inflate both this list and the count table.
     let recent: [u64; 64] = [0u64; 64]
@@ -350,7 +350,7 @@ fn want(mut wanted: Vec<u64>, d: [u64], starts: [u32], alone: [u32]) {
                 recent[slot] = h
             }
             z += 1
-            if z > from + 1 && starts[z] - starts[z - 1] > 12 { break }
+            if z > from + 1 && long(z - 1) { break }
         }
         next = std.num.max(next, z)
     }
@@ -369,8 +369,8 @@ fn compare_short(a: [u8], a_end: u64, b: [u8], b_end: u64, head: u64, shortest: 
     let reach: u64 = 4
     let wanted: Vec<u64> = []
     if !shortest {
-        want(mut wanted, s.a, s.a_starts, s.alone.a)
-        want(mut wanted, s.b, s.b_starts, s.alone.b)
+        want(mut wanted, s.a, s.alone.a) { i => s.a_starts[i + 1] - s.a_starts[i] > 12 }
+        want(mut wanted, s.b, s.alone.b) { i => s.b_starts[i + 1] - s.b_starts[i] > 12 }
     }
     // a stand-in is no line: left uncounted, it ends the short way when a decision reaches it
     wanted.retain() { h => !is_stand_in(h) }

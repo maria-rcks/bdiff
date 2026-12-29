@@ -255,3 +255,54 @@ The two final batches used shuffled rotations on one low-priority CPU on m64 wit
 On seed 7 the shuffle used less memory than GNU in both formats and both batches. Unified output took 21.704 ms longer than before in the first batch and 4.778 ms less in the second. The seed 77 normal shuffle lost 6.120 ms in the second batch. The 1,500-edit rows each won 30 of 60 pairs against the previous build. In batch two, maximum RSS also rose by 120 to 136 KiB for the seed 7 edit rows and the seed 77 1,500-edit row. This is a memory saving on the shuffle, with no clear overall speed gain. Other page policies and four-core performance remain unverified.
 
 For 20 edits on seed 77, the earlier 0.056 and 0.019 ms losses did not repeat consistently. Before profiling, three batches of 100 pairs gave wall medians of 1.735, 1.851 and 2.024 ms for `efa4626` (790,344 bytes), 1.741, 1.792 and 1.945 for `43cb44d`, and 1.742, 1.837 and 2.031 for its byte-identical rebuild. Against `efa4626` those two copies won 185 and 144 pairs respectively. Against each other the first won 182, with a median paired difference of −0.043 ms. The final batches included both controls again. The new build won 99 of 200 pairs against `efa4626` (median paired difference +0.001 ms), 106 against `43cb44d` and 110 against its rebuild.
+
+## Large unified diffs on one CPU
+
+The [four-core measurements](numbers.md) used revision `9c19504`. On one low-priority CPU on m64, four initial runs of `6b71b2e` on the seed 7 files took 556.929 ms and peaked at 287,100 KiB. The independent Blood bdiff took 183.373 ms and 257,184 KiB. On seed 77 the corresponding figures were 145.309 ms and 98,260 KiB against 61.963 ms and 87,676 KiB. This comparison used unmodified `apps/bdiff` and `pkg/diff` from Blood `de0935d`. That executable reports bdiff 0.2.3. Blood 0.0.20 built it in release mode (1,183,912 bytes). Compilers 0.0.22 and 0.0.23 rejected the private `Window.base` access. The historical rival binary was not identified.
+
+The two input copies stay intact. During the full search, the count requests only need to know whether each line exceeds 12 bytes. When the serial splitter counts at least 131,072 line feeds, it now saves one byte per length. A length of 255 or more is recovered from the saved text. The full offsets and change flags are allocated after the search releases the hashes. When most lines pair up on one CPU, a single lookup counts a paired hash on both sides. The unmatched lines are still counted individually. The hash width, exact retry, tie order and 4,096-step cutoff are unchanged.
+
+Separate instrumented builds recorded the following medians of three runs. Live memory sums allocated block sizes in KiB including rounding. The search row includes its scratch buffers and the hashes. Peak RSS also includes pages retained for reuse.
+
+| Stage | Seed 7 before | Seed 7 after | Seed 77 before | Seed 77 after |
+|---|---:|---:|---:|---:|
+| Live after copying inputs | 195054 | 195054 | 65082 | 65082 |
+| Live with both line lists | 274794 | 256402 | 99182 | 86894 |
+| Peak live while counting and excluding lines | 290923 | 264339 | 106671 | 90287 |
+| Peak live during search | 283754 | 257170 | 103646 | 87262 |
+| Peak RSS through search | 287104 | 260424 | 98256 | 89312 |
+| Building and scanning the count table, ms | 42.742 | 24.502 | 11.974 | 7.304 |
+| Search, ms | 186.394 | 182.380 | 21.135 | 19.183 |
+
+The search saved 8,024 ranges on seed 7 and 2,518 on seed 77 in both builds. Storing just a bit per length and rescanning both texts reached 256,224 KiB on seed 7 but lost all five timing pairs, 609.046 vs 574.371 ms. A second implementation lost four of five. Keeping the lengths and filling pre-sized arrays avoided that second pass over the texts.
+
+These final release runs used the inputs from [bench/run.py](../bench/run.py) on warm tmpfs. Seed 7 has 3.4 million source lines and 30,000 edits. Seed 77 has 1,133,333 lines and 10,000 edits. Both used `-u`. Blood 0.0.22 and clang 19 built this project's releases (790,920 and 796,104 bytes). Each duplicate was rebuilt independently and identical to its counterpart. The six programs rotated through all positions in shuffled order. Batch two reversed the program and seed order. Each timed call ran from launch through writing both streams to temporary files and exiting. Every call matched GNU diff 3.10 on complete stdout, stderr and status with a guard against fallback. Input hashes and metadata stayed unchanged.
+
+Cells give median wall ms / median CPU ms / maximum RSS in KiB, one line per batch. Wins compare the new build with the original by paired wall time.
+
+| Input, seed | `6b71b2e` | Rebuild | New | New rebuild | Blood `de0935d` | GNU 3.10 | Wins |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Large, 7 | 550.381 / 541.457 / 287100<br>562.737 / 554.321 / 287104 | 547.005 / 539.408 / 287104<br>562.668 / 553.831 / 287104 | 521.366 / 513.541 / 260428<br>541.865 / 534.228 / 260428 | 514.746 / 507.072 / 260428<br>533.389 / 525.754 / 260428 | 182.511 / 179.513 / 257188<br>182.154 / 179.203 / 257128 | 2915.573 / 2870.562 / 457256<br>2910.738 / 2871.07 / 457244 | 5/6<br>6/6 |
+| Large, 77 | 161.02 / 158.394 / 98256<br>156.047 / 153.359 / 98256 | 159.579 / 156.971 / 98256<br>162.204 / 159.096 / 98256 | 158.348 / 155.449 / 89316<br>150.293 / 147.392 / 89316 | 157.153 / 154.372 / 89316<br>150.699 / 148.067 / 89316 | 63.968 / 62.859 / 87648<br>64.305 / 62.854 / 87620 | 826.365 / 813.365 / 153860<br>801.403 / 787.552 / 153888 | 3/6<br>4/6 |
+
+On seed 7 the new build won 11 of 12 pairs against the original and 12 against its rebuild. Peak RSS fell by 26,676 KiB across both batches. The independent build still used 3,240 KiB less at peak and won all 12 pairs. On seed 77 the new build won 7 of 12 against the original, and the independent build again won all 12. The new build beat GNU in every large-file timing pair. Four-core results remain unverified.
+
+<details>
+<summary>Smaller controls (plain Shuffled rows use normal output, all others use -u)</summary>
+
+| Input, seed | `6b71b2e` | New | GNU 3.10 | Wins |
+|---|---:|---:|---:|---:|
+| Shuffled, 7 | 593.685 / 585.496 / 5860<br>608.793 / 600.846 / 5860 | 593.665 / 586.321 / 5812<br>609.534 / 601.529 / 5816 | 630.693 / 621.465 / 5932<br>654.412 / 645.781 / 5932 | 4/5<br>2/5 |
+| Shuffled, 77 | 177.219 / 174.574 / 2628<br>177.666 / 175.34 / 2628 | 176.66 / 174.039 / 2700<br>174.073 / 171.492 / 2700 | 186.123 / 183.354 / 3352<br>181.536 / 178.638 / 3268 | 3/5<br>3/5 |
+| Shuffled, `-u`, 7 | 598.406 / 590.738 / 5864<br>590.391 / 582.052 / 5860 | 590.729 / 583.664 / 5812<br>571.075 / 564.402 / 5812 | 646.527 / 638.079 / 5944<br>624.829 / 616.482 / 5976 | 3/5<br>4/5 |
+| Shuffled, `-u`, 77 | 177.278 / 174.639 / 2628<br>171.775 / 169.663 / 2628 | 184.098 / 181.121 / 2700<br>172.663 / 170.08 / 2700 | 187.973 / 185.138 / 3368<br>181.451 / 178.795 / 3412 | 2/5<br>1/5 |
+| 1,500 edits, 7 | 4.937 / 4.66 / 5160<br>5.239 / 4.973 / 5160 | 4.842 / 4.587 / 5112<br>5.074 / 4.837 / 5112 | 12.239 / 11.772 / 5860<br>13.162 / 12.655 / 5860 | 13/30<br>20/30 |
+| 1,500 edits, 77 | 3.622 / 3.428 / 1860<br>3.822 / 3.63 / 1860 | 3.548 / 3.383 / 1932<br>3.726 / 3.504 / 1932 | 4.557 / 4.346 / 3292<br>4.664 / 4.449 / 3288 | 15/30<br>15/30 |
+| 20 edits, 7 | 2.451 / 2.307 / 2920<br>2.688 / 2.507 / 2920 | 2.503 / 2.348 / 3000<br>2.671 / 2.5 / 3000 | 9.669 / 9.251 / 5776<br>11.131 / 10.585 / 5784 | 13/30<br>13/30 |
+| 20 edits, 77 | 1.654 / 1.532 / 1348<br>2.268 / 2.071 / 1348 | 1.644 / 1.522 / 1548<br>2.304 / 2.106 / 1548 | 3.678 / 3.458 / 3316<br>5.29 / 4.925 / 3320 | 13/30<br>17/30 |
+| Five kinds, 7 | 68.904 / 67.751 / 1860<br>68.059 / 66.916 / 1860 | 70.233 / 69.102 / 1804<br>67.815 / 66.714 / 1804 | 87.168 / 85.927 / 3572<br>85.749 / 84.453 / 3596 | 4/10<br>5/10 |
+| Five kinds, 77 | 11.065 / 10.667 / 1328<br>11.579 / 11.114 / 1328 | 10.777 / 10.386 / 1344<br>11.53 / 11.044 / 1344 | 12.029 / 11.609 / 2420<br>13.443 / 12.884 / 2444 | 6/10<br>6/10 |
+
+Both shuffled inputs stayed below GNU's peak RSS in both formats. Seed 77 used 72 KiB more for the shuffle, with unified medians up by 6.820 and 0.888 ms. On seed 7 normal output cost 0.741 ms more in the second batch and five kinds cost 1.329 ms more in the first. The largest RSS increase was 200 KiB for 20 edits on seed 77.
+
+</details>
