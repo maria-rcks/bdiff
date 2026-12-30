@@ -1108,7 +1108,7 @@ const TOGETHER: u64 = 64
 
 /// One step on `n` diagonals: `k`, `k - 2`, ... are every second place of `window`, from its end.
 @overflow(wrap)
-@inline
+@inline(always)
 fn step_ahead(xs: [u64], ys: [u64], far: bool, mut window: [i32], y_less: u64, n: u64) needs { Memory } {
     // Only the diagonals whose next lines match need a second visit.
     let matches: u64 = 0
@@ -1121,10 +1121,7 @@ fn step_ahead(xs: [u64], ys: [u64], far: bool, mut window: [i32], y_less: u64, n
         window[at] = x.to_i32()
         let hit = if x < xs.len() && y < ys.len() && xs[x] == ys[y] { 1u64 } else { 0u64 }
         matches = matches | (hit << t)
-        if far {
-            Memory.fetch(ys, y + 8)
-            Memory.fetch(ys, y - 8)
-        }
+        if far { Memory.fetch(ys, y + 8) }
     }
     while matches != 0 {
         let t = matches.trailing_zeros()
@@ -1148,7 +1145,7 @@ fn step_ahead(xs: [u64], ys: [u64], far: bool, mut window: [i32], y_less: u64, n
 
 /// The same from the lower corner. `al` is the rectangle's first line.
 @overflow(wrap)
-@inline
+@inline(always)
 fn step_back(xs: [u64], ys: [u64], far: bool, mut window: [i32], y_less: u64, al: u64, n: u64) needs { Memory } {
     let matches: u64 = 0
     for t in 0..n {
@@ -1162,10 +1159,7 @@ fn step_back(xs: [u64], ys: [u64], far: bool, mut window: [i32], y_less: u64, al
         window[at] = x
         let hit = if i < xs.len() && j < ys.len() && xs[i] == ys[j] { 1u64 } else { 0u64 }
         matches = matches | (hit << t)
-        if far {
-            Memory.fetch(ys, j + 8)
-            Memory.fetch(ys, j - 8)
-        }
+        if far { Memory.fetch(ys, j - 8) }
     }
     while matches != 0 {
         let t = matches.trailing_zeros()
@@ -1192,9 +1186,10 @@ fn step_back(xs: [u64], ys: [u64], far: bool, mut window: [i32], y_less: u64, al
 /// The lines of many diagonals are compared first, without any decision in between, and then those
 /// that are equal are followed. The diagonals of one step don't depend on each other.
 ///
-/// In long files the places the diagonals have reached lie far apart. From step to step a place goes
-/// from one diagonal to the next, which moves it by one line in the second file. No processor sees
-/// that coming for thousands of places, so the memory next to each is asked for ahead of time.
+/// In long files the places the diagonals have reached lie far apart. Each step can carry a place
+/// to a neighboring diagonal. Its line in the second file stays put or advances in the direction
+/// of the search, so prefetch only the next cache line in that direction. Pass a constant to the
+/// inlined step so the short-file loop skips the prefetch test on every diagonal.
 ///
 /// The slices end where the rectangle does, so one comparison both ends a run of equal lines and
 /// keeps the access in bounds.
@@ -1210,7 +1205,13 @@ fn run_ahead(all_xs: [u64], all_ys: [u64], c: Box, mut ahead: [i32], zero: i64, 
         let k = now.hi
         while k >= now.lo {
             let n = std.num.min(TOGETHER, ((k - now.lo) / 2 + 1).to_u64())
-            step_ahead(xs, ys, far, mut ahead[(k + zero).to_u64() + 1 - n * 2..(k + zero).to_u64() + 2], k.to_u64(), n)
+            let end = (k + zero).to_u64() + 2
+            let start = end - 1 - n * 2
+            if far {
+                step_ahead(xs, ys, true, mut ahead[start..end], k.to_u64(), n)
+            } else {
+                step_ahead(xs, ys, false, mut ahead[start..end], k.to_u64(), n)
+            }
             k -= n.to_i64() * 2
         }
     }
@@ -1231,8 +1232,14 @@ fn run_back(all_xs: [u64], all_ys: [u64], c: Box, mut back: [i32], zero: i64, fr
         let k = now.hi
         while k >= now.lo {
             let n = std.num.min(TOGETHER, ((k - now.lo) / 2 + 1).to_u64())
-            // how much further the second file's line is than the first one's, from the rectangle's corner
-            step_back(xs, ys, far, mut back[(k + zero).to_u64() + 1 - n * 2..(k + zero).to_u64() + 2], k.to_u64() + bl - al, al, n)
+            let end = (k + zero).to_u64() + 2
+            let start = end - 1 - n * 2
+            let y_less = k.to_u64() + bl - al
+            if far {
+                step_back(xs, ys, true, mut back[start..end], y_less, al, n)
+            } else {
+                step_back(xs, ys, false, mut back[start..end], y_less, al, n)
+            }
             k -= n.to_i64() * 2
         }
     }

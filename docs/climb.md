@@ -306,3 +306,46 @@ On seed 7 the new build won 11 of 12 pairs against the original and 12 against i
 Both shuffled inputs stayed below GNU's peak RSS in both formats. Seed 77 used 72 KiB more for the shuffle, with unified medians up by 6.820 and 0.888 ms. On seed 7 normal output cost 0.741 ms more in the second batch and five kinds cost 1.329 ms more in the first. The largest RSS increase was 200 KiB for 20 edits on seed 77.
 
 </details>
+
+## Prefetching during the diagonal search
+
+The seed 77 shuffle has 10,000 lines per file, below the 131,072-line threshold for compact lengths. Two more batches of 14 rounds each did not reproduce a consistent slowdown. With unified output, `52d2d84` won 16 of 28 pairs against `6b71b2e`. Its median wall time fell by 1.880 ms in one batch and rose by 1.294 ms in the other. The difference also changed sign with normal output. Each revision's second build was byte-identical to its first. Relinking both with LLD's `--shuffle-sections=.text.*=971` put `52d2d84` ahead in both unified batches.
+
+The 72 KiB increase in peak RSS from `wait4` did recur. It was 60 KiB with the alternate links. While each process was blocked writing unified output, `smaps_rollup` showed 2,096 KiB anonymous for both originals and 2,100 for both rebuilds. Total resident memory at that point was 2,744 vs 2,748 KiB for the originals and 2,872 vs 2,864 for the alternate links. These snapshots cannot rule out a transient peak. They show how much the link alone can move the readings.
+
+On the large seed 7 input, search alone took 169 ms in the initial profile. Each step used to prefetch both neighboring cache lines for each diagonal in a long file. A path from the upper corner can only stay on the same line in the second file or advance. A path from the lower corner has the opposite direction. Each loop now prefetches only in its own direction. Choosing the loop once per batch of up to 64 diagonals also removes the per-diagonal size test for short files. The traversal, tie order, saved inputs and exact comparison after a hash collision are unchanged.
+
+In separate instrumented builds the median time inside search over four interleaved runs fell from 177.248 to 143.183 ms on large seed 7, 20.415 to 18.050 ms on large seed 77 and 165.511 to 159.142 ms on shuffled seed 77, all with `-u`. Moving the size test alone kept both prefetches and lost four of six large seed 7 pairs in screening. Moving the prefetch inside the bounds checks lost all six shuffle pairs on each seed.
+
+The release measurements below used one low-priority CPU on m64, warm tmpfs, Blood 0.0.22 and clang 19. The binary grew from 796,104 to 797,768 bytes. Each release matched its independent rebuild byte for byte. The other Blood implementation is the same `de0935d` source as above, rebuilt with 0.0.20. Each batch started with a warm-up. Programs rotated through every position in shuffled rounds, then ran in reverse order in the second batch. Complete stdout, stderr and exit status matched GNU diff 3.10 on each measured call. Fallback was directed to `true` with an empty search path and checked with `--version`. Input hashes and metadata stayed unchanged. A separate build with all initial line hashes set to zero also matched GNU in both formats on both shuffles.
+
+Cells give median wall ms / median CPU ms / maximum RSS in KiB. The second line is the reverse batch. Wins count paired wall times against the first build of `52d2d84`.
+
+| Input, seed | `52d2d84` | Rebuild | New | New rebuild | Blood `de0935d` | GNU 3.10 | Wins |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Large, 7, `-u` | 534.146 / 527.024 / 260428<br>516.380 / 509.973 / 260428 | 528.486 / 522.099 / 260428<br>510.595 / 504.591 / 260428 | 491.993 / 485.552 / 260428<br>502.124 / 496.038 / 260428 | 497.493 / 491.783 / 260428<br>492.613 / 486.236 / 260424 | 183.079 / 180.482 / 257188<br>180.604 / 177.957 / 257204 | 2722.908 / 2689.121 / 457240<br>3018.997 / 2979.622 / 457264 | 5/6<br>6/6 |
+| Large, 77, `-u` | 150.692 / 148.261 / 89316<br>141.889 / 140.008 / 89316 | 149.021 / 146.560 / 89316<br>139.796 / 137.845 / 89316 | 151.201 / 148.692 / 89312<br>139.739 / 137.881 / 89316 | 146.455 / 144.339 / 89316<br>136.731 / 134.914 / 89312 | 62.399 / 61.230 / 87648<br>60.941 / 60.004 / 87728 | 712.227 / 703.418 / 153888<br>678.470 / 670.568 / 153872 | 4/6<br>4/6 |
+| Large, 7, normal | 526.075 / 519.772 / 260428<br>526.719 / 519.466 / 260428 | 523.274 / 516.665 / 260428<br>533.684 / 526.543 / 260428 | 493.419 / 487.312 / 260428<br>506.852 / 500.313 / 260424 | 502.046 / 495.700 / 260428<br>499.419 / 492.790 / 260428 | – | – | 4/4<br>4/4 |
+| Large, 77, normal | 141.611 / 139.540 / 89316<br>142.136 / 140.237 / 89316 | 143.185 / 141.171 / 89316<br>145.939 / 143.932 / 89316 | 140.406 / 138.423 / 89316<br>144.741 / 142.685 / 89316 | 139.529 / 137.359 / 89316<br>144.915 / 142.823 / 89316 | – | – | 3/4<br>2/4 |
+
+On large seed 7 the median paired saving was 21.736 ms for unified output and 21.056 ms for normal output. The new release won all 12 unified pairs against the baseline rebuild and retained the earlier peak RSS saving of 26,676 KiB. On seed 77 the first unified batch lost 0.509 ms and the second normal batch lost 2.605 ms. In both large unified cases GNU lost every pair, while the independent Blood build won every pair and used less peak memory. Its median paired lead was 314.279 ms on seed 7 and 82.376 ms on seed 77. The large normal comparisons used GNU for correctness only.
+
+<details>
+<summary>Smaller controls</summary>
+
+| Input, seed | `52d2d84` | New | GNU 3.10 | Wins |
+|---|---:|---:|---:|---:|
+| Shuffled, 7, `-u` | 583.130 / 576.464 / 5816<br>596.603 / 590.251 / 5812 | 592.740 / 585.945 / 5812<br>567.921 / 561.722 / 5812 | 632.588 / 625.313 / 5980<br>637.986 / 631.048 / 5944 | 2/6<br>5/6 |
+| Shuffled, 7, normal | 586.422 / 579.634 / 5812<br>583.225 / 576.847 / 5812 | 588.754 / 581.692 / 5812<br>569.598 / 563.838 / 5812 | 630.706 / 622.920 / 5928<br>627.261 / 619.933 / 5848 | 3/6<br>3/6 |
+| 20 edits, 7, `-u` | 2.367 / 2.239 / 3000<br>2.365 / 2.239 / 3000 | 2.417 / 2.317 / 3000<br>2.366 / 2.261 / 3000 | 8.984 / 8.716 / 5780<br>9.009 / 8.757 / 5768 | 7/30<br>16/30 |
+| 1,500 edits, 7, `-u` | 4.714 / 4.549 / 5112<br>4.669 / 4.520 / 5112 | 4.637 / 4.498 / 5112<br>4.635 / 4.492 / 5112 | 11.246 / 10.908 / 5856<br>11.029 / 10.712 / 5840 | 15/30<br>13/30 |
+| Five kinds, 7, `-u` | 67.764 / 66.901 / 1804<br>70.567 / 69.487 / 1804 | 66.459 / 65.559 / 1808<br>69.732 / 68.472 / 1808 | 86.202 / 85.033 / 3596<br>88.632 / 87.293 / 3596 | 9/12<br>6/12 |
+| Shuffled, 77, `-u` | 184.157 / 182.032 / 2700<br>172.510 / 170.216 / 2700 | 175.063 / 172.993 / 2704<br>176.082 / 173.821 / 2704 | 188.122 / 186.075 / 3404<br>185.496 / 183.252 / 3400 | 5/6<br>4/6 |
+| Shuffled, 77, normal | 175.735 / 173.647 / 2700<br>178.314 / 176.238 / 2700 | 171.357 / 169.553 / 2704<br>168.780 / 167.032 / 2704 | 182.325 / 180.435 / 3352<br>192.417 / 190.055 / 3272 | 4/6<br>5/6 |
+| 20 edits, 77, `-u` | 1.657 / 1.556 / 1604<br>1.705 / 1.576 / 1604 | 1.710 / 1.598 / 1604<br>1.695 / 1.595 / 1604 | 3.613 / 3.450 / 3320<br>3.782 / 3.585 / 3316 | 11/30<br>16/30 |
+| 1,500 edits, 77, `-u` | 3.557 / 3.417 / 1932<br>3.567 / 3.412 / 1804 | 3.533 / 3.374 / 1808<br>3.549 / 3.389 / 1808 | 4.598 / 4.428 / 3288<br>4.630 / 4.425 / 3276 | 21/30<br>15/30 |
+| Five kinds, 77, `-u` | 10.356 / 10.078 / 1572<br>10.416 / 10.146 / 1576 | 10.368 / 10.091 / 1596<br>10.492 / 10.189 / 1604 | 11.451 / 11.168 / 2444<br>11.549 / 11.249 / 2420 | 6/12<br>6/12 |
+
+The seed 77 shuffle won 9 of 12 pairs in each format, with peak RSS up 4 KiB. Its second unified batch lost 3.572 ms. The seed 7 shuffle lost 9.610 ms unified and 2.332 ms normal in the first batch, then gained in both formats. With 20 edits seed 7 lost 37 of 60 pairs (median paired loss 0.045 ms). Seed 77 lost 33 of 60 and its five-kinds case added up to 28 KiB and 0.076 ms. Four-core behavior and other processors remain unverified.
+
+</details>
