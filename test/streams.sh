@@ -109,7 +109,7 @@ BDIFF_ORIGINAL=$PWD/stand" ] || { bad=$((bad+1)); echo "DIFFERENT: the environme
 mkdir -p alone/usr/bin; cp "$ours" alone/usr/bin/diff; cp a b alone/
 if unshare -r chroot alone /usr/bin/diff a a 2> /dev/null; then
   only() { s=0; want=$1; shift; got=$(unshare -r chroot alone /usr/bin/diff "$@" 2>&1) || s=$?; n=$((n+1)); [ $s = $want ] || { bad=$((bad+1)); echo "DIFFERENT: alone, diff $*: exit $s, $got"; }; }
-  only 1 a b; only 1 -u a b; only 127 --version; only 127 -Ix a b; only 2 a nope
+  only 1 a b; only 1 -u a b; only 2 --version; only 2 -Ix a b; only 2 --unknown a b; only 2 a nope
 else echo "no chroot here, so the program wasn't tried alone"; fi
 check 'printf "a\nb\n" | diff -y - /dev/stdin'; check 'diff -y - - < a'; check 'diff -y /dev/fd/3 /dev/fd/3 3< <(echo a)'
 # the block that decides whether a file is binary is another one in /proc: here the first zero is behind it

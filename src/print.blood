@@ -190,20 +190,22 @@ fn blocks(x: Lines, y: Lines, list: [Change], context: u64) -> Vec<Block> {
 
 /// The last line before `at` that looks like the start of a function, as `-p` shows it.
 /// `floor` is where the search for the block before this one began, `known` what it found.
-/// `unsure` when a letter outside of ASCII would have to be judged by the locale.
-pub struct Function { floor: u64, known: std.bytes.Bytes, bytes_only: bool, pub unsure: bool }
+pub struct Function { floor: u64, known: std.bytes.Bytes, bytes_only: bool }
 
-pub fn Function.new(bytes_only: bool) -> Function { Function { floor: 0, known: std.bytes.Bytes.new(), bytes_only, unsure: false } }
+pub fn Function.new(bytes_only: bool) -> Function { Function { floor: 0, known: std.bytes.Bytes.new(), bytes_only } }
 
-fn function_line(mut out: std.bytes.Bytes, text: [u8], at: u64, mut f: Function) {
+fn function_line(mut out: std.bytes.Bytes, text: [u8], at: u64, mut f: Function) needs { bdiff.Sys } {
     let end = at
     while end > f.floor {
         let start = end - 1
         while start > 0 && text[start - 1] != '\n' { start -= 1 }
         let c = text[start]
-        if c > 127 && !f.bytes_only { f.unsure = true }
         // the original searches a line without its last byte, even where that isn't a line feed
         let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'
+        if c >= 128 && !f.bytes_only {
+            let d = std.bytes.decode_utf8_at(text, start) ?? std.text.Decoded { c: std.text.Char(0), len: 1 }
+            letter = bdiff.Sys.alpha(d.c) != 0
+        }
         if letter && end - 1 > start {
             let stop = std.num.min(if text[end - 1] == '\n' { end - 1 } else { end }, start + 40)
             while stop > start && bdiff.edit.is_space(text[stop - 1]) { stop -= 1 }
@@ -260,15 +262,14 @@ pub fn unified(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [C
         }
     }
     for k in all[done..] {
-        // the search for a function's name may still end with a question to the original
-        if !functions { to.settle() }
+        to.settle()
         unified_head(mut to.bytes, x, y, k, color)
         if functions {
             to.bytes.truncate(to.bytes.len() - 1)
             function_line(mut to.bytes, a, x.starts[k.a_from].to_u64(), mut f)
             to.bytes.push_byte('\n')
         }
-        unified_body(mut to, a, x, b, y, list, k, color, suppress_blank_empty, !functions)
+        unified_body(mut to, a, x, b, y, list, k, color, suppress_blank_empty, true)
     }
 }
 
@@ -311,8 +312,7 @@ fn unified_body(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [
         same_lines(mut to.bytes, a, x, i, c.a_from, suppress_blank_empty)
         for z in c.a_from..c.a_to { line(mut to.bytes, a, x, z, "-", old, false) }
         for z in c.b_from..c.b_to { line(mut to.bytes, b, y, z, "+", new, false) }
-        // One hunk can span both files. Only the serial writer can flush here,
-        // and only when function headers cannot require a handover.
+        // One hunk can span both files. Only the serial writer can flush here.
         if stream { to.settle() }
         i = c.a_to
     }
@@ -347,7 +347,7 @@ fn context_range(mut out: std.bytes.Bytes, from: u64, to: u64, old: bool, color:
     out.push_byte('\n')
 }
 
-pub fn context(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], around: u64, mut f: Function, functions: bool, color: bool, suppress_blank_empty: bool) {
+pub fn context(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], around: u64, mut f: Function, functions: bool, color: bool, suppress_blank_empty: bool) needs { bdiff.Sys } {
     // GNU colors the whole half, including its unchanged lines.
     let old: [u8] = if color { RED } else { "" }
     let new: [u8] = if color { GREEN } else { "" }
@@ -441,12 +441,12 @@ pub fn ed(mut out: std.bytes.Bytes, x: Lines, b: [u8], y: Lines, list: [Change])
 
 /// The columns of `-y`: how much of each line is shown, where the mark stands, where the right side starts.
 @derive(Copy)
-struct Columns { half: u64, mark: u64, right: u64 }
+struct Columns { half: u64, mark: u64, right: u64, utf8: bool }
 
-fn columns(width: u64) -> Columns {
+fn columns(width: u64, utf8: bool) -> Columns {
     // the right side starts at a tab stop, three columns or more after the left one: take the stop
     // that shows the most, the later one of two
-    let best = Columns { half: 0, mark: 0, right: std.num.min(width, 8) }
+    let best = Columns { utf8, half: 0, mark: 0, right: std.num.min(width, 8) }
     let stop: u64 = 8
     while stop <= width {
         let half = std.num.min(stop - 3, width - stop)
@@ -473,11 +473,25 @@ fn move_to(mut out: std.bytes.Bytes, from: u64, to: u64) {
 }
 
 /// Prints as much of a line as fits in `half` columns. The column it ends in, from `start`.
-fn half_line(mut out: std.bytes.Bytes, text: [u8], half: u64, start: u64) -> u64 {
+fn half_line(mut out: std.bytes.Bytes, text: [u8], half: u64, start: u64, utf8: bool) -> u64 {
     let wanted: u64 = 0
     let at: u64 = 0
-    for c in text {
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text[i]
+        i += 1
         if c == '\n' { break }
+        if utf8 && c >= 128 {
+            let d = std.bytes.decode_utf8_at(text, i - 1) ?? std.text.Decoded { c: std.text.Char(0), len: 1 }
+            let width = std.text.char_width(d.c)
+            if wanted + width <= half {
+                out.push_bytes(text[i - 1..i - 1 + d.len])
+                at = wanted + width
+            }
+            wanted += width
+            i += d.len - 1
+            continue
+        }
         if c == '\t' {
             let step = 8 - wanted % 8
             if wanted == at && at + step < half {
@@ -520,7 +534,7 @@ fn half_line(mut out: std.bytes.Bytes, text: [u8], half: u64, start: u64) -> u64
 /// One row of `-y`. An empty slice stands for no line at all.
 fn row(mut out: std.bytes.Bytes, k: Columns, a: [u8], mark: u8, b: [u8]) {
     let at: u64 = 0
-    if a.len() > 0 { at = half_line(mut out, a, k.half, 0) }
+    if a.len() > 0 { at = half_line(mut out, a, k.half, 0, k.utf8) }
     let sign = mark
     if mark == '|' {
         let ends_a = a[a.len() - 1] == '\n'
@@ -534,13 +548,13 @@ fn row(mut out: std.bytes.Bytes, k: Columns, a: [u8], mark: u8, b: [u8]) {
     }
     if b.len() > 0 && b[0] != '\n' {
         move_to(mut out, at, k.right)
-        half_line(mut out, b, k.half, k.right)
+        half_line(mut out, b, k.half, k.right, k.utf8)
     }
     if (a.len() > 0 && a[a.len() - 1] == '\n') || (b.len() > 0 && b[b.len() - 1] == '\n') { out.push_byte('\n') }
 }
 
-pub fn side(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], width: u64, left_column: bool, only_changes: bool, color: bool) {
-    let k = columns(width)
+pub fn side(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], width: u64, left_column: bool, only_changes: bool, color: bool, utf8: bool) {
+    let k = columns(width, utf8)
     let i: u64 = 0
     let j: u64 = 0
     for c in list {

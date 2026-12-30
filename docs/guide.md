@@ -18,7 +18,7 @@ You need Blood 0.0.22, clang 16 or newer, lld and musl-dev.
 ./build.sh        # makes out/diff
 ```
 
-Put it in a folder that comes first on `PATH`. The original has to stay at `/usr/bin/diff`, or `BDIFF_ORIGINAL` names it. On a processor without AVX2 every call goes to the original.
+Put it in a folder that comes first on `PATH`. For fallback, keep GNU diff at `/usr/bin/diff` or set `BDIFF_ORIGINAL` to its absolute path. On a processor without AVX2 every call goes to the original.
 
 ## What it answers itself
 
@@ -64,14 +64,16 @@ A call goes there as a whole or not at all, and before anything is printed or re
 - `-S` outside byte order or with conflicting starting names
 - `--horizon-lines` with a nonzero value
 - custom colors with `--palette`
-- `-p` with an explicit format other than context or unified, and `--color=auto` on a terminal
+- `-p` with an explicit format other than context or unified
 - exclude patterns with `[`, `\` or `/`, and options with quotes or letters outside of ASCII
-- languages other than English, locales with another order than bytes or English, and with `-u` or `-c` time zones written out with summer time, such as `CET-1CEST,M3.5.0,M10.5.0/3`
-- in a UTF-8 locale `-y` and `-p` with folders and pipes, and with files where a letter outside of ASCII matters
+- installed locales outside the supported C and English settings, or `POSIXLY_CORRECT`
+- time zones that specify daylight saving time without transition rules, such as `EST5EDT`, when file dates are needed. Explicit rules such as `CET-1CEST,M3.5.0,M10.5.0/3` work natively
 - in an English locale folders with names that have letters outside of ASCII, or that differ only in case and punctuation and have a letter after a digit or `$`
 - when memory runs out, because the original needs less in some cases
 
-Without an original on the system, bdiff answers these with a right edit if it knows the options, and ends with 127 if it doesn't.
+If the original cannot run, unsupported requests print a diagnostic on stderr and exit with status 2. With no AVX2 and no original the startup check exits with status 127.
+
+The native renderer uses terminal colors for `--color=auto` unless `TERM=dumb`. In UTF-8 locales it measures characters for `-y` and recognizes letters outside ASCII for `-p`, including in directories and on stdin.
 
 ## Known differences
 

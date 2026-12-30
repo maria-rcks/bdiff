@@ -5,7 +5,7 @@ Package {
     entry: "bdiff.main"
     toolchain: "0.0.22"
     ffi: Ffi {
-        symbols: ["open", "close", "read", "lseek", "write", "fstat", "stat", "lstat", "readlink", "isatty", "getdents", "localtime_r", "clock_gettime", "sigaction", "sigprocmask", "pause", "strlen", "_exit", "syscall", "memset", "memcpy", "pread", "pthread_create", "pthread_join", "getrlimit", "sched_getaffinity", "madvise", "mremap", "__errno_location", "bdiff_*"]
+        symbols: ["open", "close", "read", "lseek", "write", "fstat", "stat", "lstat", "readlink", "isatty", "iswalpha", "getdents", "localtime_r", "clock_gettime", "sigaction", "sigprocmask", "pause", "strlen", "_exit", "syscall", "memset", "memcpy", "pread", "pthread_create", "pthread_join", "getrlimit", "sched_getaffinity", "madvise", "mremap", "__errno_location", "bdiff_*"]
         linux: Link { c_sources: ["src/start.c"], c_flags: ["-O2"] }
     }
 }

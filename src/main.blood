@@ -34,7 +34,7 @@ fn locale(category: str) -> std.bytes.Bytes needs { std.sys.Env } {
     std.bytes.Bytes.new()
 }
 
-fn is_plain(l: [u8]) -> bool { l.len() == 0 || l.eq("C") || l.eq("POSIX") || begins(l, "C.") }
+fn is_plain(l: [u8]) -> bool { l.len() == 0 || l.eq("C") || l.eq("POSIX") || l.eq("C.UTF-8") || l.eq("C.utf8") || l.eq("C.UTF8") }
 
 /// Goes back to the C locale if the one asked for isn't there. Looks at the system's files, so only
 /// when the answer matters.
@@ -146,15 +146,13 @@ const LONGEST: u64 = 4000000000
 
 fn is_too_long(f: Input) -> bool { is_huge(f) && (if f.stat is .Some(s) { s.size() > LONGEST } else { false }) }
 
-/// Whether the text of two files can show that their answer isn't certain here.
-fn Run.may_ask(r: Run) -> bool {
-    !r.o.brief && !r.c_letters && (r.o.functions || r.o.form == .Side)
+/// Unsupported requests may be retried only before any irreversible I/O.
+/// A failed exec must never fall through to a result we cannot justify.
+fn unsupported(program: [u8], whole: [u8], why: str) -> u8 needs { Sys } {
+    Sys.become(whole)
+    complain(program, "cannot run the original diff", why)
+    2
 }
-
-/// Gives the whole call to the original, if there is one. Only while nothing was printed, and nothing was
-/// read that can't be read again: after that there is no original any more. Goes on if there is none, with
-/// an answer that is right, if maybe not the original's.
-fn Run.hand_over(r: Run) needs { Sys } { Sys.become(r.whole) }
 
 /// Compares two files. `deep` when they were found in folders. 0 same, 1 different, 2 trouble.
 fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
@@ -179,8 +177,9 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
         if r.o.say_same { say(mut r, "Files ", a.path, " and ", b.path, " are identical\n") }
         return 0
     }
-    // one pipe under two names, which the original may read twice
-    if one_file && a.standard != b.standard && a.is_stream() { r.hand_over() }
+    // With -y the first descriptor supplies both columns when it is
+    // stdin. With a named pipe first, GNU opens it and then reads fd 0.
+    if one_file && !a.standard && b.standard && a.is_stream() { one_file = false }
     if one_file && r.o.brief {
         // nothing to say, but the original opens it
         let trouble = false
@@ -189,8 +188,6 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
         return if trouble { 2 } else { 0 }
     }
     let stream = a.is_stream() || b.is_stream()
-    // what can be read only once can't be handed over later
-    if stream && r.may_ask() { r.hand_over() }
     let trouble = false
     let fa = open_or_say(r, a, mut trouble)
     let fb = if one_file { -1 } else { open_or_say(r, b, mut trouble) }
@@ -242,7 +239,7 @@ fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, 
         rewind(a, fa, mut ta)
         rewind(b, fb, mut tb)
         if !trouble && (is_too_long(a) || is_too_long(b)) {
-            if !deep && !stream { r.hand_over() }
+            if !deep && !stream { return unsupported(r.program, r.whole, "file too large for native diff") }
             complain(r.program, if is_too_long(a) { a.path } else { b.path }, reason(27))
             trouble = true
         }
@@ -304,7 +301,7 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
         return 1
     }
     if !same && (x.len() > LONGEST || y.len() > LONGEST) {
-        if !deep && !stream { r.hand_over() }
+        if !deep && !stream { return unsupported(r.program, r.whole, "file too large for native diff") }
         complain(r.program, if a.is_stream() || (!b.is_stream() && x.len() > LONGEST) { a.path } else { b.path }, reason(27))
         return 2
     }
@@ -360,9 +357,6 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
         let start = r.out.bytes.len()
         let f = bdiff.print.Function.new(r.c_letters)
         let color = r.o.color
-        // how wide a letter outside of ASCII is depends on the locale
-        if r.o.form == .Side && !r.c_letters && !(std.bytes.is_ascii(x) && std.bytes.is_ascii(y)) && !deep && !stream { r.hand_over() }
-        // until this pair is certain nothing of it goes out, see `print.unified`
         match r.o.form {
             .Unified => {
                 header(mut r.out.bytes, r.o, 0, a, "---", false)
@@ -376,7 +370,7 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
             },
             .Ed => bdiff.print.ed(mut r.out.bytes, p, y, q, list),
             .Side => {
-                bdiff.print.side(mut r.out.bytes, x, p, y, q, list, r.o.width, r.o.left_column, r.o.only_changes, color)
+                bdiff.print.side(mut r.out.bytes, x, p, y, q, list, r.o.width, r.o.left_column, r.o.only_changes, color, !r.c_letters)
                 if same && r.out.broken == 0 && r.out.bytes.len() - start > 4096 {
                     r.out.flush()
                     r.out.in_copy = r.out.broken != 0
@@ -385,8 +379,6 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
             .Rcs => bdiff.print.rcs(mut r.out.bytes, p, y, q, list),
             .Normal => bdiff.print.normal(mut r.out, x, p, y, q, list, color, r.o.suppress_blank_empty),
         }
-        // nothing of this went out yet, see `print.unified`
-        if f.unsure && !deep && !stream { r.hand_over() }
     }
     if status == 0 && r.o.say_same { say(mut r, "Files ", a.path, " and ", b.path, " are identical\n") }
     r.out.settle()
@@ -548,8 +540,8 @@ fn compare_folders(mut r: Run, a: Input, b: Input, at: u64) -> u8 needs { Sys, s
         // The outermost folders are read ahead with all that is in them. When the order of names in there isn't
         // certain, the original answers, and that has to be known before anything is printed.
         if r.inside.len() == 0 {
-            let ask = english && Sys.has_original() == 1
-            if r.o.recursive && (sure || !ask) {
+            let ask = english
+            if r.o.recursive && sure {
                 let place: u8 = (if a.stat is .Some(_) { 1u8 } else { 0u8 }) + (if b.stat is .Some(_) { 2u8 } else { 0u8 })
                 let alone: u8 = if r.o.new_file { 3 } else if r.o.first_new_file { 2 } else { 0 }
                 let t = read_tree(a.path, b.path, move pair, place, r.o.excludes, Walk { utf8: !r.c_letters, no_dereference: r.o.no_dereference, alone, look: !prints_all(r.o) && r.o.form != .Ed, english, ask })
@@ -557,7 +549,11 @@ fn compare_folders(mut r: Run, a: Input, b: Input, at: u64) -> u8 needs { Sys, s
                 r.tree = move t.pairs
                 pair = std.mem.replace(mut r.tree[0], Pair.empty())
             }
-            if ask && !sure { r.hand_over() }
+            if !sure { return unsupported(r.program, r.whole, "unsupported directory collation") }
+        } else if !sure {
+            // A directory changed after the initial walk. Earlier pairs may already be on stdout.
+            complain(r.program, a.path, "unsupported directory collation")
+            return 2
         }
     }
     r.inside.push(Folders { a: a.stat, b: b.stat })
@@ -660,8 +656,6 @@ fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std
         if (a.is_folder() || a.stat is .None) && (b.is_folder() || b.stat is .None) {
             if a.stat is .Some(x) { if b.stat is .Some(y) { if x.same(y) && !prints_all(r.o) { return 0 } } }
             r.settle_locale()
-            // what a file in there holds is seen too late
-            if r.may_ask() { r.hand_over() }
             return compare_folders(mut r, a, b, UNREAD)
         }
         // a folder has a folder of the file's name in it
@@ -685,7 +679,7 @@ fn has_summer_rule(zone: [u8]) -> bool {
 fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
     let messages = locale("LC_MESSAGES")
     let order = locale("LC_COLLATE")
-    let sure = std.os.env_bytes("POSIXLY_CORRECT") is .None
+    let sure = true
     if !is_plain(messages) {
         if !begins(messages, "en") { sure = false }
         if std.os.env_bytes("LANGUAGE") is .Some(l) { if l.len() > 0 && !begins(l, "en") { sure = false } }
@@ -694,29 +688,48 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, 
     let whole = std.bytes.Bytes.new()
     push_arg(mut whole, program)
     for a in args { push_arg(mut whole, a) }
-    let o = try { read_options(args, is_plain(order))? } catch {
-        Unsure { .. } => {
-            Sys.become(whole)
-            let text = std.bytes.Bytes.new()
-            text.push_bytes(program)
-            text.push_str(": cannot start the original diff, which this call needs: there is no other diff here\n")
-            try { Sys.write(2, text)?; () } catch { std.os.Errno { .. } => {} }
-            // 0 and 1 are answers
-            return 127
-        }
+    if std.os.env_bytes("POSIXLY_CORRECT") is .Some(_) {
+        return unsupported(program, whole, "POSIXLY_CORRECT is unsupported")
     }
-    // with standard input closed the next file takes its number, and what `/dev/stdin` means then is the original's affair
+    let o = try { read_options(args, is_plain(order))? } catch {
+        Unsure { .. } => return unsupported(program, whole, "invalid or unsupported arguments")
+    }
+    // Keep descriptor zero occupied even if the caller closed it. As in
+    // GNU diff, reads of '-' fail, but comparing '-' to itself needs no read.
     let zero = Stat.empty()
     let closed = try { Sys.fstat(0, mut zero.words)?; false } catch { std.os.Errno { code } => code == 9 }
-    if closed { Sys.become(whole) }
-    let english = !is_plain(order)
-    // two C libraries, two readings of when summer time was
-    if (o.form == .Unified || o.form == .Context) && o.labels.len() < 2 && !o.brief && has_summer_rule(std.os.env_bytes("TZ") ?? std.bytes.Bytes.new()) { sure = false }
-    let auto = o.color_auto && Sys.isatty(1) == 1
-    if !sure || auto || (english && !(order.view_of().eq("en_US.UTF-8") || order.view_of().eq("en_US.utf8") || order.view_of().eq("en_GB.UTF-8"))) {
-        Sys.become(whole)
+    if closed {
+        try { Sys.open("/dev/full\0", 1)?; () } catch {
+            _ => return unsupported(program, whole, "cannot reserve closed standard input")
+        }
     }
-    let r = Run { o: move o, program: move program, order: if english { .English } else { .Bytes }, settled: false, old_dates: is_c(locale("LC_TIME")), c_letters: is_c(locale("LC_CTYPE")), inside: [], tree: [], whole: move whole, text_a: Text { data: [], len: 0 }, text_b: Text { data: [], len: 0 }, out: Out { bytes: std.bytes.Bytes.new(), broken: 0 } }
+    if o.color_auto && Sys.isatty(1) == 1 {
+        let term = std.os.env_bytes("TERM") ?? std.bytes.Bytes.new()
+        o.color = !term.view_of().eq("dumb")
+    }
+    let english = !is_plain(order)
+    let ctype = locale("LC_CTYPE")
+    if english && !(order.view_of().eq("en_US.UTF-8") || order.view_of().eq("en_US.utf8") || order.view_of().eq("en_GB.UTF-8")) { sure = false }
+    if !is_plain(ctype) && !(ctype.view_of().eq("en_US.UTF-8") || ctype.view_of().eq("en_US.utf8") || ctype.view_of().eq("en_GB.UTF-8")) { sure = false }
+    if !sure && !locale_fails() { return unsupported(program, whole, "unsupported locale") }
+    if (o.form == .Unified || o.form == .Context) && o.labels.len() < 2 && !o.brief {
+        let zone = std.os.env_bytes("TZ") ?? std.bytes.Bytes.new()
+        // With no explicit transitions libc may consult local default
+        // rules or assume permanent summer time. Do not guess.
+        if has_summer_rule(zone) {
+            let rules: u64 = 0
+            for i in 0..zone.len() {
+                if zone.view_of()[i] == ',' {
+                    if i + 1 == zone.len() { break }
+                    let c = zone.view_of()[i + 1]
+                    if c != 'M' && c != 'J' && !(c >= '0' && c <= '9') { break }
+                    rules += 1
+                }
+            }
+            if rules != 2 { return unsupported(program, whole, "summer time requires explicit transition rules") }
+        }
+    }
+    let r = Run { o: move o, program: move program, order: if english { .English } else { .Bytes }, settled: false, old_dates: is_c(locale("LC_TIME")), c_letters: is_c(ctype), inside: [], tree: [], whole: move whole, text_a: Text { data: [], len: 0 }, text_b: Text { data: [], len: 0 }, out: Out { bytes: std.bytes.Bytes.new(), broken: 0 } }
     if r.o.functions || r.o.form == .Side || (r.o.form == .Context && r.o.labels.len() < 2) { r.settle_locale() }
     // for a file that gets shorter while it is compared, or when memory runs out
     Sys.guard(r.whole)

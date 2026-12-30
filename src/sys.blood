@@ -10,6 +10,7 @@ pub shareable extern service Sys {
     fn stat(@ptr path: [u8], @ptr mut st: [i64]) -> i32 fails { std.os.Errno } = "stat";
     fn lstat(@ptr path: [u8], @ptr mut st: [i64]) -> i32 fails { std.os.Errno } = "lstat";
     fn readlink(@ptr path: [u8], mut buf: [u8]) -> i64 fails { std.os.Errno } = "readlink";
+    fn alpha(c: u32) -> i32 = "iswalpha";
     fn isatty(fd: i32) -> i32 = "isatty";
     /// Whether there is a diff that isn't one of ours, see gate.c.
     fn has_original() -> i32 = "bdiff_has_original";

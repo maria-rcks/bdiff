@@ -79,6 +79,12 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "filled").write_bytes(b"first\nvalue\nlast")
     (root / "joined").write_bytes(b"first\nlast")
 
+    for folder, last in (("old", "before"), ("new", "after")):
+        (root / folder).mkdir()
+        (root / folder / "file").write_bytes(("écho\n  a\n  b\n  c\n界\t" + last + "\n").encode())
+    for opts in (("-ry", "-W30"), ("-rup",), ("-rp",)):
+        want, got = (run(p, *opts, "old", "new", locale="C.UTF-8") for p in (theirs, ours))
+        assert want == got, (opts, want, got)
     before = snapshot(root)
     cases = [
         ("-ru", "a", "b"), ("-ruN", "a", "b"), ("-ruP", "b", "a"),
@@ -333,6 +339,14 @@ with tempfile.TemporaryDirectory() as tmp:
             (b"\n.\n..\n.\n \n\t\n", (suppress, form, "empty", "-")),
             (b"\n.", (form, suppress, "empty", "-")),
         ])
+    for args in (("-", "-"), ("-s", "-", "-"), ("-y", "-", "-"), ("-", "gap"),
+                 ("gap", "-"), ("gap", "joined"), ("/dev/stdin", "gap")):
+        results = []
+        for program in (theirs, ours):
+            p = subprocess.run(["diff", *args], executable=program, env=env, cwd=root,
+                               preexec_fn=lambda: os.close(0), capture_output=True, timeout=5)
+            results.append((p.returncode, p.stdout, p.stderr))
+        assert results[0] == results[1], (args, results)
     for data, args in stdin_cases:
         want, got = (run(program, *args, stdin=data) for program in (theirs, ours))
         assert want == got, (args, want, got)
@@ -347,7 +361,11 @@ with tempfile.TemporaryDirectory() as tmp:
             assert run(ours, form, "--color=always", option, "-", "gap") == (97, b"", b""), option
     for option in ("-t", "--expand-tabs", "-T", "--palette=ad=33", "-W0", "-u"):
         assert run(ours, "-y", suppress, option, "-", "gap") == (97, b"", b""), option
-    assert run(ours, "-By", "-", "gap", locale="C.UTF-8") == (97, b"", b"")
+    for opts in (("-By", "-", "gap"), ("-y", "-W20", "-", "gap"),
+                 ("-p", "-U0", "-Lold", "-Lnew", "-", "new.c")):
+        for stdin in (b"stdin\n", "écho\n   old\n界\tfoo\ne\u0301\n".encode()):
+            want, got = (run(p, *opts, stdin=stdin, locale="C.UTF-8") for p in (theirs, ours))
+            assert want == got, (opts, want, got)
     for form in ("-e", "-n"):
         for option in ("-p", "-u", "-t", "--palette=ad=33", suppress + "=yes"):
             assert run(ours, form, suppress, option, "-", "new.txt") == (97, b"", b""), (form, option)
@@ -376,7 +394,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run(ours, "-", "new.c", "--horizon-lines") == (97, b"", b"")
     for style in ("--normal", "-e", "-n", "-y", "-uc"):
         assert run(ours, "-p", style, "-", "new.c") == (97, b"", b""), style
-    assert run(ours, "-p", "-", "new.c", locale="C.UTF-8") == (97, b"", b"")
+    for style in ("-p", "-up"):
+        args = (style, "-Lold", "-Lnew", "-", "new.c")
+        want, got = (run(p, *args, locale="C.UTF-8") for p in (theirs, ours))
+        assert want == got, (args, want, got)
     for opts in (("-Sa", "-Sb"), ("-S", "", "-Sa"), ("-Sm", "-x", "[ab]"), ("--starting-file=é",)):
         assert run(ours, *opts, "-", "left/main") == (97, b"", b"")
     assert run(ours, "-Sm", "-", "left/main", locale="en_US.UTF-8") == (97, b"", b"")
