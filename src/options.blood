@@ -2,13 +2,19 @@
 namespace bdiff
 
 @derive(Copy, Eq)
-pub enum Form { Normal, Unified, Context, Ed, Rcs, Side }
+pub enum Form { Normal, Unified, Context, Ed, Rcs, Side, Ifdef }
 
 /// Which white space doesn't count.
 @derive(Copy, Eq)
 pub enum Space { All, Trailing, Runs, None }
 
+@derive(Copy)
+pub struct Tabs { pub size: u64, pub expand: bool, pub initial: bool, pub ignore: bool }
+
 pub struct Options {
+    tabs: Tabs
+    symbol: std.bytes.Bytes
+    patterns: Vec<std.bytes.Bytes>
     form: Form
     context: u64
     brief: bool
@@ -139,6 +145,7 @@ fn add_patterns(mut o: Options, data: [u8]) fails { Unsure } {
 /// Reads the arguments after the program's name.
 pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs { Sys, std.os.Libc } fails { Unsure } {
     let o = Options {
+        tabs: Tabs { size: 8, expand: false, initial: false, ignore: false }, symbol: std.bytes.Bytes.new(), patterns: [],
         form: .Normal, context: 0, brief: false, say_same: false, recursive: false, no_dereference: false, new_file: false, first_new_file: false,
         text: false, minimal: false, space: .All, any_case: false, blank_lines: true, strip_cr: false, functions: false,
         suppress_blank_empty: false, color: false, color_auto: false, left_column: false, only_changes: false, width: 130, labels: [], excludes: [],
@@ -146,7 +153,6 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
     }
     let given = false
     let width_given = false
-    let format_tabs = false
     let tabsize: u64 = 0
     let fixed_file: Option<std.bytes.Bytes> = .None
     let fixed_first = false
@@ -172,7 +178,7 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
             let has = eq < w.len()
             let value: [u8] = if has { w[eq + 1..] } else { w[eq..] }
             // these take a value, from the next argument if need be
-            if name.eq("label") || name.eq("exclude") || name.eq("width") || name.eq("tabsize") || name.eq("starting-file") ||
+            if name.eq("ignore-matching-lines") || name.eq("ifdef") || name.eq("label") || name.eq("exclude") || name.eq("width") || name.eq("tabsize") || name.eq("starting-file") ||
                 name.eq("exclude-from") || name.eq("from-file") || name.eq("to-file") || name.eq("horizon-lines") {
                 let v = std.bytes.Bytes.from_vec(value.to_vec())
                 if !has {
@@ -182,7 +188,13 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
                     push_word(mut o.words, v)?
                     o.given.push(v.clone())
                 }
-                if name.eq("label") { o.labels.push(move v) }
+                if name.eq("ignore-matching-lines") { o.patterns.push(move v) }
+                else if name.eq("ifdef") {
+                    if o.form == .Ifdef && !std.bytes.eq(o.symbol, v) { fail Unsure { why: 20 } }
+                    set_form(mut o, mut given, .Ifdef)?
+                    o.symbol = move v
+                }
+                else if name.eq("label") { o.labels.push(move v) }
                 else if name.eq("exclude") { add_exclude(mut o, move v)? }
                 else if name.eq("exclude-from") { exclude_files.push(move v) }
                 else if name.eq("starting-file") { set_name(mut o.starting_file, move v)? }
@@ -190,6 +202,7 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
                     let size = number(v)?
                     if size == 0 || (tabsize != 0 && size != tabsize) { fail Unsure { why: 11 } }
                     tabsize = size
+                    o.tabs.size = size
                 }
                 else if name.eq("horizon-lines") {
                     // Zero keeps the default horizon, independent of the displayed context.
@@ -222,7 +235,9 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
             else if name.eq("rcs") { set_form(mut o, mut given, .Rcs)? }
             else if name.eq("side-by-side") { set_form(mut o, mut given, .Side)? }
             else if name.eq("brief") { o.brief = true }
-            else if name.eq("expand-tabs") || name.eq("initial-tab") { format_tabs = true }
+            else if name.eq("expand-tabs") { o.tabs.expand = true }
+            else if name.eq("initial-tab") { o.tabs.initial = true }
+            else if name.eq("ignore-tab-expansion") { o.tabs.ignore = true }
             else if name.eq("report-identical-files") { o.say_same = true }
             else if name.eq("recursive") { o.recursive = true }
             else if name.eq("no-dereference") { o.no_dereference = true }
@@ -247,7 +262,7 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
         while k < w.len() {
             let c = w[k]
             k += 1
-            if c == 'U' || c == 'C' || c == 'L' || c == 'x' || c == 'X' || c == 'W' || c == 'S' {
+            if c == 'I' || c == 'D' || c == 'U' || c == 'C' || c == 'L' || c == 'x' || c == 'X' || c == 'W' || c == 'S' {
                 let v = std.bytes.Bytes.from_vec(w[k..].to_vec())
                 k = w.len()
                 if v.len() == 0 {
@@ -257,7 +272,13 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
                     push_word(mut o.words, v)?
                     o.given.push(v.clone())
                 }
-                if c == 'L' { o.labels.push(move v) }
+                if c == 'I' { o.patterns.push(move v) }
+                else if c == 'D' {
+                    if o.form == .Ifdef && !std.bytes.eq(o.symbol, v) { fail Unsure { why: 20 } }
+                    set_form(mut o, mut given, .Ifdef)?
+                    o.symbol = move v
+                }
+                else if c == 'L' { o.labels.push(move v) }
                 else if c == 'x' { add_exclude(mut o, move v)? }
                 else if c == 'X' { exclude_files.push(move v) }
                 else if c == 'S' { set_name(mut o.starting_file, move v)? }
@@ -273,7 +294,9 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
                 o.context = std.num.max(o.context, 3)
             }
             else if c == 'q' { o.brief = true }
-            else if c == 't' || c == 'T' { format_tabs = true }
+            else if c == 't' { o.tabs.expand = true }
+            else if c == 'T' { o.tabs.initial = true }
+            else if c == 'E' { o.tabs.ignore = true }
             else if c == 's' { o.say_same = true }
             else if c == 'r' { o.recursive = true }
             else if c == 'N' { o.new_file = true }
@@ -292,8 +315,11 @@ pub fn read_options(args: [std.bytes.Bytes], byte_order: bool) -> Options needs 
             else { fail Unsure { why: 8 } }
         }
     }
-    // -t, -T and --tabsize only affect rendering here. -E still goes to the original.
-    if (format_tabs || tabsize != 0) && !o.brief { fail Unsure { why: 11 } }
+    // GNU gives the other whitespace modes precedence over -E.
+    if o.space != .All { o.tabs.ignore = false }
+    if o.form == .Ifdef && std.bytes.find_byte(o.symbol, 0, o.symbol.len(), '%') < o.symbol.len() {
+        fail Unsure { why: 20 }
+    }
     // --from-file supplies the first operand, --to-file the second.
     // Leave stdin to the ordinary two-operand comparison, even for two dashes.
     if fixed_file is .Some(fixed) {

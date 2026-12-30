@@ -4,7 +4,11 @@ namespace bdiff
 @derive(Copy)
 struct Folders { a: Option<Stat>, b: Option<Stat> }
 
+struct Regex { words: [u64; 8] }
+
 struct Run {
+    regexes: Vec<Regex>
+    needs_characters: bool
     o: Options
     program: std.bytes.Bytes
     order: Order
@@ -127,8 +131,50 @@ fn is_blank(text: [u8], from: u32, to: u32, g: bdiff.edit.Ignore) -> bool {
     k.len() == 0 || (k.len() == 1 && k[0] == '\n')
 }
 
+/// Limit -I to basic expressions with the same meaning in GNU and musl.
+/// In particular, musl treats some GNU operators as ordinary letters.
+fn portable_pattern(pattern: [u8]) -> bool {
+    let escaped = false
+    for i in 0..pattern.len() {
+        let c = pattern[i]
+        if escaped {
+            if std.bytes.find_byte(".*^$[]\\", 0, 7, c) == 7 { return false }
+            escaped = false
+        } else if c == '\\' { escaped = true }
+        else if c == '^' && i != 0 && pattern[i - 1] != '[' { return false }
+        else if c == '$' && i + 1 != pattern.len() { return false }
+        else if c == '*' && (i == 0 || pattern[i - 1] == '*' || pattern[i - 1] == '^') { return false }
+    }
+    !escaped
+}
+
+fn Run.free_patterns(mut r: Run) needs { Sys } {
+    for regex in mut r.regexes { Sys.release(mut regex.words) }
+    r.regexes.clear()
+}
+
+/// Match each line independently, without its line feed. -i affects
+/// line comparison only. A failed match operation must never hide an edit.
+fn ignored_line(r: Run, text: [u8], from: u32, to: u32, g: bdiff.edit.Ignore) -> bool needs { Sys } fails { Unsure } {
+    if !r.o.blank_lines && is_blank(text, from, to, g) { return true }
+    if r.regexes.len() == 0 { return false }
+    let end = to.to_u64()
+    if text[end - 1] == '\n' { end -= 1 }
+    let line = text[from.to_u64()..end]
+    for c in line {
+        if c == 0 || (r.needs_characters && c >= 128) { fail Unsure { why: 21 } }
+    }
+    let z = zero_ended(line)
+    for regex in r.regexes {
+        let result = Sys.matches(regex.words, z, 0, 0, 0)
+        if result == 0 { return true }
+        if result != 1 { fail Unsure { why: 21 } }
+    }
+    false
+}
+
 /// Whether files without a difference are printed too.
-fn prints_all(o: Options) -> bool { o.form == .Side && !o.only_changes }
+fn prints_all(o: Options) -> bool { (o.form == .Side && !o.only_changes) || o.form == .Ifdef }
 
 /// The line that names a pair of files found in folders.
 fn name_pair(mut r: Run, a: [u8], b: [u8]) {
@@ -156,8 +202,8 @@ fn unsupported(program: [u8], whole: [u8], why: str) -> u8 needs { Sys } {
 
 /// Compares two files. `deep` when they were found in folders. 0 same, 1 different, 2 trouble.
 fn compare_files(mut r: Run, a: Input, b: Input, deep: bool) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
-    let g = bdiff.edit.Ignore { space: r.o.space, any_case: r.o.any_case }
-    let exact = g.nothing() && r.o.blank_lines && !r.o.strip_cr
+    let g = bdiff.edit.Ignore { space: r.o.space, any_case: r.o.any_case, tabsize: if r.o.tabs.ignore { r.o.tabs.size } else { 0 } }
+    let exact = g.nothing() && r.o.blank_lines && r.regexes.len() == 0 && !r.o.strip_cr
     let all = prints_all(r.o) && !r.o.brief
     let one_file = false
     if a.stat is .Some(x) {
@@ -291,7 +337,7 @@ fn load_or_say(program: [u8], f: Input, fd: i32, mut t: Text, mut trouble: bool)
 }
 
 fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g: bdiff.edit.Ignore, unended: bool, binary: bool) -> u8 needs { Sys, std.sys.Env, std.tasks.Tasks, bdiff.edit.Memory } {
-    let exact = g.nothing() && r.o.blank_lines && !r.o.strip_cr
+    let exact = g.nothing() && r.o.blank_lines && r.regexes.len() == 0 && !r.o.strip_cr
     let all = prints_all(r.o) && !r.o.brief
     let stream = a.is_stream() || b.is_stream()
     let head = bdiff.edit.same_start(x, y)
@@ -304,6 +350,22 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
         if !deep && !stream { return unsupported(r.program, r.whole, "file too large for native diff") }
         complain(r.program, if a.is_stream() || (!b.is_stream() && x.len() > LONGEST) { a.path } else { b.path }, reason(27))
         return 2
+    }
+    if !same && g.tabsize != 0 {
+        // A carriage return or backspace before a tab changes GNU's
+        // column accounting. Avoid a false equality for these inputs.
+        for text in [x, y] {
+            let control = false
+            for c in text {
+                if c == '\n' { control = false }
+                if c == 8 || c == '\r' { control = true }
+                if control && c == '\t' {
+                    if !deep && !stream { return unsupported(r.program, r.whole, "-E with cursor controls") }
+                    complain(r.program, a.path, "unsupported -E with cursor controls")
+                    return 2
+                }
+            }
+        }
     }
     let context = if r.o.form == .Unified || r.o.form == .Context { r.o.context } else { 0 }
     let list: Vec<bdiff.print.Change> = []
@@ -324,14 +386,24 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
         skips_a = move ka
         skips_b = move kb
     }
-    if !r.o.blank_lines {
-        for c in mut list {
-            let keep = false
-            for i in c.a_from..c.a_to { if !is_blank(x, starts_a[i], starts_a[i + 1], g) { keep = true } }
-            for i in c.b_from..c.b_to { if !is_blank(y, starts_b[i], starts_b[i + 1], g) { keep = true } }
-            c.ignored = !keep
+    if !r.o.blank_lines || r.regexes.len() != 0 {
+        try {
+            for c in mut list {
+                let keep = false
+                for i in c.a_from..c.a_to { if !ignored_line(r, x, starts_a[i], starts_a[i + 1], g)? { keep = true; break } }
+                if !keep {
+                    for i in c.b_from..c.b_to { if !ignored_line(r, y, starts_b[i], starts_b[i + 1], g)? { keep = true; break } }
+                }
+                c.ignored = !keep
+            }
+        } catch {
+            Unsure { .. } => {
+                if !deep && !stream { return unsupported(r.program, r.whole, "unsupported -I input") }
+                complain(r.program, a.path, "unsupported -I input")
+                return 2
+            }
         }
-        // with context, blank lines near other changes are shown after all
+        // With context, ignored lines near other changes are shown after all.
         let any = false
         for c in list { if !c.ignored { any = true } }
         if !any { list.clear() } else if context == 0 { list.retain() { c => !c.ignored } }
@@ -342,8 +414,8 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
         return status
     }
     if list.len() > 0 || (all && !binary) {
-        let p = bdiff.print.Lines { starts: move starts_a, before, skips: move skips_a }
-        let q = bdiff.print.Lines { starts: move starts_b, before, skips: move skips_b }
+        let p = bdiff.print.Lines { starts: move starts_a, before, skips: move skips_a, tabs: r.o.tabs }
+        let q = bdiff.print.Lines { starts: move starts_b, before, skips: move skips_b, tabs: r.o.tabs }
         if context > 0 {
             p.add_after(x, context)
             q.add_after(y, context)
@@ -368,6 +440,7 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
                 header(mut r.out.bytes, r.o, 1, b, "---", r.old_dates)
                 bdiff.print.context(mut r.out.bytes, x, p, y, q, list, context, mut f, r.o.functions, color, r.o.suppress_blank_empty)
             },
+            .Ifdef => bdiff.print.ifdef(mut r.out.bytes, x, p, y, q, list, r.o.symbol),
             .Ed => bdiff.print.ed(mut r.out.bytes, p, y, q, list),
             .Side => {
                 bdiff.print.side(mut r.out.bytes, x, p, y, q, list, r.o.width, r.o.left_column, r.o.only_changes, color, !r.c_letters)
@@ -653,6 +726,10 @@ fn compare_operands(mut r: Run) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std
     if no_b && !empty_b { complain(r.program, b.path, reason(2)); trouble = true }
     if trouble { return 2 }
     if a.is_folder() || b.is_folder() {
+        if r.o.form == .Ifdef {
+            complain(r.program, "-D option not supported with directories", "")
+            return 2
+        }
         if (a.is_folder() || a.stat is .None) && (b.is_folder() || b.stat is .None) {
             if a.stat is .Some(x) { if b.stat is .Some(y) { if x.same(y) && !prints_all(r.o) { return 0 } } }
             r.settle_locale()
@@ -676,6 +753,31 @@ fn has_summer_rule(zone: [u8]) -> bool {
     false
 }
 
+fn information(program: [u8], help: bool) -> u8 needs { Sys } {
+    let out = Out { bytes: std.bytes.Bytes.new(), broken: 0 }
+    if help {
+        out.bytes.push_str("Usage: diff [OPTION]... FILE1 FILE2\nCompare files or directories. Use - for standard input.\n\n")
+        out.bytes.push_str("  -u, -U N    unified diff with 3 or N lines of context\n")
+        out.bytes.push_str("  -c, -C N    context diff with 3 or N lines of context\n")
+        out.bytes.push_str("  -p, -L LAB  show function names or set a file label\n")
+        out.bytes.push_str("  -y, -W N    side by side, optionally N columns wide\n")
+        out.bytes.push_str("  -e, -n      ed or RCS script\n  -D NAME     merge using #ifdef NAME\n")
+        out.bytes.push_str("  -q, -s      report differences briefly or report equal files\n")
+        out.bytes.push_str("  -r, -N, -P  recurse, treat missing files as empty on both sides or the first\n")
+        out.bytes.push_str("  -x PAT, -X FILE, -S NAME  exclude a pattern, read exclusions, or start at NAME\n")
+        out.bytes.push_str("  -i, -B, -I RE  ignore case, blank lines, or changes matching a basic expression\n")
+        out.bytes.push_str("  -w, -b, -Z, -E  ignore all, changed, or trailing space, or tab expansion\n")
+        out.bytes.push_str("  -t, -T, --tabsize=N  expand tabs, start text with a tab, or set tab stops\n")
+        out.bytes.push_str("  -a, -d      treat files as text or find a minimal edit\n")
+        out.bytes.push_str("  --color=WHEN  color output always, never, or auto on terminals\n")
+        out.bytes.push_str("  --help, --version  show this help or identify bdiff\n\n")
+        out.bytes.push_str("Exit status is 0 for equal files, 1 for differences, 2 for trouble.\n")
+    } else { out.bytes.push_str("diff (bdiff, built with Blood 0.0.22)\n") }
+    out.flush()
+    if out.broken != 0 { complain(program, "standard output", reason(out.broken)); return 2 }
+    0
+}
+
 fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
     let messages = locale("LC_MESSAGES")
     let order = locale("LC_COLLATE")
@@ -685,6 +787,10 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, 
         if std.os.env_bytes("LANGUAGE") is .Some(l) { if l.len() > 0 && !begins(l, "en") { sure = false } }
     }
     let program = std.os.argv0_bytes() ?? std.bytes.Bytes.from_vec(std.bytes.of_str("diff"))
+    if args.len() == 1 {
+        if args[0].view_of().eq("--help") { return information(program, true) }
+        if args[0].view_of().eq("--version") { return information(program, false) }
+    }
     let whole = std.bytes.Bytes.new()
     push_arg(mut whole, program)
     for a in args { push_arg(mut whole, a) }
@@ -729,11 +835,26 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, 
             if rules != 2 { return unsupported(program, whole, "summer time requires explicit transition rules") }
         }
     }
-    let r = Run { o: move o, program: move program, order: if english { .English } else { .Bytes }, settled: false, old_dates: is_c(locale("LC_TIME")), c_letters: is_c(ctype), inside: [], tree: [], whole: move whole, text_a: Text { data: [], len: 0 }, text_b: Text { data: [], len: 0 }, out: Out { bytes: std.bytes.Bytes.new(), broken: 0 } }
-    if r.o.functions || r.o.form == .Side || (r.o.form == .Context && r.o.labels.len() < 2) { r.settle_locale() }
+    let r = Run { regexes: [], needs_characters: false, o: move o, program: move program, order: if english { .English } else { .Bytes }, settled: false, old_dates: is_c(locale("LC_TIME")), c_letters: is_c(ctype), inside: [], tree: [], whole: move whole, text_a: Text { data: [], len: 0 }, text_b: Text { data: [], len: 0 }, out: Out { bytes: std.bytes.Bytes.new(), broken: 0 } }
+    if r.o.functions || r.o.patterns.len() > 0 || r.o.form == .Side || (r.o.form == .Context && r.o.labels.len() < 2) { r.settle_locale() }
+    for i in 0..r.o.patterns.len() {
+        let regex = Regex { words: [0; 8] }
+        let pattern = r.o.patterns[i].view_of()
+        if !portable_pattern(pattern) || Sys.compile(mut regex.words, zero_ended(pattern), 8) != 0 {
+            r.free_patterns()
+            return unsupported(r.program, r.whole, "invalid or unsupported -I expression")
+        }
+        if !r.c_letters {
+            // The static libc compares bytes. A literal ASCII match is
+            // also valid on UTF-8 text, but character classes and dots vary.
+            for c in pattern { if c == '.' || c == '[' { r.needs_characters = true } }
+        }
+        r.regexes.push(move regex)
+    }
     // for a file that gets shorter while it is compared, or when memory runs out
     Sys.guard(r.whole)
     let status = compare_operands(mut r)
+    r.free_patterns()
     r.out.flush()
     if r.out.broken != 0 {
         if r.out.in_copy { complain(r.program, "write failed", "") } else { complain(r.program, "standard output", reason(r.out.broken)) }

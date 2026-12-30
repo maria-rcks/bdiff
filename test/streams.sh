@@ -83,8 +83,8 @@ for x in '?' '??' '???' '*?' '?a*' $'?\251' $'\303?' $'*\251?'; do for l in C C.
 check 'diff -y -W0 a b'; check 'diff -y -W 100 -W 120 a b'
 # what stands in the original's place: never this program again, and everything else as it is
 want=$("$theirs" --version); stands() { # WHAT RIGHT: 1 when the original has to answer
-  s=0; got=$(BDIFF_ORIGINAL=$PWD/stand timeout 5 "$ours" --version 2> e1) || s=$?; n=$((n+1))
-  if [ "$2" = 1 ]; then [ "$got" = "$want" ] && [ $s = 0 ] && return; else [ $s = 127 ] || { [ $s = 0 ] && [ "$got" = "$(/usr/bin/diff --version)" ]; } && return; fi
+  s=0; got=$(BDIFF_ORIGINAL=$PWD/stand timeout 5 "$ours" --speed-large-files --version 2> e1) || s=$?; n=$((n+1))
+  if [ "$2" = 1 ]; then [ "$got" = "$want" ] && [ $s = 0 ] && return; else [ $s = 2 ] || { [ $s = 0 ] && [ "$got" = "$(/usr/bin/diff --version)" ]; } && return; fi
   bad=$((bad+1)); echo "DIFFERENT: $1 as the original, exit $s: $(head -c 100 e1)"; }
 cp "$ours" stand; stands "a copy" 0; chmod 111 stand; stands "a copy that can't be read" 0; rm -f stand; ln -s "$ours" stand; stands "a link" 0; rm stand
 for body in "exec $ours \"\$@\"" "$ours \"\$@\"" "exec bdiff \"\$@\""; do printf '#!/bin/sh\n%s\n' "$body" > stand; chmod 755 stand; stands "$body" 0; done
@@ -100,16 +100,16 @@ leads 0 copy; leads 1 real
 for body in "PATH=$PWD/w:\$PATH; $many
 exec bdiff \"\$@\"" "PATH=$PWD/w:\$PATH; exec \"\${REAL:-bdiff}\" \"\$@\"" "exec $PWD/two \"\$@\""; do printf '#!/bin/bash\nexec %s/w/copy "$@"\n' "$PWD" > two; chmod 755 two; printf '#!/bin/bash\n%s\n' "$body" > stand; stands "$body" 0; done
 # what a script mentions isn't read when it is a pipe
-printf '#!/bin/bash\n: /dev/stdin /dev/fd/0\nexec "%s" "$@"\n' "$theirs" > stand; [ "$(printf 'a\nb\nc\n' | BDIFF_ORIGINAL=$PWD/stand "$ours" -E - b)" = "$("$theirs" a b)" ] || { bad=$((bad+1)); echo "DIFFERENT: a script that mentions standard input"; }; n=$((n+1))
+printf '#!/bin/bash\n: /dev/stdin /dev/fd/0\nexec "%s" "$@"\n' "$theirs" > stand; [ "$(printf 'a\nb\nc\n' | BDIFF_ORIGINAL=$PWD/stand "$ours" --speed-large-files - b)" = "$("$theirs" a b)" ] || { bad=$((bad+1)); echo "DIFFERENT: a script that mentions standard input"; }; n=$((n+1))
 printf '#!/bin/sh\n# blood-tool\0\nexit 5\n' > stand; stands "something with the mark of our tools" 0
 cp "$theirs" stand; stands "the original" 1; chmod 111 stand; stands "the original, unreadable" 1; rm -f stand
-printf '#!/bin/sh\nenv | sort | grep -v "^_=\\|^PWD\\|^SHLVL"\n' > stand; chmod 755 stand; env -i A=b BDIFF_ORIGINAL=$PWD/stand "$ours" --version > o1; n=$((n+1)); [ "$(cat o1)" = "A=b
+printf '#!/bin/sh\nenv | sort | grep -v "^_=\\|^PWD\\|^SHLVL"\n' > stand; chmod 755 stand; env -i A=b BDIFF_ORIGINAL=$PWD/stand "$ours" --speed-large-files --version > o1; n=$((n+1)); [ "$(cat o1)" = "A=b
 BDIFF_ORIGINAL=$PWD/stand" ] || { bad=$((bad+1)); echo "DIFFERENT: the environment: $(cat o1)"; }
 # a system with nothing but this program
 mkdir -p alone/usr/bin; cp "$ours" alone/usr/bin/diff; cp a b alone/
 if unshare -r chroot alone /usr/bin/diff a a 2> /dev/null; then
   only() { s=0; want=$1; shift; got=$(unshare -r chroot alone /usr/bin/diff "$@" 2>&1) || s=$?; n=$((n+1)); [ $s = $want ] || { bad=$((bad+1)); echo "DIFFERENT: alone, diff $*: exit $s, $got"; }; }
-  only 1 a b; only 1 -u a b; only 2 --version; only 2 -Ix a b; only 2 --unknown a b; only 2 a nope
+  only 1 a b; only 1 -u a b; only 0 --version; only 0 --help; only 1 -Ix a b; only 0 -I. a b; only 1 -E a b; only 1 -DNAME a b; only 2 --unknown a b; only 2 a nope
 else echo "no chroot here, so the program wasn't tried alone"; fi
 check 'printf "a\nb\n" | diff -y - /dev/stdin'; check 'diff -y - - < a'; check 'diff -y /dev/fd/3 /dev/fd/3 3< <(echo a)'
 # the block that decides whether a file is binary is another one in /proc: here the first zero is behind it

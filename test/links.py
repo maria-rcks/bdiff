@@ -27,7 +27,10 @@ with tempfile.TemporaryDirectory() as tmp:
                            input=stdin, capture_output=True, timeout=5)
         return p.returncode, p.stdout, p.stderr
 
-    assert run(ours, "--version")[0] == 97, "fallback guard did not run"
+    assert run(ours, "--speed-large-files", "--version")[0] == 97, "fallback guard did not run"
+    for arg, marker in (("--version", b"bdiff"), ("--help", b"Usage: diff")):
+        code, out, err = run(ours, arg)
+        assert code == 0 and marker in out and not err, (arg, code, out, err)
     a, b = root / "a", root / "b"
     for side in a, b:
         (side / "src").mkdir(parents=True)
@@ -78,6 +81,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "gap").write_bytes(b"first\n\nlast")
     (root / "filled").write_bytes(b"first\nvalue\nlast")
     (root / "joined").write_bytes(b"first\nlast")
+    (root / "expanded").write_bytes(b"a       b\r\n        text\r\n")
 
     for folder, last in (("old", "before"), ("new", "after")):
         (root / folder).mkdir()
@@ -332,6 +336,29 @@ with tempfile.TemporaryDirectory() as tmp:
         (b"", (suppress, "--color=always", "-", "gap")),
         (b"\n", (suppress, "--color=auto", "-", "/dev/null")),
     ]
+    for opts in (("-t",), ("--expand-tabs",), ("-ts",), ("-tLq",), ("-t", "--tabsize=4"),
+                 ("-T",), ("--initial-tab",), ("-Ts",), ("-TLq",), ("-T", "--tabsize=4"),
+                 ("--tabsize=4",), ("-qE", "--tabsize=4"), ("-qt", "-E"),
+                 ("-y", suppress, "-tTE"), ("-y", suppress, "--expand-tabs"),
+                 ("-y", suppress, "-T"), ("-y", "--tabsize=3", "-W20"),
+                 ("-e", "-t"), ("-nT",), ("-nt",), ("--normal", "--color=always", "-T"),
+                 ("-DNAME",), ("-D", "NEW"), ("--ifdef=NEW", "-t"), ("-E",)):
+        stdin_cases.append((b"first\n\tbody\tvalue\n\nlast\n", (*opts, "-", "new.txt")))
+    for style in ("-uT", "-ut", "-cT", "-ct", "-utTE"):
+        stdin_cases.append((b"first\n\tchange\n\nlast", (style, "-Lold", "-Lnew", suppress, "-", "gap")))
+    for opts in (("-I", "^v"), ("-I^v.*e$", "-q"), ("--ignore-matching-lines=^v[a-z]*$",),
+                 ("-I", "^var", "-I", "^val"), ("-I", "^v", "-s"), ("-I", "^v", "-DNAME"),
+                 ("-I", "^v", "-W30", "-y"), ("-I", "^v", "-i"), ("-I", "^v", "-B")):
+        for text in (b"first\nvariable\nlast", b"first\nVariable\nlast", b"first\n\nlast",
+                     b"first\nvariable\nother\nlast"):
+            stdin_cases.append((text, (*opts, "-", "filled")))
+    for opts in (("-E",), ("-Eq",), ("-E", "--tabsize=4"), ("-Ei",), ("-EZ",),
+                 ("--ignore-tab-expansion",), ("-DNEW", "-E"), ("-DNEW",)):
+        stdin_cases.append((b"a\tb\r\n\ttext\r\n", (*opts, "-", "expanded")))
+        stdin_cases.append((b"first\nlast", (*opts, "-", "joined")))
+    calls.extend([("-DNAME", "left", "right"), ("-DNAME", "joined", "joined"),
+                  ("-DNAME", "joined", "gap"), ("-DNAME", "gap", "joined"),
+                  ("-r", "-I", "^value", "left", "right")])
     for form in ("-e", "-n"):
         stdin_cases.extend([
             (b"\n", (form, suppress, "-", "empty")),
@@ -354,12 +381,12 @@ with tempfile.TemporaryDirectory() as tmp:
         want, got = (run(program, *args) for program in (theirs, ours))
         assert want == got, (args, want, got)
     # The guard only returns 97 if it receives the original pipe contents.
-    for style in ("-uc", "-cT", "-en", "-ep", "-nT"):
+    for style in ("-uc", "-en", "-ep", "-I[", r"-Iab\|cd", "-D%"):
         assert run(ours, style, "--color=always", "-", "new.txt") == (97, b"", b""), style
     for option in ("--palette=ad=33:de=35", "-W0", "-u"):
         for form in ("-y", "-By"):
             assert run(ours, form, "--color=always", option, "-", "gap") == (97, b"", b""), option
-    for option in ("-t", "--expand-tabs", "-T", "--palette=ad=33", "-W0", "-u"):
+    for option in ("--palette=ad=33", "-W0", "-u"):
         assert run(ours, "-y", suppress, option, "-", "gap") == (97, b"", b""), option
     for opts in (("-By", "-", "gap"), ("-y", "-W20", "-", "gap"),
                  ("-p", "-U0", "-Lold", "-Lnew", "-", "new.c")):
@@ -367,24 +394,20 @@ with tempfile.TemporaryDirectory() as tmp:
             want, got = (run(p, *opts, stdin=stdin, locale="C.UTF-8") for p in (theirs, ours))
             assert want == got, (opts, want, got)
     for form in ("-e", "-n"):
-        for option in ("-p", "-u", "-t", "--palette=ad=33", suppress + "=yes"):
+        for option in ("-p", "-u", "--palette=ad=33", suppress + "=yes"):
             assert run(ours, form, suppress, option, "-", "new.txt") == (97, b"", b""), (form, option)
         assert run(ours, form, "--color=bad", "-", "new.txt") == (97, b"", b""), form
-    for opts in (("-t",), ("--expand-tabs",), ("-ts",), ("-tLq",), ("-t", "--tabsize=4"),
-                 ("-T",), ("--initial-tab",), ("-Ts",), ("-TLq",), ("-T", "--tabsize=4"),
-                 ("--tabsize=4",), ("-qt", "--tabsize=0"), ("-qT", "--tabsize="),
+    for opts in (("-qt", "--tabsize=0"), ("-qT", "--tabsize="),
                  ("-q", "--tabsize", "-1"), ("-q", "--tabsize=4x"), ("-q", "--tabsize=1000000000"),
-                 ("-qt", "--tabsize=4", "--tabsize", "8"), ("-qE", "--tabsize=4"),
+                 ("-qt", "--tabsize=4", "--tabsize", "8"),
                  ("-q", "--initial-tab=yes"), ("-q", "--initial"),
-                 ("-qt", "-E"), ("-q", "--expand-tabs=yes"), ("-q", "--expand")):
+                 ("-q", "--expand-tabs=yes"), ("-q", "--expand")):
         assert run(ours, *opts, "-", "new.txt") == (97, b"", b""), opts
     for operands in (("-",), ("-", "gap", "filled")):
         assert run(ours, "-qT", *operands) == (97, b"", b""), operands
-    for opts in (("-y", "-u"), ("-y", "-W0"), ("-y", suppress, "-tTE"), ("-e", "-p"), ("-n", "-Tu")):
+    for opts in (("-y", "-u"), ("-y", "-W0"), ("-e", "-p"), ("-n", "-Tu")):
         assert run(ours, "-q", "--color=always", *opts, "-", "new.txt") == (97, b"", b""), opts
-    for opts in (("--color=bad",), ("--normal", "--color=always", "-T"), ("-c", "--color=bad"),
-                 ("-en",), ("-uc",), ("-uT",), ("-ut",),
-                 ("-cT",), ("-ct",)):
+    for opts in (("--color=bad",), ("-c", "--color=bad"), ("-en",), ("-uc",)):
         assert run(ours, suppress, *opts, "-", "new.txt") == (97, b"", b""), opts
     assert run(ours, "-u", suppress + "=yes", "-", "new.txt") == (97, b"", b"")
     for opts in (("--horizon-lines=1",), ("--horizon-lines", "-1"), ("--horizon-lines=",),

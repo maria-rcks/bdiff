@@ -40,7 +40,7 @@ pub fn changes(s: bdiff.edit.Script) -> Vec<Change> {
 
 /// Where lines of a file start, and how many come before the first one listed.
 /// A listed line can stand for many, `skips` says which.
-pub struct Lines { pub starts: Vec<u32>, pub before: u64, pub skips: Vec<bdiff.edit.Skip> }
+pub struct Lines { pub starts: Vec<u32>, pub before: u64, pub skips: Vec<bdiff.edit.Skip>, pub tabs: bdiff.Tabs }
 
 /// How many lines of the file come before listed line `i`.
 fn Lines.number(l: Lines, i: u64) -> u64 {
@@ -81,26 +81,51 @@ pub fn Lines.add_before(mut l: Lines, text: [u8], count: u64) -> u64 {
 /// How many lines are listed from line `i` on.
 fn Lines.left(l: Lines, i: u64) -> u64 { l.starts.len() - 1 - i }
 
+/// Prefix for normal, context and unified output. A unified prefix has
+/// one byte, and its unchanged lines start with just a tab under -T.
+fn prefix(mut out: std.bytes.Bytes, mark: [u8], initial: bool) {
+    if !initial || mark.len() == 0 { out.push_bytes(mark); return }
+    if mark.len() > 1 || mark[0] != ' ' { out.push_byte(mark[0]) }
+    out.push_byte('\t')
+}
+
+/// Expand only the contents of each line. Backspace never moves into
+/// the prefix, which is repeated after a carriage return in two-column marks.
+fn contents(mut out: std.bytes.Bytes, text: [u8], tabs: bdiff.Tabs, mark: [u8]) {
+    if !tabs.expand { out.push_bytes(text); return }
+    let col: u64 = 0
+    for i in 0..text.len() {
+        let c = text[i]
+        if c == '\t' {
+            let spaces = tabs.size - col % tabs.size
+            for k in 0..spaces { out.push_byte(' ') }
+            col += spaces
+        } else if c == 8 {
+            if col != 0 { out.push_byte(c); col -= 1 }
+        } else {
+            out.push_byte(c)
+            if c == '\r' || c == '\n' {
+                col = 0
+                if c == '\r' && mark.len() == 2 && i + 1 < text.len() && text[i + 1] != '\n' {
+                    prefix(mut out, mark, tabs.initial)
+                }
+            } else if c >= ' ' && c < 127 { col += 1 }
+        }
+    }
+}
+
 /// Prints line `at` behind `mark`.
 fn line(mut out: std.bytes.Bytes, text: [u8], l: Lines, at: u64, mark: [u8], paint: [u8], suppress_blank_empty: bool) {
     let start = l.starts[at].to_u64()
     let end = l.starts[at + 1].to_u64()
     let ended = text[end - 1] == '\n'
     if paint.len() > 0 { out.push_bytes(paint) }
-    // In normal and context diffs an empty line keeps only the change mark, if any.
     if suppress_blank_empty && text[start] == '\n' {
         if mark[0] != ' ' { out.push_byte(mark[0]) }
-    } else {
-        out.push_bytes(mark)
-    }
-    if paint.len() > 0 {
-        out.push_bytes(text[start..if ended { end - 1 } else { end }])
-        out.push_bytes(PLAIN)
-        out.push_byte('\n')
-    } else {
-        out.push_bytes(text[start..end])
-        if !ended { out.push_byte('\n') }
-    }
+    } else { prefix(mut out, mark, l.tabs.initial) }
+    contents(mut out, text[start..if ended { end - 1 } else { end }], l.tabs, mark)
+    if paint.len() > 0 { out.push_bytes(PLAIN) }
+    out.push_byte('\n')
     if !ended { out.push_str("\\ No newline at end of file\n") }
 }
 
@@ -148,7 +173,7 @@ pub fn rcs(mut out: std.bytes.Bytes, x: Lines, b: [u8], y: Lines, list: [Change]
             out.push_byte(' ')
             out.push_u64(c.b_to - c.b_from)
             out.push_byte('\n')
-            for i in c.b_from..c.b_to { out.push_bytes(b[y.starts[i].to_u64()..y.starts[i + 1].to_u64()]) }
+            for i in c.b_from..c.b_to { contents(mut out, b[y.starts[i].to_u64()..y.starts[i + 1].to_u64()], y.tabs, "") }
         }
     }
 }
@@ -310,8 +335,8 @@ fn unified_body(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [
     let i = k.a_from
     for c in list[k.from..k.to] {
         same_lines(mut to.bytes, a, x, i, c.a_from, suppress_blank_empty)
-        for z in c.a_from..c.a_to { line(mut to.bytes, a, x, z, "-", old, false) }
-        for z in c.b_from..c.b_to { line(mut to.bytes, b, y, z, "+", new, false) }
+        for z in c.a_from..c.a_to { line(mut to.bytes, a, x, z, "-", old, suppress_blank_empty) }
+        for z in c.b_from..c.b_to { line(mut to.bytes, b, y, z, "+", new, suppress_blank_empty) }
         // One hunk can span both files. Only the serial writer can flush here.
         if stream { to.settle() }
         i = c.a_to
@@ -321,6 +346,10 @@ fn unified_body(mut to: bdiff.Out, a: [u8], x: Lines, b: [u8], y: Lines, list: [
 
 fn same_lines(mut out: std.bytes.Bytes, a: [u8], x: Lines, from: u64, to: u64, suppress_blank_empty: bool) {
     if from == to { return }
+    if x.tabs.expand || x.tabs.initial {
+        for i in from..to { line(mut out, a, x, i, " ", "", suppress_blank_empty) }
+        return
+    }
     let end = x.starts[to].to_u64()
     let stop = if a[end - 1] == '\n' { to } else { to - 1 }
     out.reserve(end - x.starts[from].to_u64() + to - from)
@@ -433,38 +462,72 @@ pub fn ed(mut out: std.bytes.Bytes, x: Lines, b: [u8], y: Lines, list: [Change])
             if text.len() == 2 && text[0] == '.' {
                 out.push_str("..\n.\ns/.//\n")
                 open = false
-            } else { out.push_bytes(text) }
+            } else { contents(mut out, text, y.tabs, "") }
         }
         if open { out.push_str(".\n") }
     }
 }
 
+/// -D emits all unchanged text from the first file, including lines
+/// omitted from the search. Each nonempty group ends with a newline.
+fn group(mut out: std.bytes.Bytes, text: [u8], tabs: bdiff.Tabs) {
+    contents(mut out, text, tabs, "")
+    if text.len() != 0 && text[text.len() - 1] != '\n' { out.push_byte('\n') }
+}
+
+pub fn ifdef(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], name: [u8]) {
+    let at: u64 = 0
+    for c in list {
+        let from = x.starts[c.a_from].to_u64()
+        let to = x.starts[c.a_to].to_u64()
+        group(mut out, a[at..from], x.tabs)
+        out.push_str(if from == to { "#ifdef " } else { "#ifndef " })
+        out.push_bytes(name)
+        out.push_byte('\n')
+        group(mut out, a[from..to], x.tabs)
+        if c.b_from < c.b_to {
+            if from != to {
+                out.push_str("#else /* ")
+                out.push_bytes(name)
+                out.push_str(" */\n")
+            }
+            group(mut out, b[y.starts[c.b_from].to_u64()..y.starts[c.b_to].to_u64()], y.tabs)
+        }
+        out.push_str(if c.b_from < c.b_to { "#endif /* " } else { "#endif /* ! " })
+        out.push_bytes(name)
+        out.push_str(" */\n")
+        at = to
+    }
+    group(mut out, a[at..], x.tabs)
+}
+
 /// The columns of `-y`: how much of each line is shown, where the mark stands, where the right side starts.
 @derive(Copy)
-struct Columns { half: u64, mark: u64, right: u64, utf8: bool }
+struct Columns { half: u64, mark: u64, right: u64, utf8: bool, tabs: bdiff.Tabs }
 
-fn columns(width: u64, utf8: bool) -> Columns {
-    // the right side starts at a tab stop, three columns or more after the left one: take the stop
-    // that shows the most, the later one of two
-    let best = Columns { utf8, half: 0, mark: 0, right: std.num.min(width, 8) }
-    let stop: u64 = 8
-    while stop <= width {
+fn columns(width: u64, utf8: bool, tabs: bdiff.Tabs) -> Columns {
+    // The best stop is on one side or the other of the midpoint
+    // with three columns allowed for the separator. Prefer the later tie.
+    let step = if tabs.expand { 1 } else { tabs.size }
+    let near = (width + 3) / 2 / step * step
+    let best = Columns { utf8, tabs, half: 0, mark: 0, right: width }
+    for stop in [near, near + step] {
+        if stop <= 3 || stop >= width { continue }
         let half = std.num.min(stop - 3, width - stop)
         if half >= best.half {
             best.half = half
             best.right = stop
         }
-        stop += 8
     }
-    best.mark = if best.half + best.right == 0 { 0 } else { (best.half + best.right - 1) / 2 }
+    best.mark = (best.half + best.right - 1) / 2
     best
 }
 
-fn move_to(mut out: std.bytes.Bytes, from: u64, to: u64) {
+fn move_to(mut out: std.bytes.Bytes, from: u64, to: u64, tabs: bdiff.Tabs) {
     let at = from
-    while (at / 8 + 1) * 8 <= to {
+    while !tabs.expand && (at / tabs.size + 1) * tabs.size <= to {
         out.push_byte('\t')
-        at = (at / 8 + 1) * 8
+        at = (at / tabs.size + 1) * tabs.size
     }
     while at < to {
         out.push_byte(' ')
@@ -473,7 +536,8 @@ fn move_to(mut out: std.bytes.Bytes, from: u64, to: u64) {
 }
 
 /// Prints as much of a line as fits in `half` columns. The column it ends in, from `start`.
-fn half_line(mut out: std.bytes.Bytes, text: [u8], half: u64, start: u64, utf8: bool) -> u64 {
+fn half_line(mut out: std.bytes.Bytes, text: [u8], k: Columns, start: u64) -> u64 {
+    let half = k.half
     let wanted: u64 = 0
     let at: u64 = 0
     let i: u64 = 0
@@ -481,7 +545,7 @@ fn half_line(mut out: std.bytes.Bytes, text: [u8], half: u64, start: u64, utf8: 
         let c = text[i]
         i += 1
         if c == '\n' { break }
-        if utf8 && c >= 128 {
+        if k.utf8 && c >= 128 {
             let d = std.bytes.decode_utf8_at(text, i - 1) ?? std.text.Decoded { c: std.text.Char(0), len: 1 }
             let width = std.text.char_width(d.c)
             if wanted + width <= half {
@@ -493,15 +557,18 @@ fn half_line(mut out: std.bytes.Bytes, text: [u8], half: u64, start: u64, utf8: 
             continue
         }
         if c == '\t' {
-            let step = 8 - wanted % 8
-            if wanted == at && at + step < half {
+            let step = k.tabs.size - wanted % k.tabs.size
+            if k.tabs.expand && wanted < half {
+                let stop = std.num.min(wanted + step, half)
+                while at < stop { out.push_byte(' '); at += 1 }
+            } else if wanted == at && at + step < half {
                 out.push_byte('\t')
                 at += step
             }
             wanted += step
         } else if c == '\r' {
             out.push_byte('\r')
-            move_to(mut out, 0, start)
+            move_to(mut out, 0, start, k.tabs)
             wanted = 0
             at = 0
         } else if c == 8 {
@@ -534,7 +601,7 @@ fn half_line(mut out: std.bytes.Bytes, text: [u8], half: u64, start: u64, utf8: 
 /// One row of `-y`. An empty slice stands for no line at all.
 fn row(mut out: std.bytes.Bytes, k: Columns, a: [u8], mark: u8, b: [u8]) {
     let at: u64 = 0
-    if a.len() > 0 { at = half_line(mut out, a, k.half, 0, k.utf8) }
+    if a.len() > 0 { at = half_line(mut out, a, k, 0) }
     let sign = mark
     if mark == '|' {
         let ends_a = a[a.len() - 1] == '\n'
@@ -542,19 +609,19 @@ fn row(mut out: std.bytes.Bytes, k: Columns, a: [u8], mark: u8, b: [u8]) {
         if ends_a != ends_b { sign = if ends_a { '/' } else { '\\' } }
     }
     if sign != ' ' {
-        move_to(mut out, at, k.mark)
+        move_to(mut out, at, k.mark, k.tabs)
         out.push_byte(sign)
         at = k.mark + 1
     }
     if b.len() > 0 && b[0] != '\n' {
-        move_to(mut out, at, k.right)
-        half_line(mut out, b, k.half, k.right, k.utf8)
+        move_to(mut out, at, k.right, k.tabs)
+        half_line(mut out, b, k, k.right)
     }
     if (a.len() > 0 && a[a.len() - 1] == '\n') || (b.len() > 0 && b[b.len() - 1] == '\n') { out.push_byte('\n') }
 }
 
 pub fn side(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list: [Change], width: u64, left_column: bool, only_changes: bool, color: bool, utf8: bool) {
-    let k = columns(width, utf8)
+    let k = columns(width, utf8, x.tabs)
     let i: u64 = 0
     let j: u64 = 0
     for c in list {

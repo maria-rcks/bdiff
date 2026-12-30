@@ -337,14 +337,38 @@ fn hash_lines(text: [u8], starts: [u32], g: Ignore) -> Vec<u64> needs { std.task
 
 /// What of a line counts when two are compared.
 @derive(Copy, Eq)
-pub struct Ignore { pub space: bdiff.Space, pub any_case: bool }
+pub struct Ignore { pub space: bdiff.Space, pub any_case: bool, pub tabsize: u64 }
 
-pub fn Ignore.nothing(g: Ignore) -> bool { g.space == .All && !g.any_case }
+pub fn Ignore.nothing(g: Ignore) -> bool { g.space == .All && !g.any_case && g.tabsize == 0 }
 
 fn is_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
 
 /// Appends the part of `line` that counts. Its line feed isn't in `line`.
 pub fn push_key(mut out: Vec<u8>, line: [u8], ended: bool, g: Ignore) {
+    if g.tabsize != 0 {
+        // -E compares byte columns. Encode each run as a space and its
+        // width, so even a very large tab stop needs only eight more bytes.
+        let col: u64 = 0
+        let i: u64 = 0
+        while i < line.len() {
+            let c = line[i]
+            if c == ' ' || c == '\t' {
+                let start = col
+                while i < line.len() && (line[i] == ' ' || line[i] == '\t') {
+                    col += if line[i] == ' ' { 1 } else { g.tabsize - col % g.tabsize }
+                    i += 1
+                }
+                out.push(' ')
+                for k in 0..8 { out.push(((col - start) >> (k * 8)).to_u8()) }
+            } else {
+                out.push(if g.any_case && c >= 'A' && c <= 'Z' { c + 32 } else { c })
+                col += 1
+                i += 1
+            }
+        }
+        if ended { out.push('\n') }
+        return
+    }
     let end = line.len()
     if g.space != .All { while end > 0 && is_space(line[end - 1]) { end -= 1 } }
     let gap = false
@@ -424,6 +448,13 @@ fn same_key(x: [u8], y: [u8], g: Ignore) -> bool {
     let y_ended = y[m - 1] == '\n'
     if x_ended { n -= 1 }
     if y_ended { m -= 1 }
+    if g.tabsize != 0 {
+        let a: Vec<u8> = []
+        let b: Vec<u8> = []
+        push_key(mut a, x[..n], x_ended, g)
+        push_key(mut b, y[..m], y_ended, g)
+        return std.bytes.eq(a, b)
+    }
     if g.space == .All { if x_ended != y_ended { return false } } else {
         while n > 0 && is_space(x[n - 1]) { n -= 1 }
         while m > 0 && is_space(y[m - 1]) { m -= 1 }

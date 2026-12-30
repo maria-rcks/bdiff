@@ -22,9 +22,9 @@ Put it in a folder that comes first on `PATH`. For fallback, keep GNU diff at `/
 
 ## What it answers itself
 
-- **Forms:** normal, `-u`, `-U`, `-c`, `-C`, `-e`, `-n`, `-y` with `-W`, `--left-column` and `--suppress-common-lines`, `-q`, `-s`
+- **Forms:** normal, `-u`, `-U`, `-c`, `-C`, `-e`, `-n`, `-y` with `-W`, `--left-column` and `--suppress-common-lines`, `-q`, `-s`, `-D NAME`
 - **Folders:** `-r`, `-N`, `-P`, `-x`, `-X` (`--exclude-from`), `-S` (`--starting-file`) in byte order, `--no-dereference`
-- **What to ignore:** `-w`, `-b`, `-Z`, `-i`, `-B`, `--strip-trailing-cr`
+- **What to ignore:** `-w`, `-b`, `-Z`, `-E`, `-i`, `-B`, `-I RE`, `--strip-trailing-cr`
 - **The rest:** `-a`, `-d`, `-p`, `--label`, `--color`, standard input, pipes, binary files, missing last line feeds
 
 `diff -p old.c new.c` shows the preceding C function in each hunk header when it finds one. With no explicit format, `-p` (`--show-c-function`) selects a context diff with three lines of context. Use `-up` for unified output.
@@ -33,7 +33,13 @@ Put it in a folder that comes first on `PATH`. For fallback, keep GNU diff at `/
 
 Even with `--color=always`, ed (`-e`) and RCS (`-n`) scripts stay plain. Brief comparisons (`-q`) also print plain status messages, including the identical-file message from `-s`.
 
-Brief comparisons accept `-t` (`--expand-tabs`), `-T` (`--initial-tab`) and `--tabsize=N` before or after `-q`. For example, `diff -qt --tabsize=4` still counts differences between tabs and spaces. Use a positive decimal size of up to nine digits. Repeated sizes must agree.
+Use `-t` (`--expand-tabs`) to expand tabs in the output and `-T` (`--initial-tab`) to put a tab before the text in normal, unified and context diffs. Use `-E` (`--ignore-tab-expansion`) to compare tabs with their equivalent spaces. For example, `diff -qt --tabsize=4` still reports a difference between a leading tab and four spaces. With `-qE --tabsize=4` they compare equal. Tab stops default to eight columns. Use a positive decimal size of up to nine digits. Repeated sizes must agree.
+
+`diff -D FEATURE old new` or `diff --ifdef=FEATURE old new` writes a combined file with preprocessor directives around changes. Defining FEATURE selects the new version.
+
+`diff -I '^# generated' old new` ignores a change when every added and removed line matches that basic regular expression. Repeat `-I` (`--ignore-matching-lines`) to accept any of several expressions. With `-B`, blank lines also qualify. Pattern matching stays case-sensitive with `-i`.
+
+Run `diff --help` for a summary and `diff --version` for the bdiff build identity. Both work without GNU diff.
 
 `diff -y --color=always old new` colors left-only rows red and right-only rows green. Paired changes and common lines stay plain.
 
@@ -57,8 +63,8 @@ With two dashes, `diff -s --from-file=- -` and `diff -s --to-file=- -` report id
 
 A call goes there as a whole or not at all, and before anything is printed or read from a pipe:
 
-- all other options, such as `-I`, `-F`, `-D`, `-E`, `-l` and the `--*-format` ones, abbreviated long options, wrong calls, `--help` and `--version`
-- `-t`, `-T` or `--tabsize` without `-q` or `--brief`
+- other options such as `-F`, `-l` and `--*-format`, abbreviated long options and invalid calls
+- `-D` names containing `%` and `-I` expressions outside the supported basic syntax, including GNU extensions such as `\|`, groups and backreferences
 - `--from-file` or `--to-file` with zero or multiple positional operands, missing paths, symlinks, directories or other nonregular named files, and calls that mix both options
 - `-X` with stdin as a pattern file or operand, unreadable files, symlinks, nonregular files, more than 64 KiB of pattern files in total, or patterns outside printable ASCII after trimming
 - `-S` outside byte order or with conflicting starting names
@@ -70,6 +76,8 @@ A call goes there as a whole or not at all, and before anything is printed or re
 - time zones that specify daylight saving time without transition rules, such as `EST5EDT`, when file dates are needed. Explicit rules such as `CET-1CEST,M3.5.0,M10.5.0/3` work natively
 - in an English locale folders with names that have letters outside of ASCII, or that differ only in case and punctuation and have a letter after a digit or `$`
 - when memory runs out, because the original needs less in some cases
+
+Some limits can only be detected after reading the input. These include a backspace or carriage return before a tab on the same line with `-E`, and a NUL in a text line matched with `-I`. In UTF-8 locales `-I` also declines patterns containing a dot or bracket when testing non-ASCII lines. A regular file comparison can still go to the original. After reading a pipe or while walking a directory, these cases produce an error and exit status 2.
 
 If the original cannot run, unsupported requests print a diagnostic on stderr and exit with status 2. With no AVX2 and no original the startup check exits with status 127.
 

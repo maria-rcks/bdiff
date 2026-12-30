@@ -10,6 +10,10 @@ pub shareable extern service Sys {
     fn stat(@ptr path: [u8], @ptr mut st: [i64]) -> i32 fails { std.os.Errno } = "stat";
     fn lstat(@ptr path: [u8], @ptr mut st: [i64]) -> i32 fails { std.os.Errno } = "lstat";
     fn readlink(@ptr path: [u8], mut buf: [u8]) -> i64 fails { std.os.Errno } = "readlink";
+    /// POSIX basic regexes. musl's regex_t occupies eight words on x86-64.
+    fn compile(@ptr mut regex: [u64], @ptr pattern: [u8], flags: i32) -> i32 = "regcomp";
+    fn matches(@ptr regex: [u64], @ptr line: [u8], count: u64, results: u64, flags: i32) -> i32 = "regexec";
+    fn release(@ptr mut regex: [u64]) = "regfree";
     fn alpha(c: u32) -> i32 = "iswalpha";
     fn isatty(fd: i32) -> i32 = "isatty";
     /// Whether there is a diff that isn't one of ours, see gate.c.
