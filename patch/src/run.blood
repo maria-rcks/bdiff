@@ -68,14 +68,16 @@ pub fn Run.all(mut r: Run, move data: Vec<u8>) needs { Os } fails { Stop } {
                 m.push_bytes(f)
                 m.push_str(")\n")
                 r.t.tell(m)
-                if r.t.verbose { r.t.say("Using Plan A...\nHmm...  I can't seem to find a patch in there anywhere.\n") }
+                if r.t.verbose { r.t.say("Hmm...  I can't seem to find a patch in there anywhere.\n") }
                 r.collected = try { contents(f, false, s, true)? } catch { std.os.Errno { code } => { fail r.t.fatal_file("Can't open file", f, code) } }
             }
         }
         return
     }
     loop () {
+        let start = p.at
         let h = p.header(if first { r.o.form } else { .Unknown }, r.o.reverse, r.o.strip, r.o.file is .Some(_) || r.o.posix)
+        if h.zero > 0 { fail r.t.fatal(std.bytes.of_str("patch line ${h.zero} contains NUL byte")) }
         if h.cut { r.t.say("patch unexpectedly ends in middle of line\n") }
         if h.form is .Unknown {
             if first && r.t.verbose { r.t.say("Hmm...  I can't seem to find a patch in there anywhere.\n") }
@@ -86,6 +88,8 @@ pub fn Run.all(mut r: Run, move data: Vec<u8>) needs { Os } fails { Stop } {
         if r.t.verbose { r.t.say("Hmm...") }
         if r.o.binary { p.strip_cr = false }
         r.one(mut p, mut h, first)?
+        // What begins a hunk and isn't one is left behind, or it would be found again and again.
+        if p.at == start { let line: Vec<u8> = []; let _ = p.next(mut line) }
         first = false
         continue()
     }
@@ -374,7 +378,10 @@ priv fn Run.one(mut r: Run, mut p: Input, mut h: Header, first: bool) needs { Os
         } else if !j.seen.there && (h.gone[NEW] == 2 || leaves_none) {
             turned = r.turn_around(mut j, r.named("${begin}delete the file ", j.input, ",\nwhich does not exist!"))
             // It may be there after all, when the names didn't tell which one is meant.
-            if !j.skip { j.seen = r.look_at(j.input, j.guarded) }
+            if !j.skip {
+                j.seen = r.look_at(j.input, j.guarded)
+                for w in r.queue { if w.data is .None && is(w.path, j.input) { j.seen = Seen.nothing() } }
+            }
         } else if j.seen.there && j.seen.size() == 0 && (leaves_none || h.gone[NEW] == 2) && !h.hollow[OLD] {
             turned = r.turn_around(mut j, r.named("${begin}empty out the file ", j.input, ",\nwhich is already empty!"))
         }
@@ -406,7 +413,7 @@ priv fn Run.one(mut r: Run, mut p: Input, mut h: Header, first: bool) needs { Os
     }
     let link = (if h.modes[OLD] != 0 { h.modes[OLD] } else { h.modes[NEW] }) >> 12 == 10
     let sort = j.seen.sort()
-    if !j.skip && j.seen.there && !(if link { sort is .Link } else { sort is .Regular }) {
+    if !j.skip && (j.input.len() == 0 && r.o.file is .Some(_) || j.seen.there && !(if link { sort is .Link } else { sort is .Regular })) {
         r.t.say(r.named("File ", j.input, if link { " is not a symbolic link -- refusing to patch\n" } else { " is not a regular file -- refusing to patch\n" }))
         j.skip = true
         r.status = 1
@@ -425,7 +432,7 @@ priv fn Run.one(mut r: Run, mut p: Input, mut h: Header, first: bool) needs { Os
     }
     if h.form is .Ed {
         let b = Body.of(move data)
-        let .Some(text) = r.script(mut p, b.data, j.skip) else {
+        let .Some(text) = r.script(mut p, b.data, j.skip)? else {
             r.t.say("?\n")
             fail r.t.fatal("ed FAILED")
         }
@@ -444,7 +451,6 @@ priv fn Run.one(mut r: Run, mut p: Input, mut h: Header, first: bool) needs { Os
         } else if to_file { m.push_bytes(r.worded(" (read from ", j.input, ")")) }
         m.push('\n')
         r.t.tell(m)
-        if r.t.verbose && !link { r.t.say("Using Plan A...\n") }
     }
     if done && h.rename && !j.skip && !to_file { r.passed.push(j.output.clone()) }
     r.hunks(mut p, mut h, mut j, Body.of(move data), moves, done, link)?

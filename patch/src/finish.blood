@@ -80,11 +80,6 @@ fn Run.hunks(mut r: Run, mut p: Input, mut h: Header, mut j: Job, b: Body, moves
         }
     }
     if h.form is .Unified | .Context && total == 0 && !h.git { fail r.t.fatal("malformed patch") }
-    // A file that isn't there can't be given back unchanged.
-    if failed > 0 && failed == total && !j.skip && !j.seen.there && h.gone[OLD] == 0 && h.gone[NEW] != 2 && !(j.empty[NEW] && known(r.kept, j.input)) && !r.o.dry && r.o.output is .None {
-        r.back_up(j.output, j.guarded, j.seen, [], true)?
-        fail r.t.fatal_file("Can't reopen file", j.input, 2)
-    }
     // Those of git wait for the end, and so does the complaint about a backup.
     let deferred = h.git && failed > 0 && failed == total && known(r.kept, j.output)
     if !j.skip && !deferred { r.keep(mut g, h, j, b, moves, done, link, failed > 0 && failed == total, mismatch)? }
@@ -113,7 +108,7 @@ fn Run.hunks(mut r: Run, mut p: Input, mut h: Header, mut j: Job, b: Body, moves
 /// True when it didn't fit.
 priv fn Run.merge(mut r: Run, mut g: Progress, b: Body, h: Hunk, number: u64) -> bool needs { Os } fails { Stop } {
     let at = g.find(b, h, 0, r.o.loose)
-    if at == 0 || g.is_late(h, at) {
+    if at == 0 || g.is_late(h, at) || g.forced && h.tail() < h.lead() {
         if at == 0 && !r.o.loose && r.settle_hunk(mut g, b, h, number) { return true }
         fail r.t.fatal(std.bytes.of_str("hunk #$number doesn't fit, and its place isn't certain enough for --merge; try without it"))
     }
@@ -207,15 +202,15 @@ fn Run.keep(mut r: Run, mut g: Progress, h: Header, j: Job, b: Body, moves: bool
     if (r.o.set_time || r.o.set_utc) && !none_fit && !r.o.force && j.seen.there && h.names[NEW].path is .Some(_) && is_blank(h.names[NEW].stamp) {
         r.t.tell(r.named("Not setting time of file ", j.output, " (time mismatch)\n"))
     }
-    if r.o.backup || (mismatch && (r.o.mismatch ?? true)) {
+    if r.o.backup || (mismatch && (r.o.mismatch ?? !r.o.posix)) {
         let old = if moves { r.look_at(j.output, j.guarded) } else { j.seen }
-        // What this run wrote is no original. But where no hunk fits, the file is shown as it was found.
-        // A move that puts another file there comes too late for that, and would only replace the original.
-        if none_fit && !(moves && known(r.saved, j.output)) || !known(r.kept, j.output) {
+        // What this run wrote is no original.
+        if none_fit && !old.there && !moves && h.gone[OLD] == 0 && h.gone[NEW] != 2 { r.t.say(r.named("Cannot stat file ", j.output, ", skipping backup\n")) }
+        else if !known(r.kept, j.output) {
             let text = if !moves { b.data.clone() } else if old.there { try { contents(j.output, j.guarded, old, false)? } catch { std.os.Errno { .. } => [] } } else { [] }
-            r.back_up(j.output, j.guarded, old, text, none_fit)?
+            r.back_up(j.output, j.guarded, old, text)?
         }
-        if moves && h.rename && !done && (none_fit && !known(r.saved, j.input) || !known(r.kept, j.input)) { r.back_up(j.input, j.guarded, j.seen, b.data, none_fit)? }
+        if moves && h.rename && !done && !known(r.kept, j.input) { r.back_up(j.input, j.guarded, j.seen, b.data)? }
     }
     r.kept.push(j.output.clone())
     // Nothing fits, and nothing was there: then nothing is made.
@@ -232,6 +227,11 @@ fn Run.keep(mut r: Run, mut g: Progress, h: Header, j: Job, b: Body, moves: bool
     if !h.git { r.write_out()? }
 }
 
+/// No file gets a name with a line feed in it.
+priv fn Run.check_name(mut r: Run, name: [u8]) needs { Os } fails { Stop } {
+    if std.bytes.find_byte(name, 0, name.len(), '\n') < name.len() { fail r.t.fatal_file("Can't create file", name, 84) }
+}
+
 /// Writes only the text that was added last.
 priv fn Run.write_last(mut r: Run) needs { Os } fails { Stop } {
     let w = r.queue[r.queue.len() - 1].clone()
@@ -239,6 +239,7 @@ priv fn Run.write_last(mut r: Run) needs { Os } fails { Stop } {
     let left: Vec<Waiting> = []
     for x in r.queue { if !is(x.path, w.path) { left.push(x.clone()) } }
     r.queue = move left
+    r.check_name(w.path)?
     try { put(w.path, w.guarded, d, w.want)? } catch { std.os.Errno { code } => { fail r.unwritten(w.path, code) } }
 }
 
@@ -249,6 +250,7 @@ pub fn Run.write_out(mut r: Run) needs { Os } fails { Stop } {
     let left: Vec<Waiting> = []
     for i in 0..all.len() {
         if all[i].data is .Some(d) {
+            r.check_name(all[i].path)?
             try { put(all[i].path, all[i].guarded, d, all[i].want)? } catch { std.os.Errno { code } => { fail r.unwritten(all[i].path, code) } }
             continue
         }
@@ -281,7 +283,7 @@ pub fn Run.settle(mut r: Run) needs { Os } fails { Stop } {
 }
 
 /// Saves the old text under another name. The file itself stays where it is until the new one takes its place.
-fn Run.back_up(mut r: Run, name: [u8], guarded: bool, seen: Seen, data: [u8], fresh: bool) needs { Os } fails { Stop } {
+fn Run.back_up(mut r: Run, name: [u8], guarded: bool, seen: Seen, data: [u8]) needs { Os } fails { Stop } {
     let to = r.backup_name(name, guarded)
     // One that this run made may be protected as its original was.
     if known(r.kept, name) && r.is_read_only(Job { seen: Seen.nothing(), reverse: false, input: to.clone(), guarded: guarded && r.o.prefix.len() == 0 }) && r.look_at(to, false).there {
@@ -292,7 +294,7 @@ fn Run.back_up(mut r: Run, name: [u8], guarded: bool, seen: Seen, data: [u8], fr
     let want = Wanted { mode: if seen.there { seen.mode() } else { 438 & ~r.mask }, link: seen.sort() == .Link }
     if seen.there {
         // A copy is as old as itself.
-        if !fresh { want.times = .Some([seen.words[9], seen.words[10], seen.words[11], seen.words[12]]) }
+        want.times = .Some([seen.words[9], seen.words[10], seen.words[11], seen.words[12]])
         want.group = seen.words[4] & 0xffffffff
         want.owner = (seen.words[3] >> 32) & 0xffffffff
     }

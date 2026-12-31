@@ -102,11 +102,10 @@ priv fn Text.run(mut t: Text, c: Command, text: Vec<Piece>, wide: bool) -> bool 
 
 /// Carries out the script that `p` stands before, on `old`. None when ed would stop with an error, after which the
 /// file stays as it is. Without `r` to change anything, the script is only passed over.
-fn Run.script(mut r: Run, mut p: Input, old: [u8], skip: bool) -> Option<Vec<u8>> needs { Os } {
+fn Run.script(mut r: Run, mut p: Input, old: [u8], skip: bool) -> Option<Vec<u8>> needs { Os } fails { Stop } {
     let t = Text { data: old.to_vec() }
     let binary = std.bytes.find_byte(old, 0, old.len(), 0) < old.len()
     let unended = old.len() > 0 && old[old.len() - 1] != '\n'
-    if unended && !binary && !skip { r.t.say("Newline appended\n") }
     let at: u64 = 0
     while at < old.len() {
         let e = std.bytes.find_byte(old, at, old.len(), '\n')
@@ -120,11 +119,13 @@ fn Run.script(mut r: Run, mut p: Input, old: [u8], skip: bool) -> Option<Vec<u8>
     loop () {
         let (back, number) = (p.at, p.line)
         if !p.next(mut line) { break }
+        if holds_zero(line) { fail r.t.fatal(std.bytes.of_str("patch line $number contains NUL byte")) }
         let .Some(c) = command_of(line) else { p.at = back; p.line = number; break }
         let text: Vec<Piece> = []
         if c.letter == 'a' || c.letter == 'c' || c.letter == 'i' {
             let ends = false
             while p.next(mut line) {
+                if holds_zero(line) { fail r.t.fatal(std.bytes.of_str("patch line ${p.line - 1} contains NUL byte")) }
                 if p.cut_short() { r.t.say("patch unexpectedly ends in middle of line\n"); break }
                 if is(line, ".\n") { ends = true; break }
                 let from = t.data.len()

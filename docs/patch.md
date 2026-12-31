@@ -1,6 +1,6 @@
 # patch
 
-`out/patch` applies diffs as GNU patch 2.7.6 does: the same files, modes, backups, rejects, messages and exit codes. It is one static program that never starts another one.
+`out/patch` applies diffs as GNU patch 2.8 does: the same files, modes, backups, rejects, messages and exit codes. It is one static program that never starts another one.
 
 ```sh
 ./build-patch.sh
@@ -9,7 +9,7 @@ out/patch -R src/example.txt < change.patch
 out/patch -p1 --dry-run -i change.patch
 ```
 
-It takes unified, context, normal and git diffs and scripts for `ed`, several files in one input, and all options of GNU patch 2.7.6 (`patch --help` lists them). That includes offsets and fuzz, `-R`, `-N`, `-f` and `-t`, new, deleted, renamed, copied and empty files, symbolic links and modes from git diffs, CRLF, missing newlines at the end, backup names, `-D`, `-o`, `-r` and the questions at a terminal.
+It takes unified, context, normal and git diffs and scripts for `ed`, several files in one input, and all options of GNU patch 2.8 (`patch --help` lists them). That includes offsets and fuzz, `-R`, `-N`, `-f` and `-t`, new, deleted, renamed, copied and empty files, symbolic links and modes from git diffs, CRLF, missing newlines at the end, backup names, `-D`, `-o`, `-r` and the questions at a terminal.
 
 For bos, build from the repository root with Blood 0.0.28, clang 16 or newer, lld and musl-dev. Set `MUSL` to the directory containing `crt1.o` and `libc.a` if needed. Package `out/patch` as `patch` alongside `out/diff`. The two builds are independent.
 
@@ -38,23 +38,22 @@ As with GNU patch, binary git diffs are named, skipped, and make the exit code 1
 
 With `--merge`, a hunk that fits is applied as usual. One that doesn't gets the conflict written into the file, or is reported as already applied, when all of this holds:
 
-- three or more lines stand around the change on both sides, and all of them are in the file as they are, in one place only;
-- the hunk changes one spot, and none of the changed lines is also around it;
-- what stands there instead isn't longer than those lines around it.
+- the lines around its changes are in the file as they are, in one place only, and there are three or more of them on one side at least. With fewer on the other side the hunk has to be at the beginning or the end of the file, and to have one change;
+- none of the lines that change, and none that stand there instead, is also among those around;
+- the lines that are replaced and those that stand there instead are together no more than the lines around on one side, which mostly are three. Up to three lines behind the place where the hunk should be, each may be as many.
 
-GNU patch also merges the rest, by looking for the text that is most alike. How it chooses between several places isn't known well enough to do the same, so such a patch is refused and the file stays as it was. That goes for most hunks near the beginning or end of a file, for hunks that change several spots, and where the lines around the change were edited too.
+GNU patch also merges the rest, by looking for the text that is most alike. How far it looks and what it takes among several places depends on sizes and distances in ways that were measured only for these forms. Everything else is refused, and the file stays as it was. That is mostly where the lines around a change were edited too, where a hunk has little around its changes, and where one place could be taken for another. When a change that is there already is followed by one that isn't, in one hunk, GNU patch writes the second in a wrong place, so that is refused as well.
 
 ## Meant to be different
 
 - `--dry-run` carries a script for `ed` out in memory, and fails if it's broken. GNU patch only says that it would run it.
 - A file that `-o` makes from a script has ordinary permissions. GNU patch makes it readable for its owner only.
-
 - `--dry-run` with `-o FILE` doesn't write `FILE`. GNU patch does.
 - `-o FILE` leaves an existing `FILE` alone when nothing in the input was a patch. GNU patch empties it.
 - `--dry-run` refuses a new file behind a link that leads out, as the real run does. GNU patch only refuses in the real run.
 - A context hunk with `!` lines whose other half is missing is refused. GNU patch drops those lines and reports success.
 - After a move over a file that has its backup already, that backup stays. GNU patch can replace it with a text that is patched in part.
-- `--version` names GNU patch 2.7.6 in its first line, for scripts, and then this program.
+- `--version` names GNU patch 2.8 in its first line, for scripts, and then this program.
 
 ## Known differences
 
@@ -64,28 +63,31 @@ Found with random patches, all of them rare:
 - Damaged patches: when both give up, the message may name another line. In about one of 45 one program accepts a line that the other doesn't. It's nearly always GNU patch that does, and it can write that line into the file.
 - Git diffs that change, move or copy one file several times in one input, which git doesn't write. GNU patch then sometimes patches the text from before, or leaves an earlier patch out. Here each follows the one before it.
 - `-E` with a git diff that moves an empty file: GNU patch stops with an error. Here the file moves.
+- A git diff that moves a file to its own name and changes it, when it isn't there: GNU patch reports success and makes nothing, unless `-b` is given. Here the text is written. The same goes for a new file under a name that a move had already filled with nothing.
+- A file name with a line feed in it: both refuse to write it, with different words.
 - A file without a line feed at its end, when a hunk that fits only with fuzz adds lines behind it: GNU patch glues the first one to the last line.
-- `.rej` files of context diffs with CR LF: which ranges keep their last stars.
+- Context diffs with CR LF: which ranges keep their last stars in a `.rej` file, and a remark that `--verbose` makes about them.
+- Backups in an input with several patches: GNU patch sometimes leaves one out, it seems by the number of a file on the disk, which can be used again.
 
 ## Checks
 
-`GNU_PATCH=/path/to/patch-2.7.6 uv run --no-project python test/patch.py 30` compares both programs: output, exit code and every file with its mode. GNU patch 2.8, which Debian 13 ships, answers differently. The one used here was Debian 12's 2.7.6-7.
+`uv run --no-project python test/patch.py 30` compares both programs: output, exit code and every file with its mode. `GNU_PATCH` names the original if it isn't `/usr/bin/patch`. It has to be 2.8, as Debian 13 ships it. 2.7.6 differs in backups, in files that aren't there, in blanks around line numbers and in zero bytes.
 
-Scripts for `ed` need an `ed` that GNU patch can call, and are left out without one. Debian 12's ed 1.19 was used.
+Scripts for `ed` need an `ed` that GNU patch can call, and are left out without one. Debian 13's ed 1.21 was used.
 
-Of 3,521 hand-written cases, 1,008 with times in the header, and 42 dialogues at a terminal none differ, except where the lists above say so. Of 1,353 good patches with one line lost, doubled, changed or added, none is taken that GNU patch refuses, and none ends in another file. The last part makes up patches at random. A run of 20 seconds for each kind, with seed 31337 and `/usr/bin/patch` hidden:
+Of 4,406 hand-written cases, 1,008 with times in the header, and 42 dialogues at a terminal none differ, except where the lists above say so. Of 1,353 good patches with one line lost, doubled, changed or added, none is taken that GNU patch refuses, and none ends in another file. The last part makes up patches at random. A run of 20 seconds for each kind, with seed 31337 and `/usr/bin/patch` hidden:
 
 | Kind | Cases | Differ | Same end, other words | Refused, file untouched |
 |---|---:|---:|---:|---:|
-| one file, unified, context or normal | 673 | 0 | 0 | |
-| several files and formats | 477 | 1 | 3 | |
-| git diffs that change, move and copy the same few files | 475 | 8 | 0 | |
-| damaged patches | 499 | 11 | 54 | |
-| scripts for `ed` | 630 | 0 | 0 | |
-| `--merge`, mostly hunks that fit | 752 | 0 | 0 | 419 |
-| `--merge`, with the same places changed on both sides | 744 | 0 | 0 | 472 |
+| one file, unified, context or normal | 2,534 | 3 | 0 | |
+| several files and formats | 1,922 | 5 | 12 | |
+| git diffs that change, move and copy the same few files | 1,891 | 38 | 0 | |
+| damaged patches | 1,962 | 52 | 206 | |
+| scripts for `ed` | 2,214 | 0 | 0 | |
+| `--merge`, mostly hunks that fit | 3,009 | 0 | 0 | 1,543 |
+| `--merge`, with the same places changed on both sides | 2,898 | 0 | 0 | 1,702 |
 
-In none of these does this program report success where GNU patch reports a failure.
+In a search for the worst kind, 28,000 more patches, this program reported success once where GNU patch reported a failure, for a file that one input removes twice. That was then fixed.
 
 Real patches: the last 44 commits each of bdiff, brep and bq, as git and plain diffs, forwards and with `-R`. All 528 gave the same files and messages.
 

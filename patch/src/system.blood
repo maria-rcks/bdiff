@@ -315,6 +315,7 @@ pub fn reason(code: i32) -> str {
         39 => "Directory not empty"
         40 => "Too many levels of symbolic links"
         122 => "Disk quota exceeded"
+        84 => "Invalid byte sequence"
         _ => "Unknown error ${code}"
     }
 }

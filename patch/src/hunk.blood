@@ -70,7 +70,8 @@ priv fn Hunk.unended(h: Hunk, r: Row) -> Row {
 
 priv fn malformed(mut t: Talk, line: u64, text: [u8]) -> Stop needs { Os } {
     let m: Vec<u8> = std.bytes.of_str("malformed patch at line $line: ")
-    m.push_bytes(text)
+    // Up to a zero byte, as the original prints it.
+    m.push_bytes(text[..std.bytes.find_byte(text, 0, text.len(), 0)])
     t.fatal(m)
 }
 
@@ -93,6 +94,28 @@ priv fn read_range(s: [u8], mut at: u64) -> Option<(u64, Option<u64>)> {
     let .Some(second) = read_count(s, mut at) else { return .None }
     .Some((first, .Some(second)))
 }
+
+/// The same with blanks around the numbers and the comma, as POSIX has it for unified and context diffs.
+priv fn loose_range(s: [u8], mut at: u64) -> Option<(u64, Option<u64>)> {
+    pass_blanks(s, mut at)
+    let .Some(first) = read_count(s, mut at) else { return .None }
+    pass_blanks(s, mut at)
+    if at >= s.len() || s[at] != ',' { return .Some((first, .None)) }
+    at += 1
+    pass_blanks(s, mut at)
+    let .Some(second) = read_count(s, mut at) else { return .None }
+    pass_blanks(s, mut at)
+    .Some((first, .Some(second)))
+}
+
+priv fn pass_blanks(s: [u8], mut at: u64) { while at < s.len() && (s[at] == ' ' || s[at] == '\t') { at += 1 } }
+
+/// A zero byte is allowed in the lines of a file, and nowhere else.
+pub fn no_zero(line: [u8], number: u64, mut t: Talk) needs { Os } fails { Stop } {
+    if holds_zero(line) { fail t.fatal(std.bytes.of_str("patch line $number contains NUL byte")) }
+}
+
+pub fn holds_zero(line: [u8]) -> bool { std.bytes.find_byte(line, 0, line.len(), 0) < line.len() }
 
 /// The next hunk of the patch at hand, or none.
 pub fn Input.hunk(mut p: Input, form: Form, mut t: Talk) -> Option<Hunk> needs { Os } fails { Stop } {
@@ -137,15 +160,14 @@ priv fn Input.unified(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fa
     let line: Vec<u8> = []
     let (back, back_line) = (p.at, p.line)
     if !p.next(mut line) { return .None }
+    if !p.cut_short() { no_zero(line, back_line, mut t)? } else if holds_zero(line) { t.say("patch unexpectedly ends in middle of line\n") }
     if !std.bytes.starts_with(line, "@@ -") { p.at = back; p.line = back_line; return .None }
     let h = Hunk {}
     let at: u64 = 4
-    let .Some(a) = read_range(line, mut at) else { fail malformed(mut t, back_line, line) }
-    if at < line.len() && line[at] == ' ' { at += 1 }
+    let .Some(a) = loose_range(line, mut at) else { fail unnumbered(mut t, back_line, line) }
     if at >= line.len() || line[at] != '+' { fail malformed(mut t, back_line, line) }
     at += 1
-    let .Some(b) = read_range(line, mut at) else { fail malformed(mut t, back_line, line) }
-    if at < line.len() && line[at] == ' ' { at += 1 }
+    let .Some(b) = loose_range(line, mut at) else { fail unnumbered(mut t, back_line, line) }
     if at >= line.len() || line[at] != '@' { fail malformed(mut t, back_line, line) }
     at += 1
     if at + 1 < line.len() && line[at] == '@' && line[at + 1] == ' ' {
@@ -206,9 +228,11 @@ priv fn Input.normal(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fai
     let line: Vec<u8> = []
     let (back, back_line) = (p.at, p.line)
     if !p.next(mut line) { return .None }
+    if !p.cut_short() { no_zero(line, back_line, mut t)? } else if holds_zero(line) { t.say("patch unexpectedly ends in middle of line\n") }
     let h = Hunk {}
     let at: u64 = 0
-    if line.len() == 0 || line[0] < '0' || line[0] > '9' { p.at = back; p.line = back_line; return .None }
+    pass_blanks(line, mut at)
+    if at == line.len() || line[at] < '0' || line[at] > '9' { p.at = back; p.line = back_line; return .None }
     // From here on what is wrong is an error, or the header would find the same line again.
     let a = need_range(line, mut at, back_line, mut t)?
     let c: u8 = if at < line.len() { line[at] } else { 0 }
@@ -251,9 +275,13 @@ priv fn need_range(line: [u8], mut at: u64, number: u64, mut t: Talk) -> (u64, O
         if read_range(line, mut at) is .Some(r) { return r }
         fail malformed(mut t, number, line)
     }
+    fail unnumbered(mut t, number, line)
+}
+
+priv fn unnumbered(mut t: Talk, number: u64, line: [u8]) -> Stop needs { Os } {
     let m: Vec<u8> = std.bytes.of_str("missing line number at line $number: ")
     m.push_bytes(line)
-    fail t.fatal(m)
+    t.fatal(m)
 }
 
 priv fn span(r: (u64, Option<u64>), number: u64, line: [u8], mut t: Talk) -> u64 needs { Os } fails { Stop } {
@@ -264,9 +292,9 @@ priv fn span(r: (u64, Option<u64>), number: u64, line: [u8], mut t: Talk) -> u64
 
 /// `*** 1,5 ****` or `--- 1,5 ----`: the first line and how many. `0` is none.
 priv fn context_range(line: [u8], sign: u8) -> Option<(u64, u64)> {
-    if line.len() < 5 || line[0] != sign || line[1] != sign || line[2] != sign || line[3] != ' ' { return .None }
-    let at: u64 = 4
-    let .Some(r) = read_range(line, mut at) else { return .None }
+    if line.len() < 5 || line[0] != sign || line[1] != sign || line[2] != sign { return .None }
+    let at: u64 = 3
+    let .Some(r) = loose_range(line, mut at) else { return .None }
     let last = r.1 ?? r.0
     if last < r.0 { return .None }
     .Some((r.0, if r.0 == 0 && last == 0 { 0 } else { last - r.0 + 1 }))
@@ -277,6 +305,7 @@ priv fn Input.context(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fa
     let line: Vec<u8> = []
     let (back, back_line) = (p.at, p.line)
     if !p.next(mut line) { return .None }
+    if !p.cut_short() { no_zero(line, back_line, mut t)? } else if holds_zero(line) { t.say("patch unexpectedly ends in middle of line\n") }
     if !std.bytes.starts_with(line, SEPARATOR) { p.at = back; p.line = back_line; return .None }
     let h = Hunk {}
     let stars: u64 = 0
@@ -289,6 +318,7 @@ priv fn Input.context(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fa
     let number = p.line
     // What stops here lost a hunk, and isn't the end of the patch.
     if !p.next(mut line) { fail t.fatal("unexpected end of file in patch") }
+    no_zero(line, number, mut t)?
     let .Some(found) = context_range(line, '*') else { fail malformed(mut t, number, line) }
     let a = found
     h.short = p.at >= 2 && p.data[p.at - 2] == '\r'

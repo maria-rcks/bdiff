@@ -65,6 +65,8 @@ pub struct Progress {
     fresh: bool = false
     /// How many lines were added, for the messages of --merge.
     added: i64 = 0
+    /// Whether --merge had to settle a hunk that didn't fit.
+    forced: bool = false
     out: Vec<u8> = []
 }
 

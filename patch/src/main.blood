@@ -1,4 +1,4 @@
-/// `patch`: applies diffs to files, as GNU patch 2.7.6 does.
+/// `patch`: applies diffs to files, as GNU patch 2.8 does.
 namespace bpatch
 
 priv const USAGE: str = "Usage: patch [OPTION]... [ORIGFILE [PATCHFILE]]\n"
@@ -22,7 +22,7 @@ priv fn start(mut r: Run) needs { Os, std.sys.Env } fails { Stop } {
     r.t.silent = r.o.silent
     r.t.verbose = r.o.verbose
     if r.o.help { r.t.say(USAGE); r.t.say(HELP_TEXT); return }
-    if r.o.version { r.t.say("GNU patch 2.7.6\n"); r.t.say("(bpatch, written in Blood)\n"); return }
+    if r.o.version { r.t.say("GNU patch 2.8\n"); r.t.say("(bpatch, written in Blood)\n"); return }
     if !(r.o.merge is .No) && r.o.loose { fail r.t.fatal("--merge with -l is not supported") }
     if r.o.output is .Some(f) && is(f, "-") { r.t.fd = 2 }
     if r.o.folder is .Some(d) {

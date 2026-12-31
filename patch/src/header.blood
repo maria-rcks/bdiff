@@ -71,6 +71,8 @@ pub struct Header {
     prereq: Vec<u8> = []
     /// Whether a carriage return hides the stars at the end of a context range.
     bare: bool = false
+    /// The line that has a zero byte, which none here may have.
+    zero: u64 = 0
     /// Whether the patch ends without a line feed before any hunk.
     cut: bool = false
     /// The text up to the first hunk, and the line that one is on.
@@ -155,6 +157,7 @@ pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64
             } else if extended { h.form = .Unified }
             break
         }
+        if holds_zero(line) { h.zero = number; break }
         let indent: u64 = 0
         let k: u64 = 0
         while k < line.len() && (line[k] == ' ' || line[k] == '\t' || line[k] == 'X') {
@@ -228,7 +231,7 @@ pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64
             h.prereq = s[i..e].to_vec()
         } else if std.bytes.starts_with(s, "@@ -") && (wanted is .Unknown | .Unified) {
             if known || labelled { found = .Unified }
-        } else if stars && std.bytes.starts_with(s, "*** ") && (wanted is .Unknown | .Context) {
+        } else if stars && (std.bytes.starts_with(s, "*** ") || std.bytes.starts_with(s, "***\t")) && (wanted is .Unknown | .Context) {
             if known || labelled { found = .Context }
         }
         if !(found is .Unknown) {

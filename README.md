@@ -25,7 +25,7 @@ Only programs that print the same edit. Blood's own bdiff is ahead when two 100 
 
 Put `diff` in a folder that comes first on `PATH`. Keep GNU diff in `/usr/bin` for optional fallback. Without it, unsupported comparisons report an error and exit with status 2. Run `diff --help` for native options.
 
-`out/patch` is [patch](docs/patch.md): it applies unified, context, normal and git diffs and `ed` scripts as GNU patch 2.7.6 does, and never calls another program.
+`out/patch` is [patch](docs/patch.md): it applies unified, context, normal and git diffs and `ed` scripts as GNU patch 2.8 does, and never calls another program.
 
 [In detail](docs/guide.md)
 

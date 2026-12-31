@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Compares out/patch with GNU patch 2.7.6: output, exit code, and every file with its mode.
+"""Compares out/patch with GNU patch 2.8: output, exit code, and every file with its mode.
 
     uv run --no-project python test/patch.py [SECONDS [SEED]]
 
-GNU_PATCH names the original, which has to be 2.7.6: later versions answer differently. The hand-written cases, the
+GNU_PATCH names the original, which has to be 2.8: 2.7.6 answers differently. The hand-written cases, the
 questions at a terminal and the checks for safety always run. Random patches follow for SECONDS, 20 by default.
 """
 import collections, difflib, itertools, os, pty, random, select, shutil, signal, stat, subprocess, sys, tempfile, time
@@ -17,7 +17,8 @@ ED = shutil.which('ed', path=ENV['PATH'])
 SPOT = '/dev/shm' if os.access('/dev/shm', os.W_OK) else None
 
 # Where ours is meant to differ, by the beginning of the case's name. docs/patch.md has the reasons.
-MEANT = ('opt [\'-x3\'', 'opt [\'-e\'', 'opt [\'-n\'', 'opt [\'-c\'', 'version', "env {'PATCH_GET'", "env {'SIMPLE_BACKUP_SUFFIX': 'a/b'}")
+# The original names a temporary file, by chance, when a name has a line feed in it.
+MEANT = ("q 'a\\nb'", 'style ', 'opt [\'-x3\'', 'opt [\'-e\'', 'opt [\'-n\'', 'opt [\'-c\'', 'version', "env {'PATCH_GET'", "env {'SIMPLE_BACKUP_SUFFIX': 'a/b'}")
 
 
 def meant(name):
@@ -27,6 +28,7 @@ def meant(name):
 
 def refused(c, b):
     """Whether ours left a merge alone that it isn't certain of."""
+    if b'certain enough for --merge' not in b[2]: return False
     kept = {k: ('file', oct(v[1]) if isinstance(v, tuple) else '0o644', v[0] if isinstance(v, tuple) else v) for k, v in c[1].items()}
     return b[0] == 2 and b"certain enough for --merge" in b[2] and b[3] == kept
 
@@ -451,6 +453,21 @@ def more():
         for b in (hunk, hunk.replace(b'\n', b'\r\n')): yield f'more: CR LF before a hunk {h!r}', cr, ['-p0'], h + b
     for x in (b'===\n', b'x\n', b''): yield 'more: a normal diff with a line in between', {'q': q}, ['-p0'], b'Index: q\n1d0\n' + x + b'< b\n'
     for u in (b'--- q\n', b'--- q\n+++ q\n'): yield 'more: no file, and then a name', {'q': q}, ['-p0'], b'--- /dev/null\n' + u + b'@@ -0,0 +1 @@\n+X\n'
+    gone = b'--- q\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-b\n-1\n'
+    for o in ([], ['-f'], ['-b'], ['-f', '-b'], ['-t']): yield 'more: removed twice', {'q': q}, ['-p0', *o], gone + gone
+    three = b' b\n-1\n+one\n'; h28 = b'--- q\n+++ q\n'
+    for x in ('@@ - 1,2 +1,2 @@', '@@ -1 ,2 +1,2 @@', '@@ -1, 2\t+ 1 , 2  @@', '@@  -1,2 +1,2 @@', '@@ -1,2+1,2 @@', '@@ -+1,2 +1,2 @@', '@@ -1,,2 +1,2 @@', '@@ -1,2 +1,2@@'): yield f'more: blanks {x}', {'q': q}, ['-p0'], h28 + x.encode() + b'\n' + three
+    for o in ('*** 1,2 ****', '***  1 , 2 ****', '***\t1,2 ****', '*** 1,2', '***1,2 ****'):
+        for n in ('--- 1,2 ----', '---  1 , 2 ----', '---1,2 ----'): yield f'more: blanks {o} {n}', {'q': q}, ['-p0'], f'*** q\n--- q\n***************\n{o}\n  b\n! 1\n{n}\n  b\n! one\n'.encode()
+    for x in (b'2c2', b' 2c2', b'\t2c2', b'2 c2', b'2c 2', b'2, 2c2'): yield f'more: blanks {x}', {'q': q}, ['q'], x + b'\n< 1\n---\n> one\n'
+    ok = h28 + b'@@ -1,2 +1,2 @@\n' + three
+    for i in range(len(ok) + 1):
+        if i == 0 or ok[i - 1:i] == b'\n' or i % 7 == 0: yield 'more: a zero byte', {'q': q}, ['-p0'], ok[:i] + b'\0' + ok[i:]
+    for x in (ok + b'x\0\n', ok + b'@@ -9 +9 @@\0\n-x\n+y\n', b'2c2\n< 1\n---\n> \0\n', b'2c2\n< 1\n---\0\n> o\n', b'2d\0\n1d\n', b'2c\nx\0\n.\n'): yield 'more: a zero byte', {'q': q}, ['q'], x
+    bad = ok.replace(b'-1\n', b'-zz\n'); far = h28 + b'@@ -4,2 +4,2 @@\n' + three
+    for o in ([], ['-b'], ['--posix'], ['--posix', '-b'], ['--posix', '--backup-if-mismatch'], ['--no-backup-if-mismatch']):
+        for x in (far, bad, ok + bad, far + bad, bad + bad, bad + ok, ok + far): yield 'more: backups', {'q': q}, ['-p0', *o], x
+        for t in ('no', 'd/no'): yield 'more: no such file', {'q': q}, [t, '-f', *o], bad
     for stars in (7, 8, 14, 16): yield f'more: {stars} stars', {'f': b'a\nb\nc\nd\n'}, ['-p0'], b'*** f\n--- f\n***************\n*** 1 ****\n! a\n--- 1 ----\n! A\n' + b'*' * stars + b'\n*** 4 ****\n! d\n--- 4 ----\n! D\n'
     for c in (b'1c', b'1c ', b'1,c1', b'1c1,', b'1c1\t', b'1,,2c1', b'2a'): yield f'more: normal {c!r}', {'q': q, 'f': b'x\n'}, ['-p0'], b'Index: q\n' + c + b'\n< b\n---\n> Q\n--- f\n+++ f\n@@ -1 +1 @@\n-x\n+X\n'
     for what in (b'new', b'deleted'):
@@ -597,6 +614,20 @@ def merges():
             for there in itertools.product('cdXYQ', repeat=n):
                 for o in ('--merge', '--merge=diff3'): yield f'merge -{old} +{new} on {"".join(there)}', {'f': ''.join(x + '\n' for x in '12pqr' + ''.join(there) + 'stu34').encode()}, ['-p0', o], d.encode()
 
+    def text(at, rows, there):
+        a, b = sum(x[0] != '+' for x in rows), sum(x[0] != '-' for x in rows)
+        for o in ('--merge', '--merge=diff3'): yield f'merge {rows} on {there}', {'f': ''.join(x + '\n' for x in there).encode()}, ['-p0', o], ('--- f\n+++ f\n@@ -%d,%d +%d,%d @@\n' % (at, a, at, b) + ''.join(x + '\n' for x in rows)).encode()
+    change = lambda old, new: ['-' + x for x in old] + ['+' + x for x in new]
+    # At the beginning and at the end of the file, with less around the change on that side.
+    for (old, new), there, n in itertools.product((('', 'X'), ('c', ''), ('c', 'X'), ('cd', 'XY')), ('', 'c', 'X', 'Q', 'XQ', 'QX', 'cQ'), (0, 1, 2)):
+        yield from text(1, [' ' + x for x in 'pqr'[3 - n:]] + change(old, new) + [' s', ' t', ' u'], 'pqr'[3 - n:] + there + 'stu3456')
+        yield from text(5, [' p', ' q', ' r'] + change(old, new) + [' ' + x for x in 'stu'[:n]], '1234pqr' + there + 'stu'[:n])
+    # Several changes in a hunk, and what the message says of them.
+    for a, b, c, mid in itertools.product(('', '?', 'X'), ('', '?', 'Y'), ('', '?', 'Z'), ('m', 'mno')): yield from text(3, [' p', ' q', ' r', '+X', *(' ' + x for x in mid), '+Y', ' k', '+Z', ' s', ' t', ' u'], '12pqr' + a + mid + b + 'k' + c + 'stu34')
+    # Moved, and with more there than the hunk has around it.
+    for off, old, there in itertools.product((-12, -6, -3, 0, 3, 4, 9), ('', 'c', 'cd', 'cde', 'cdef'), ('', '0', '01', '012', '0123')):
+        if old != there: yield from text(17, [' p', ' q', ' r'] + change(old, 'X') + [' s', ' t', ' u'], [f'v{i}' for i in range(16 + off)] + list('pqr' + there + 'stu') + [f'w{i}' for i in range(20)])
+
 
 def script(r):
     """What diff -e writes, and now and then with a line that doesn't belong."""
@@ -731,7 +762,7 @@ def main():
     seconds = float(sys.argv[1]) if len(sys.argv) > 1 else 20
     seed = int(sys.argv[2]) if len(sys.argv) > 2 else random.randrange(10**6)
     said = subprocess.run([REF, '--version'], capture_output=True).stdout
-    if not said.startswith(b'GNU patch 2.7.6'): sys.exit('GNU_PATCH has to be GNU patch 2.7.6')
+    if not said.startswith(b'GNU patch 2.8\n'): sys.exit('GNU_PATCH has to be GNU patch 2.8')
     bad = 0
     with ProcessPoolExecutor(4) as pool:
         cases = [c for f in (everyday, formats, several, odd, names, options_given, sides, moves, backups, escapes, more, merges, scripts) for c in f()]

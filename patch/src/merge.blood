@@ -1,12 +1,32 @@
 /// `--merge` for a hunk that doesn't fit: both texts are written where the file was changed too.
 namespace bpatch
 
-/// The place of such a hunk: the lines from `from` up to `to`, that one left out, stand where its change belongs.
+/// One change of a hunk: which of its old and new lines it is about. Lines that stay are around it.
+@derive(Copy)
+priv struct Change { old: u64, old_to: u64, new: u64, new_to: u64 }
+
+/// What stands in the text where a change belongs: the lines from `from` up to `to`, that one left out.
+@derive(Copy)
 priv struct Gap { from: i64, to: i64 }
 
-priv fn Hunk.has(h: Hunk, line: [u8], lead: u64, tail: u64) -> bool {
-    for k in 0..lead { if h.line(h.old[k]).eq(line) { return true } }
-    for k in h.old.len() - tail..h.old.len() { if h.line(h.old[k]).eq(line) { return true } }
+priv fn Hunk.changes(h: Hunk) -> Vec<Change> {
+    let all: Vec<Change> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < h.old.len() || j < h.new.len() {
+        let c = Change { old: i, old_to: i, new: j, new_to: j }
+        while i < h.old.len() && h.old[i].kind == '-' { i += 1 }
+        while j < h.new.len() && h.new[j].kind == '+' { j += 1 }
+        c.old_to = i
+        c.new_to = j
+        if i > c.old || j > c.new { all.push(c) } else { i += 1; j += 1 }
+    }
+    all
+}
+
+/// Whether a line that stays reads `line`.
+priv fn Hunk.keeps(h: Hunk, line: [u8]) -> bool {
+    for r in h.old { if r.kind == ' ' && h.line(r).eq(line) { return true } }
     false
 }
 
@@ -44,33 +64,99 @@ priv fn has_rival(b: Body, h: Hunk, from: i64, to: i64, most: i64) -> bool {
     false
 }
 
-/// Finds the place, or says why it is left alone. The original looks for the text that is most alike, and what it takes
-/// among several isn't known. So the lines around the change have to be there as they are, and only once.
-priv fn Hunk.gap(h: Hunk, b: Body, settled: i64) -> Option<Gap> {
+/// Finds the places of all changes, or leaves it. The original looks for the text that is most alike, and what it takes
+/// among several isn't known. So the lines that stay have to be there as they are, and in one way only. A hunk with
+/// less before its changes than behind belongs to the beginning of the file, and the other way round to its end.
+priv fn Hunk.gaps(h: Hunk, b: Body, settled: i64, all: Vec<Change>, forced: bool) -> Option<Vec<Gap>> {
     let lead = h.lead()
     let tail = h.tail()
-    if lead < 3 || lead != tail || h.old.len() < lead + tail || h.new.len() < lead + tail { return .None }
-    let core = h.old.len() - lead - tail
-    // One change only.
-    for k in lead..lead + core { if h.old[k].kind == ' ' { return .None } }
-    for k in lead..h.new.len() - tail { if h.new[k].kind == ' ' || h.has(h.line(h.new[k]), lead, tail) { return .None } }
-    for k in lead..lead + core { if h.has(h.line(h.old[k]), lead, tail) { return .None } }
-    if core > lead + tail { return .None }
-    let room = (lead + tail - core).to_i64()
-    let found: Option<Gap> = .None
-    let n = lead.to_i64()
-    for s in settled + 1..b.lines() - n * 2 + 2 {
-        if !b.holds(s, h, 0, lead) { continue }
-        for wide in 0..room + 1 {
-            if !b.holds(s + n + wide, h, lead + core, tail) { continue }
-            if found is .Some(_) { return .None }
-            found = .Some(Gap { from: s + n, to: s + n + wide })
+    let most = std.num.max(lead, tail)
+    let many = h.old.len()
+    if most < 3 || all.len() == 0 || b.lines() == 0 { return .None }
+    let first = lead < tail
+    let last = tail < lead
+    if first && (h.old_at > 1 || settled > 0) { return .None }
+    // Behind another one that didn't fit, the original doesn't always see how the end of the file is.
+    if (first || last) && all.len() > 1 || last && forced { return .None }
+    let end = b.line(b.lines())
+    if last && end[end.len() - 1] != '\n' { return .None }
+    // So many lines may be taken out, and as many others may stand there. With more the original can give up on the
+    // place, depending on where in the file it is.
+    let room = most
+    for c in all {
+        if c.old_to - c.old > room { return .None }
+        room -= c.old_to - c.old
+        for k in c.old..c.old_to { if h.keeps(h.line(h.old[k])) { return .None } }
+        for k in c.new..c.new_to { if h.keeps(h.line(h.new[k])) { return .None } }
+    }
+    room = most
+    for r in h.old { if !ends(h.line(r)) { return .None } }
+    for r in h.new { if !ends(h.line(r)) { return .None } }
+    let found: Vec<Vec<Gap>> = []
+    if first {
+        if b.holds(1, h, 0, lead) { b.seek(h, all, 0, 1 + lead.to_i64(), room, false, [], mut found) }
+    } else {
+        for s in settled + 1..b.lines() + 1 {
+            if found.len() < 2 && b.holds(s, h, 0, lead) { b.seek(h, all, 0, s + lead.to_i64(), room, last, [], mut found) }
         }
     }
-    let .Some(g) = found else { return .None }
-    for k in g.from..g.to { if h.has(b.line(k), lead, tail) { return .None } }
-    if has_rival(b, h, g.from - n, g.to + n, core.to_i64() + g.to - g.from + 1) { return .None }
-    .Some(g)
+    if found.len() != 1 { return .None }
+    let gaps = found[0].clone()
+    let extra: i64 = 1
+    let start = gaps[0].from - lead.to_i64()
+    let others: i64 = 0
+    for g in gaps { others += g.to - g.from }
+    let gone: i64 = 0
+    for c in all { gone += (c.old_to - c.old).to_i64() }
+    // Close to where the hunk should be all of these are found. Elsewhere it takes fewer, or the search ends before.
+    let near = settled == 0 && start >= h.first() && start <= h.first() + 3
+    if !first && !near && gone + others > most.to_i64() { return .None }
+    if last && start < 3 { return .None }
+    for g in gaps { extra += g.to - g.from; for k in g.from..g.to { if h.keeps(b.line(k)) { return .None } } }
+    extra += gone
+    if !first && !last && has_rival(b, h, start, gaps[gaps.len() - 1].to + tail.to_i64(), extra) { return .None }
+    // A line around it that stands next to it once more could be taken for the other one.
+    let behind = gaps[gaps.len() - 1].to + tail.to_i64()
+    for i in 0..3 {
+        let k = i.to_i64() + 1
+        if start - k >= 1 && h.keeps(b.line(start - k)) || behind + k - 1 <= b.lines() && h.keeps(b.line(behind + k - 1)) { return .None }
+    }
+    // Behind a change that is there already the original puts the next one in a wrong place.
+    for k in 0..gaps.len() - 1 { if b.reads(gaps[k], h, all[k]) { return .None } }
+    .Some(gaps)
+}
+
+priv fn ends(line: [u8]) -> bool { line.len() > 0 && line[line.len() - 1] == '\n' }
+
+/// Tries every way in which the changes from `k` on can stand from line `at` on, with up to `room` lines in their
+/// places. Two ways are enough to know that there isn't only one.
+priv fn Body.seek(b: Body, h: Hunk, all: Vec<Change>, k: u64, at: i64, room: u64, to_end: bool, before: Vec<Gap>, mut found: Vec<Vec<Gap>>) {
+    let from = all[k].old_to
+    let next = if k + 1 < all.len() { all[k + 1].old } else { h.old.len() }
+    for wide in 0..room + 1 {
+        if found.len() > 1 { return }
+        let to = at + wide.to_i64()
+        if !b.holds(to, h, from, next - from) { continue }
+        let gaps = before.clone()
+        gaps.push(Gap { from: at, to })
+        let behind = to + (next - from).to_i64()
+        if k + 1 < all.len() { b.seek(h, all, k + 1, behind, room - wide, to_end, gaps, mut found) }
+        else if !to_end || behind == b.lines() + 1 { found.push(move gaps) }
+    }
+}
+
+/// Whether the new lines of a change stand in its place.
+priv fn Body.reads(b: Body, g: Gap, h: Hunk, c: Change) -> bool {
+    if (g.to - g.from).to_u64() != c.new_to - c.new { return false }
+    for k in c.new..c.new_to { if !b.line(g.from + (k - c.new).to_i64()).eq(h.line(h.new[k])) { return false } }
+    true
+}
+
+/// Whether the old ones do.
+priv fn Body.stays(b: Body, g: Gap, h: Hunk, c: Change) -> bool {
+    if (g.to - g.from).to_u64() != c.old_to - c.old { return false }
+    for k in c.old..c.old_to { if !b.line(g.from + (k - c.old).to_i64()).eq(h.line(h.old[k])) { return false } }
+    true
 }
 
 /// Whether `many` old lines of the hunk stand at line `at`.
@@ -82,39 +168,60 @@ priv fn Body.holds(b: Body, at: i64, h: Hunk, first: u64, many: u64) -> bool {
 
 /// Applies a hunk that doesn't fit, and says how that went. False when it's left alone.
 fn Run.settle_hunk(mut r: Run, mut g: Progress, b: Body, h: Hunk, number: u64) -> bool needs { Os } {
-    let .Some(gap) = h.gap(b, g.settled) else { return false }
-    let from = h.lead()
-    let to = h.new.len() - h.tail()
-    let there = (gap.to - gap.from).to_u64()
-    let same = there == to - from
-    for k in 0..there { if same && !b.line(gap.from + k.to_i64()).eq(h.line(h.new[from + k])) { same = false } }
+    let all = h.changes()
+    let .Some(gaps) = h.gaps(b, g.settled, all, g.forced) else { return false }
+    g.forced = true
     let full = r.o.merge is .Diff3
-    let first = gap.from
-    let last = gap.to
-    if !same && !full {
-        // What both texts begin and end with needs no choice.
-        while first < last && from < to && b.line(first).eq(h.line(h.new[from])) { first += 1; from += 1 }
-        while first < last && from < to && b.line(last - 1).eq(h.line(h.new[to - 1])) { last -= 1; to -= 1 }
-    }
-    let line = first + g.added
-    let end = line + last - first - 1
-    if !same {
-        g.keep(b, first - 1)
-        let before = g.added
-        g.mark("<<<<<<<\n")
-        g.keep(b, last - 1)
-        if full {
-            g.mark("|||||||\n")
-            for k in h.lead()..h.old.len() - h.tail() { g.mark(h.line(h.old[k])) }
+    let m: Vec<u8> = std.bytes.of_str("Hunk #$number ")
+    let before = ""
+    for k in 0..all.len() {
+        let c = all[k]
+        let first = gaps[k].from
+        let last = gaps[k].to
+        let line = first + g.added
+        let end = line + last - first - 1
+        let how = "already applied"
+        if b.stays(gaps[k], h, c) {
+            how = "merged"
+            g.keep(b, first - 1)
+            g.settled = std.num.max(g.settled, last - 1)
+            for i in c.new..c.new_to { g.mark(h.line(h.new[i])) }
+            end = line + (c.new_to - c.new).to_i64() - 1
+        } else if !b.reads(gaps[k], h, c) {
+            how = "NOT MERGED"
+            let from = c.new
+            let to = c.new_to
+            // What both texts begin and end with needs no choice.
+            while !full && first < last && from < to && b.line(first).eq(h.line(h.new[from])) { first += 1; from += 1 }
+            while !full && first < last && from < to && b.line(last - 1).eq(h.line(h.new[to - 1])) { last -= 1; to -= 1 }
+            line = first + g.added
+            g.keep(b, first - 1)
+            g.mark("<<<<<<<\n")
+            g.keep(b, last - 1)
+            if full {
+                g.mark("|||||||\n")
+                for i in c.old..c.old_to { g.mark(h.line(h.old[i])) }
+            }
+            g.mark("=======\n")
+            for i in from..to { g.mark(h.line(h.new[i])) }
+            g.mark(">>>>>>>\n")
+            end = last - 1 + g.added
+            r.status = 1
         }
-        g.mark("=======\n")
-        for k in from..to { g.mark(h.line(h.new[k])) }
-        g.mark(">>>>>>>\n")
-        end += g.added - before
-        r.status = 1
+        g.keep(b, gaps[k].to - 1)
+        if r.t.silent && how == "merged" { continue }
+        // The original compares with the first of them, not with the last.
+        if how == before { m.push(',') } else {
+            if before != "" { m.push_str(", ") }
+            m.push_str(how)
+            m.push_str(" at ")
+        }
+        if before == "" { before = how }
+        m.push_i64(line)
+        if end > line { m.push('-'); m.push_i64(end) }
     }
-    g.keep(b, gap.to - 1)
-    r.t.say(std.bytes.of_str("Hunk #$number ${if same { "already applied" } else { "NOT MERGED" }} at $line${if end > line { "-$end" } else { "" }}.\n"))
+    m.push_str(".\n")
+    if before != "" { r.t.say(m) }
     true
 }
 
