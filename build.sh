@@ -1,11 +1,14 @@
 #!/bin/sh
 # Builds out/diff, a static program for Linux on x86-64-v3 processors.
-# Needs Blood 0.0.22, clang 16 or newer, lld and musl-dev. MUSL names the folder with musl's libc.a.
+# Needs Blood 0.0.28, clang 16 or newer, lld and musl-dev. MUSL names the folder with musl's libc.a.
 set -eu
 cd "$(dirname "$0")"
 musl=${MUSL:-/usr/lib/x86_64-linux-musl}
 rm -rf out/ir; mkdir -p out
 blood build bdiff.main --target x86_64-linux-musl --emit ir -o out/ir
+# The runtime would put /dev/null in the place of a closed standard stream. A closed one has to stay an error, as in GNU's.
+[ "$(cat out/ir/*.ll | grep -c '^  call void @__blood_reserve_stdio_fds()$')" = 1 ] || { echo "the runtime starts in another way; check build.sh" >&2; exit 1; }
+sed -i '/^  call void @__blood_reserve_stdio_fds()$/d' out/ir/*.ll
 # When memory runs out the original takes over, or says so: src/memory.c has the runtime's function for that.
 grep -q '^define hidden void @__blood_trap_arena_out_of_memory(' out/ir/*.ll || { echo "the runtime ends in another way without memory; check build.sh" >&2; exit 1; }
 sed -i 's/^define hidden void @__blood_trap_arena_out_of_memory(\(.*\)$/declare hidden void @__blood_trap_arena_out_of_memory(ptr) cold noreturn nounwind\ndefine hidden void @bdiff_unused_trap(\1/' out/ir/*.ll

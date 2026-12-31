@@ -19,7 +19,7 @@ Only programs that print the same edit. Blood's own bdiff is ahead when two 100 
 ## Build
 
 ```sh
-./build.sh        # needs Blood 0.0.22, clang 16 or newer, lld and musl-dev; makes out/diff
+./build.sh        # needs Blood 0.0.28, clang 16 or newer, lld and musl-dev; makes out/diff
 ./build-patch.sh  # same tools, builds out/patch independently
 ```
 

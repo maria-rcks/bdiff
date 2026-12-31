@@ -7,6 +7,9 @@ musl=${MUSL:-/usr/lib/x86_64-linux-musl}
 ir=$(mktemp -d "$PWD/out/patch-ir.XXXXXXXX")
 trap 'rm -rf "$ir"' EXIT
 (cd patch && blood build bpatch.main --target x86_64-linux-musl --emit ir -o "$ir/units")
+# A closed standard stream has to stay an error: see build.sh.
+[ "$(cat "$ir"/units/*.ll | grep -c '^  call void @__blood_reserve_stdio_fds()$')" = 1 ] || { echo "the runtime starts in another way; check build-patch.sh" >&2; exit 1; }
+sed -i '/^  call void @__blood_reserve_stdio_fds()$/d' "$ir"/units/*.ll
 flags="--target=x86_64-linux-musl -march=x86-64-v3 -Os -ffunction-sections -fdata-sections -Wno-override-module"
 for f in "$ir"/units/*.ll; do
     clang $flags -c "$f" -o "$f.o"
