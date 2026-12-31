@@ -25,7 +25,7 @@ Only programs that print the same edit. Blood's own bdiff is ahead when two 100 
 
 Put `diff` in a folder that comes first on `PATH`. Keep GNU diff in `/usr/bin` for optional fallback. Without it, unsupported comparisons report an error and exit with status 2. Run `diff --help` for native options.
 
-For an exact unified edit to one existing file, use `out/patch -s FILE < change.patch`. This [small patch command](docs/patch.md) checks all hunks before replacing the file. It never calls another patch program.
+`out/patch` is [patch](docs/patch.md): it applies unified, context, normal and git diffs as GNU patch 2.7.6 does, and never calls another program.
 
 [In detail](docs/guide.md)
 

@@ -1,0 +1,251 @@
+/// Finds where a hunk goes, and writes the new text.
+namespace bpatch
+
+/// A text and where its lines begin. Lines count from 1.
+pub struct Body { data: Vec<u8>, starts: Vec<u64> }
+
+pub fn Body.of(move data: Vec<u8>) -> Body {
+    let starts: Vec<u64> = []
+    let at: u64 = 0
+    while at < data.len() {
+        starts.push(at)
+        at = std.bytes.find_byte(data, at, data.len(), '\n') + 1
+    }
+    Body { data: move data, starts: move starts }
+}
+
+pub fn Body.lines(b: Body) -> i64 { b.starts.len().to_i64() }
+
+pub fn Body.line(b: Body, n: i64) -> [u8] {
+    let i = n.to_u64()
+    b.data[b.starts[i - 1]..if i < b.starts.len() { b.starts[i] } else { b.data.len() }]
+}
+
+/// The text from line `n` up to line `to`, that one left out.
+pub fn Body.between(b: Body, n: i64, to: i64) -> [u8] {
+    if to <= n { return b.data[0..0] }
+    let end = to.to_u64()
+    b.data[b.starts[n.to_u64() - 1]..if end <= b.starts.len() { b.starts[end - 1] } else { b.data.len() }]
+}
+
+priv fn space(c: u8) -> bool { c == ' ' || c == '\t' }
+
+/// Alike but for the amount of blanks between words, and any at the end.
+pub fn alike(a: [u8], b: [u8]) -> bool {
+    let x = a.len()
+    let y = b.len()
+    if x > 0 && a[x - 1] == '\n' { x -= 1 }
+    if y > 0 && b[y - 1] == '\n' { y -= 1 }
+    while x > 0 && space(a[x - 1]) { x -= 1 }
+    while y > 0 && space(b[y - 1]) { y -= 1 }
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < x && j < y {
+        if space(a[i]) && space(b[j]) {
+            while i < x && space(a[i]) { i += 1 }
+            while j < y && space(b[j]) { j += 1 }
+        } else {
+            if a[i] != b[j] { return false }
+            i += 1
+            j += 1
+        }
+    }
+    i == x && j == y
+}
+
+/// What has been done to a file so far.
+pub struct Progress {
+    /// The last line of the old text that is settled.
+    settled: i64 = 0
+    /// How far hunks were from where they should have been.
+    shift: i64 = 0
+    /// How many lines the new text is longer by.
+    growth: i64 = 0
+    /// The patch makes a file, so there may be none yet.
+    fresh: bool = false
+    /// How many lines were added, for the messages of --merge.
+    added: i64 = 0
+    out: Vec<u8> = []
+}
+
+priv fn fits(b: Body, h: Hunk, at: i64, before: i64, after: i64, loose: bool) -> bool {
+    let end = h.old.len().to_i64() - after
+    if at + before < 1 || at + end - 1 > b.lines() { return false }
+    let k = before
+    while k < end {
+        let want = h.line(h.old[k.to_u64()])
+        let is = b.line(at + k)
+        if !(if loose { alike(is, want) } else { is.eq(want) }) { return false }
+        k += 1
+    }
+    true
+}
+
+/// The line at which a hunk fits when up to `fuzz` lines at its edges are ignored; 0 for none.
+pub fn Progress.find(mut p: Progress, b: Body, h: Hunk, fuzz: i64, loose: bool) -> i64 {
+    let guess = h.first() + p.shift
+    let many = h.old.len().to_i64()
+    let lead = h.lead().to_i64()
+    let tail = h.tail().to_i64()
+    let context = std.num.max(lead, tail)
+    // The shorter side loses its lines later.
+    let before = fuzz + lead - context
+    let after = fuzz + tail - context
+    // Nothing to compare: it goes where it says.
+    if many == 0 { return if p.fresh && b.lines() > 0 { 0 } else { guess } }
+    let forth = b.lines() - (many - after) + 1 - guess
+    if before < 0 && h.old_at <= 1 {
+        // Less context before than behind: this is the beginning of the file.
+        if after < 0 && (many != b.lines() || p.settled > 0) { return 0 }
+        let off = 1 - guess
+        if p.settled <= lead && off <= forth && fits(b, h, 1, 0, std.num.max(after, 0), loose) { p.shift += off; return 1 }
+        return 0
+    }
+    if before < 0 { before = 0 }
+    // Lines that fuzz ignores may lie in what the last hunk settled.
+    let back = std.num.min(guess - p.settled - 1 + before, guess - 1)
+    if after < 0 {
+        // And this the end.
+        let at = b.lines() - many + 1
+        if guess - at <= back && at + before > p.settled && fits(b, h, at, before, 0, loose) { p.shift += at - guess; return at }
+        return 0
+    }
+    let most = std.num.max(forth, back)
+    let off: i64 = 0
+    while off <= most {
+        if off <= forth && guess + off + before > p.settled && fits(b, h, guess + off, before, after, loose) { p.shift += off; return guess + off }
+        if off > 0 && off <= back && fits(b, h, guess - off, before, after, loose) { p.shift -= off; return guess - off }
+        off += 1
+    }
+    0
+}
+
+/// Writes a line. One without an end that wasn't the last after all gets one.
+priv fn Progress.put(mut p: Progress, text: [u8]) {
+    if text.len() == 0 { return }
+    if p.out.len() > 0 && p.out[p.out.len() - 1] != '\n' { p.out.push('\n') }
+    p.out.push_bytes(text)
+}
+
+/// Copies the old text up to line `last`.
+pub fn Progress.keep(mut p: Progress, b: Body, last: i64) {
+    let end = std.num.min(last, b.lines())
+    if end > p.settled {
+        p.put(b.between(p.settled + 1, end + 1))
+        p.settled = end
+    }
+}
+
+/// Puts a hunk at line `at`. With `define` both texts stay, for the C preprocessor to choose from.
+pub fn Progress.apply(mut p: Progress, b: Body, h: Hunk, at: i64, define: Option<Vec<u8>>) {
+    p.keep(b, at - 1)
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < h.old.len() || j < h.new.len() {
+        let gone = i
+        while i < h.old.len() && h.old[i].kind == '-' { i += 1 }
+        let come = j
+        while j < h.new.len() && h.new[j].kind == '+' { j += 1 }
+        let line = at + gone.to_i64()
+        if define is .Some(name) {
+            if i > gone {
+                p.directive("#ifndef ", name)
+                p.keep(b, line + (i - gone).to_i64() - 1)
+                if j > come {
+                    let unended = p.out.len() > 0 && p.out[p.out.len() - 1] != '\n'
+                    p.directive("#else", "")
+                    // The original ends such a line twice.
+                    if unended { p.out.push('\n') }
+                }
+            } else if j > come { p.directive("#ifdef ", name) }
+            for k in come..j { p.put(h.line(h.new[k])) }
+            if i > gone || j > come { p.directive("#endif", "") }
+        } else {
+            p.settled = std.num.max(p.settled, std.num.min(line + (i - gone).to_i64() - 1, b.lines()))
+            for k in come..j { p.put(h.line(h.new[k])) }
+        }
+        let same = i
+        while i < h.old.len() && j < h.new.len() && h.old[i].kind == ' ' && h.new[j].kind == ' ' { i += 1; j += 1 }
+        // The file's own lines, which fuzz or -l let differ.
+        if i > same { p.keep(b, at + i.to_i64() - 1) }
+        else if i == gone && j == come { break }
+    }
+    p.growth += h.new.len().to_i64() - h.old.len().to_i64()
+}
+
+priv fn Progress.directive(mut p: Progress, word: str, name: [u8]) {
+    let line: Vec<u8> = std.bytes.of_str(word)
+    line.push_bytes(name)
+    line.push('\n')
+    p.put(line)
+}
+
+priv fn push_range(mut out: Vec<u8>, first: i64, many: u64) {
+    out.push_i64(first)
+    if many != 1 { out.push(','); out.push_u64(many) }
+}
+
+priv fn push_row(mut out: Vec<u8>, sign: str, text: [u8]) {
+    out.push_str(sign)
+    out.push_bytes(text)
+}
+
+/// A hunk as it goes into a file of rejects, `growth` lines further down than it says.
+/// `short` leaves out the stars at the end of a range, as the original does for normal diffs and by mistake for some others.
+pub fn Hunk.show(h: Hunk, form: Form, from_normal: bool, short: bool, growth: i64, mut out: Vec<u8>) {
+    let old_at = h.old_at.to_i64() + growth
+    let new_at = h.new_at.to_i64() + growth
+    if form is .Unified {
+        out.push_str("@@ -")
+        push_range(mut out, old_at, h.old.len())
+        out.push_str(" +")
+        push_range(mut out, new_at, h.new.len())
+        out.push_str(" @@")
+        out.push_bytes(h.label)
+        out.push('\n')
+        let i: u64 = 0
+        let j: u64 = 0
+        while i < h.old.len() || j < h.new.len() {
+            if i < h.old.len() && h.old[i].kind == '-' { push_row(mut out, "-", h.line(h.old[i])); i += 1 }
+            else if j < h.new.len() && h.new[j].kind == '+' { push_row(mut out, "+", h.line(h.new[j])); j += 1 }
+            else { push_row(mut out, " ", h.line(h.old[i])); i += 1; j += 1 }
+        }
+        return
+    }
+    out.push_str("***************")
+    out.push_bytes(h.label)
+    out.push_str("\n*** ")
+    context_range_of(mut out, old_at, h.old.len())
+    out.push_str(if short { "\n" } else { " ****\n" })
+    h.half(h.old, h.new, '-', from_normal, mut out)
+    out.push_str("--- ")
+    context_range_of(mut out, new_at, h.new.len())
+    out.push_str(if short { " -----\n" } else { " ----\n" })
+    h.half(h.new, h.old, '+', from_normal, mut out)
+}
+
+priv fn context_range_of(mut out: Vec<u8>, first: i64, many: u64) {
+    if many == 0 { out.push('0'); return }
+    out.push_i64(first)
+    if many > 1 { out.push(','); out.push_i64(first + many.to_i64() - 1) }
+}
+
+/// One side of a context hunk. A line that has a counterpart on the other side is marked as changed.
+priv fn Hunk.half(h: Hunk, mine: [Row], other: [Row], sign: u8, from_normal: bool, mut out: Vec<u8>) {
+    let j: u64 = 0
+    let i: u64 = 0
+    while i < mine.len() {
+        if mine[i].kind == ' ' {
+            while j < other.len() && other[j].kind != ' ' { j += 1 }
+            j += 1
+            push_row(mut out, "  ", h.line(mine[i]))
+            i += 1
+            continue
+        }
+        let both = !from_normal && j < other.len() && other[j].kind != ' '
+        while i < mine.len() && mine[i].kind != ' ' {
+            push_row(mut out, if both { "! " } else if sign == '-' { "- " } else { "+ " }, h.line(mine[i]))
+            i += 1
+        }
+    }
+}

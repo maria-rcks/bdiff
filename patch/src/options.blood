@@ -1,0 +1,323 @@
+/// What the command line and the environment ask for.
+namespace bpatch
+
+@derive(Copy, Eq)
+pub enum Form { Unknown, Context, Ed, Normal, Unified }
+
+@derive(Copy, Eq)
+pub enum Naming { Existing, Numbered, Simple }
+
+@derive(Copy, Eq)
+pub enum Style { Literal, Shell, ShellAlways, C, Escape }
+
+@derive(Copy, Eq)
+pub enum ReadOnly { Ignore, Warn, Fail }
+
+@derive(Copy, Eq)
+pub enum Merge { No, Plain, Diff3 }
+
+pub struct Options {
+    backup: bool = false
+    /// Whether to back up files that the patch didn't fit exactly.
+    mismatch: Option<bool> = .None
+    prefix: Vec<u8> = []
+    base_prefix: Vec<u8> = []
+    suffix: Vec<u8> = []
+    /// Whether `-z` gave the suffix, which then follows a prefix as well.
+    own_suffix: bool = false
+    naming: Naming = .Existing
+    form: Form = .Unknown
+    folder: Option<Vec<u8>> = .None
+    define: Option<Vec<u8>> = .None
+    remove_empty: bool = false
+    force: bool = false
+    batch: bool = false
+    forward: bool = false
+    reverse: bool = false
+    fuzz: u64 = 2
+    loose: bool = false
+    merge: Merge = .No
+    output: Option<Vec<u8>> = .None
+    rejects: Option<Vec<u8>> = .None
+    reject_form: Form = .Unknown
+    /// How many slashes to strip; `.None` leaves only the last part of a name.
+    strip: Option<u64> = .None
+    silent: bool = false
+    verbose: bool = false
+    dry: bool = false
+    posix: bool = false
+    binary: bool = false
+    follow: bool = false
+    set_time: bool = false
+    set_utc: bool = false
+    style: Style = .Shell
+    read_only: ReadOnly = .Warn
+    input: Vec<u8> = []
+    file: Option<Vec<u8>> = .None
+    help: bool = false
+    version: bool = false
+}
+
+
+priv const HELP: u8 = 1
+priv const MERGE: u8 = 2
+priv const DRY: u8 = 3
+priv const VERBOSE: u8 = 4
+priv const BINARY: u8 = 5
+priv const MISMATCH: u8 = 6
+priv const NO_MISMATCH: u8 = 7
+priv const POSIX: u8 = 8
+priv const QUOTING: u8 = 9
+priv const REJECT_FORM: u8 = 10
+priv const READ_ONLY: u8 = 11
+priv const FOLLOW: u8 = 12
+
+/// `takes` is 0 for nothing, 1 for a value, 2 for one that may be left out. The order is that in which the
+/// original lists what an unclear option could be.
+priv fn long_options() -> Vec<(str, u8, u8)> {
+    [
+        ("backup", 'b', 0), ("prefix", 'B', 1), ("context", 'c', 0), ("directory", 'd', 1), ("ifdef", 'D', 1),
+        ("ed", 'e', 0), ("remove-empty-files", 'E', 0), ("force", 'f', 0), ("fuzz", 'F', 1), ("get", 'g', 1),
+        ("help", HELP, 0), ("input", 'i', 1), ("ignore-whitespace", 'l', 0), ("merge", MERGE, 2), ("normal", 'n', 0),
+        ("forward", 'N', 0), ("output", 'o', 1), ("strip", 'p', 1), ("quiet", 's', 0), ("reject-file", 'r', 1),
+        ("reverse", 'R', 0), ("silent", 's', 0), ("batch", 't', 0), ("set-time", 'T', 0), ("unified", 'u', 0),
+        ("version", 'v', 0), ("version-control", 'V', 1), ("debug", 'x', 1), ("basename-prefix", 'Y', 1),
+        ("suffix", 'z', 1), ("set-utc", 'Z', 0), ("dry-run", DRY, 0), ("verbose", VERBOSE, 0), ("binary", BINARY, 0),
+        ("backup-if-mismatch", MISMATCH, 0), ("no-backup-if-mismatch", NO_MISMATCH, 0), ("posix", POSIX, 0),
+        ("quoting-style", QUOTING, 1), ("reject-format", REJECT_FORM, 1), ("read-only", READ_ONLY, 1),
+        ("follow-symlinks", FOLLOW, 0),
+    ]
+}
+
+priv const PLAIN: str = "bceEflnNRstTuvZ"
+priv const VALUED: str = "BdDFgiopVrxYz"
+
+priv fn has(set: [u8], c: u8) -> bool { std.bytes.find_byte(set, 0, set.len(), c) < set.len() }
+
+/// Text around bytes, for messages about words that may be anything.
+priv fn around(before: str, middle: [u8], after: str) -> Vec<u8> {
+    let m: Vec<u8> = std.bytes.of_str(before)
+    m.push_bytes(middle)
+    m.push_str(after)
+    m
+}
+
+/// What is known only when all options are.
+priv struct Later { control: Option<Vec<u8>> = .None, simple: bool = false }
+
+pub fn read_options(args: [std.bytes.Bytes], mut t: Talk) -> Options needs { Os, std.sys.Env } fails { Stop } {
+    let o = Options {}
+    let later = Later {}
+    o.posix = std.os.env_bytes("POSIXLY_CORRECT") is .Some(_)
+    if std.os.env_bytes("QUOTING_STYLE") is .Some(v) {
+        let hits = matches(v, STYLES)
+        if hits.len() == 1 { o.style = style(hits[0]) }
+    }
+    t.style = o.style
+    let strict = o.posix
+    let names = long_options()
+    let files: Vec<Vec<u8>> = []
+    let only_files = false
+    let i: u64 = 0
+    while i < args.len() {
+        let arg: Vec<u8> = args[i].view_of().to_vec()
+        i += 1
+        if only_files || arg.len() < 2 || arg[0] != '-' {
+            files.push(move arg)
+            // A strict program takes no options behind the first file.
+            if strict { only_files = true }
+            continue
+        }
+        if is(arg, "--") { only_files = true; continue }
+        if arg[1] == '-' {
+            let eq = std.bytes.find_byte(arg, 0, arg.len(), '=')
+            let (name, short, takes) = names[long(names, arg[2..eq], arg, mut t)?]
+            let value: Option<Vec<u8>> = .None
+            if eq < arg.len() {
+                if takes == 0 { fail t.misused(std.bytes.of_str("option '--$name' doesn't allow an argument")) }
+                value = .Some(arg[eq + 1..].to_vec())
+            } else if takes == 1 {
+                if i == args.len() { fail t.misused(std.bytes.of_str("option '--$name' requires an argument")) }
+                value = .Some(args[i].view_of().to_vec())
+                i += 1
+            }
+            o.set(short, value ?? [], mut later, mut t)?
+            continue
+        }
+        let k: u64 = 1
+        while k < arg.len() {
+            let c = arg[k]
+            k += 1
+            if has(PLAIN, c) { o.set(c, [], mut later, mut t)?; continue }
+            if !has(VALUED, c) { fail t.misused(around("invalid option -- '", arg[k - 1..k], "'")) }
+            let value: Vec<u8> = arg[k..].to_vec()
+            if k == arg.len() {
+                if i == args.len() { fail t.misused(around("option requires an argument -- '", arg[k - 1..k], "'")) }
+                value = args[i].view_of().to_vec()
+                i += 1
+            }
+            o.set(c, value, mut later, mut t)?
+            break
+        }
+        if o.help || o.version { return move o }
+    }
+    if files.len() > 0 { o.file = .Some(files[0].clone()) }
+    if files.len() > 1 { o.input = files[1].clone() }
+    if files.len() > 2 { fail t.misused(around("", t.quote(files[2]), ": extra operand")) }
+    if later.control is .Some(v) { o.naming = naming(v, "--version-control or -V option", mut t)? }
+    else if std.os.env_bytes("PATCH_VERSION_CONTROL") is .Some(v) { o.naming = naming(v, "$$PATCH_VERSION_CONTROL", mut t)? }
+    else if std.os.env_bytes("VERSION_CONTROL") is .Some(v) { o.naming = naming(v, "$$VERSION_CONTROL", mut t)? }
+    // Naming the backups is choosing simple ones.
+    if later.simple { o.naming = .Simple }
+    if o.suffix.len() == 0 {
+        if std.os.env_bytes("SIMPLE_BACKUP_SUFFIX") is .Some(v) && v.len() > 0 { o.suffix = v.view_of().to_vec() }
+        else { o.suffix = std.bytes.of_str(".orig") }
+    }
+    o
+}
+
+priv fn Options.set(mut o: Options, c: u8, value: [u8], mut later: Later, mut t: Talk) needs { Os } fails { Stop } {
+    match c {
+        'b' => { o.backup = true }
+        'B' => {
+            if value.len() == 0 { fail t.fatal("backup prefix is empty") }
+            o.prefix = value.to_vec()
+            later.simple = true
+        }
+        'Y' => {
+            if value.len() == 0 { fail t.fatal("backup basename prefix is empty") }
+            o.base_prefix = value.to_vec()
+            later.simple = true
+        }
+        'z' => {
+            if value.len() == 0 { fail t.fatal("backup suffix is empty") }
+            o.suffix = value.to_vec()
+            o.own_suffix = true
+            later.simple = true
+        }
+        'V' => { later.control = .Some(value.to_vec()) }
+        'c' => { o.form = .Context }
+        'e' => { o.form = .Ed }
+        'n' => { o.form = .Normal }
+        'u' => { o.form = .Unified }
+        'd' => { o.folder = .Some(value.to_vec()) }
+        'D' => { o.define = .Some(value.to_vec()) }
+        'E' => { o.remove_empty = true }
+        'f' => { o.force = true }
+        't' => { o.batch = true }
+        'F' => { o.fuzz = number(value, "fuzz factor", mut t)? }
+        'g' => { let _ = signed(value, "get option value", mut t)? }
+        'i' => { o.input = value.to_vec() }
+        'l' => { o.loose = true }
+        'N' => { o.forward = true }
+        'R' => { o.reverse = true }
+        'o' => { o.output = .Some(value.to_vec()) }
+        'p' => { o.strip = .Some(number(value, "strip count", mut t)?) }
+        'r' => { o.rejects = .Some(value.to_vec()) }
+        's' => { o.silent = true; o.verbose = false }
+        'T' => { o.set_time = true }
+        'Z' => { o.set_utc = true }
+        'v' => { o.version = true }
+        'x' => {
+            if signed(value, "debugging option", mut t)? != 0 { fail t.fatal("debugging output is not supported") }
+        }
+        HELP => { o.help = true }
+        MERGE => {
+            if value.len() == 0 || value.eq("merge") { o.merge = .Plain }
+            else if value.eq("diff3") { o.merge = .Diff3 }
+            else { fail t.misused("") }
+        }
+        DRY => { o.dry = true }
+        VERBOSE => { o.verbose = true; o.silent = false }
+        BINARY => { o.binary = true }
+        MISMATCH => { o.mismatch = .Some(true) }
+        NO_MISMATCH => { o.mismatch = .Some(false) }
+        POSIX => { o.posix = true }
+        QUOTING => {
+            let hits = matches(value, STYLES)
+            if hits.len() != 1 {
+                fail t.misused(around(if hits.len() == 0 { "invalid argument " } else { "ambiguous argument " }, quoted(value, .ShellAlways), " for 'quoting style'"))
+            }
+            o.style = style(hits[0])
+            t.style = o.style
+        }
+        REJECT_FORM => {
+            if value.eq("context") { o.reject_form = .Context }
+            else if value.eq("unified") { o.reject_form = .Unified }
+            else { fail t.misused("") }
+        }
+        READ_ONLY => {
+            if value.eq("ignore") { o.read_only = .Ignore }
+            else if value.eq("warn") { o.read_only = .Warn }
+            else if value.eq("fail") { o.read_only = .Fail }
+            else { fail t.misused("") }
+        }
+        FOLLOW => { o.follow = true }
+        _ => {}
+    }
+}
+
+/// The place in `names` of the long option that `name` begins.
+priv fn long(names: [(str, u8, u8)], name: [u8], arg: [u8], mut t: Talk) -> u64 needs { Os } fails { Stop } {
+    let hits: Vec<u64> = []
+    let same = true
+    for i in 0..names.len() {
+        if name.eq(names[i].0) { return i }
+        if std.bytes.starts_with(names[i].0, name) {
+            hits.push(i)
+            if names[i].1 != names[hits[0]].1 { same = false }
+        }
+    }
+    if hits.len() == 0 { fail t.misused(around("unrecognized option '", arg, "'")) }
+    if same { return hits[0] }
+    let m = around("option '", arg, "' is ambiguous; possibilities:")
+    for h in hits { m.push_str(" '--${names[h].0}'") }
+    fail t.misused(m)
+}
+
+/// A count. One that doesn't fit is as good as endless.
+priv fn number(value: [u8], what: str, mut t: Talk) -> u64 needs { Os } fails { Stop } {
+    let n = signed(value, what, mut t)?
+    if n < 0 { fail t.fatal(around("$what ", t.quote(value), " is negative")) }
+    n.to_u64()
+}
+
+priv fn signed(value: [u8], what: str, mut t: Talk) -> i64 needs { Os } fails { Stop } {
+    let at: u64 = if value.len() > 0 && (value[0] == '-' || value[0] == '+') { 1 } else { 0 }
+    let n: i64 = 0
+    let good = at < value.len()
+    for c in value[at..] {
+        if c < '0' || c > '9' { good = false; break }
+        if n < 1000000000000 { n = n * 10 + (c - '0').to_i64() }
+    }
+    if !good { fail t.fatal(around("$what ", t.quote(value), " is not a number")) }
+    if value[0] == '-' { 0 - n } else { n }
+}
+
+priv const STYLES: [str; 5] = ["literal", "shell", "shell-always", "c", "escape"]
+priv fn style(i: u64) -> Style { match i { 0 => .Literal, 1 => .Shell, 2 => .ShellAlways, 3 => .C, _ => .Escape } }
+
+/// Which of `words` are `value`, or else begin with it.
+priv fn matches(value: [u8], words: [str]) -> Vec<u64> {
+    let hits: Vec<u64> = []
+    for i in 0..words.len() {
+        if value.eq(words[i]) { return [i] }
+        if std.bytes.starts_with(words[i], value) { hits.push(i) }
+    }
+    hits
+}
+
+priv const NAMINGS: [str; 8] = ["none", "off", "simple", "never", "existing", "nil", "numbered", "t"]
+
+priv fn naming(value: [u8], what: str, mut t: Talk) -> Naming needs { Os } fails { Stop } {
+    if value.len() == 0 { return .Existing }
+    let hits = matches(value, NAMINGS)
+    let same = hits.len() > 0
+    for h in hits { if h / 2 != hits[0] / 2 { same = false } }
+    // That "none" makes numbered ones is what the original does.
+    if same { return match hits[0] / 2 { 1 => .Simple, 2 => .Existing, _ => .Numbered } }
+    let m = around(if hits.len() == 0 { "patch: invalid argument " } else { "patch: ambiguous argument " }, quoted(value, .ShellAlways), " for '$what'\nValid arguments are:\n")
+    for i in 0..4 { m.push_str("  - '${NAMINGS[i * 2]}', '${NAMINGS[i * 2 + 1]}'\n") }
+    t.wrong(m)
+    fail Stop {}
+}

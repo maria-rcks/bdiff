@@ -1,0 +1,453 @@
+/// One patch after the other: which file it means, whether it fits, and what becomes of the file.
+namespace bpatch
+
+/// A file whose new text waits until the other patches of the same git diff have read it.
+pub struct Waiting {
+    path: Vec<u8>
+    guarded: bool
+    /// The file it was made from, as it was then.
+    from: Seen
+    /// `.None` takes the file away.
+    data: Option<Vec<u8>>
+    want: Wanted
+}
+
+pub struct Run {
+    o: Options
+    t: Talk
+    queue: Vec<Waiting> = []
+    /// Files that have their backup, and files of rejects that were begun. Later ones add to them.
+    kept: Vec<Vec<u8>> = []
+    rejected: Vec<Vec<u8>> = []
+    /// What `-o` collects.
+    collected: Vec<u8> = []
+    wrote: bool = false
+    status: u8 = 0
+    mask: i32 = 18
+}
+
+fn known(list: Vec<Vec<u8>>, name: [u8]) -> bool { for x in list { if is(x, name) { return true } }; false }
+
+/// A patch while it is worked on.
+struct Job {
+    input: Vec<u8> = []
+    output: Vec<u8> = []
+    /// Whether the names come from the patch, and may not lead anywhere else.
+    guarded: bool = false
+    seen: Seen
+    reverse: bool
+    skip: bool = false
+    /// Whether the direction was in question already.
+    judged: bool = false
+    /// Whether what is skipped goes into a file of rejects.
+    save: bool = true
+    named: bool = true
+    found: bool = true
+    /// Whether nothing more is said about its hunks.
+    quiet: bool = false
+    /// Whether the first hunk has no lines on a side.
+    empty: [bool; 2] = [false, false]
+}
+
+pub fn Run.all(mut r: Run, move data: Vec<u8>) needs { Os } fails { Stop } {
+    let p = Input { data: move data }
+    let first = true
+    if p.data.len() == 0 {
+        if r.t.verbose { r.t.say("Hmm...  I can't seem to find a patch in there anywhere.\n") }
+        if r.o.file is .Some(f) && r.o.output is .Some(o) {
+            // Nothing to change is still something to write.
+            let s = r.look_at(f, false)
+            if s.sort() is .Regular {
+                if !(r.o.read_only is .Ignore) && r.is_read_only(Job { seen: s, reverse: false, input: f.clone() }) { r.t.say(r.named("File ", f, " is read-only; trying to patch anyway\n")) }
+                let m = r.named("patching file ", o, " (read from ")
+                m.push_bytes(f)
+                m.push_str(")\n")
+                r.t.tell(m)
+                if r.t.verbose { r.t.say("Using Plan A...\nHmm...  I can't seem to find a patch in there anywhere.\n") }
+                r.collected = try { contents(f, false, s, true)? } catch { std.os.Errno { code } => { fail r.t.fatal_file("Can't open file", f, code) } }
+            }
+        }
+        return
+    }
+    loop () {
+        let h = p.header(if first { r.o.form } else { .Unknown }, r.o.reverse, r.o.strip, r.o.file is .Some(_) || r.o.posix)
+        if h.cut { r.t.say("patch unexpectedly ends in middle of line\n") }
+        if h.form is .Unknown {
+            if first && r.t.verbose { r.t.say("Hmm...  I can't seem to find a patch in there anywhere.\n") }
+            if first { fail r.t.fatal("Only garbage was found in the patch input.") }
+            if r.t.verbose && h.to > h.from { r.t.say("Hmm...  Ignoring the trailing garbage.\n") }
+            break
+        }
+        if r.t.verbose { r.t.say("Hmm...") }
+        if r.o.binary { p.strip_cr = false }
+        if h.form is .Ed { fail r.t.fatal("ed scripts are not supported") }
+        r.one(mut p, mut h, first)?
+        first = false
+        continue()
+    }
+    r.write_out()?
+    if r.t.verbose { r.t.say("done\n") }
+    r.settle()?
+}
+
+/// The text before a patch, for someone to tell what it is about.
+priv fn Run.introduce(mut r: Run, p: Input, h: Header) needs { Os } {
+    if h.to == h.from { return }
+    r.t.say("The text leading up to this was:\n--------------------------\n")
+    let at = h.from
+    while at < h.to {
+        let e = std.bytes.find_byte(p.data, at, h.to, '\n')
+        if e < h.to { e += 1 }
+        r.t.say("|")
+        r.t.say(p.data[at..e])
+        at = e
+    }
+    r.t.say("--------------------------\n")
+}
+
+/// Whether the first hunk has no lines on a side, which may mean that there is no file there. A context hunk has to
+/// be read for that, and complains now if it's broken.
+priv fn Run.empty_sides(mut r: Run, mut p: Input, form: Form) -> [bool; 2] needs { Os } fails { Stop } {
+    let (at, number) = (p.at, p.line)
+    let sides: [bool; 2] = [false, false]
+    if form is .Unified {
+        let s: Vec<u8> = []
+        if p.next(mut s) && std.bytes.starts_with(s, "@@ -") {
+            sides = [std.bytes.find(s, 0, s.len(), "-0,0 ") < s.len(), std.bytes.find(s, 0, s.len(), "+0,0 ") < s.len()]
+        }
+    } else if form is .Context {
+        if p.hunk(form, mut r.t)? is .Some(h) { sides = [h.old.len() == 0 && h.old_at == 0, h.new.len() == 0 && h.new_at == 0] }
+    }
+    p.at = at
+    p.line = number
+    sides
+}
+
+priv fn parts(name: [u8]) -> u64 {
+    let n: u64 = 0
+    for i in 0..name.len() { if name[i] == '/' && (i == 0 || name[i - 1] != '/') { n += 1 } }
+    n
+}
+
+/// The best of several names: fewest parts, then the shortest last part, then the shortest, then the first.
+priv fn best(names: Vec<Vec<u8>>, use: Vec<bool>) -> Option<u64> {
+    let top: Option<u64> = .None
+    for i in 0..names.len() {
+        if !use[i] { continue }
+        let .Some(k) = top else { top = .Some(i); continue }
+        let (a, b) = (names[i].view_of(), names[k].view_of())
+        let (x, y) = (parts(a), parts(b))
+        let (u, v) = (a.len() - last_slash(a), b.len() - last_slash(b))
+        if x < y || (x == y && (u < v || (u == v && a.len() < b.len()))) { top = .Some(i) }
+    }
+    top
+}
+
+/// How many folders are missing on the way to `name`.
+priv fn missing_folders(name: [u8]) -> u64 needs { Os } {
+    let n = parts(name)
+    let at: u64 = 0
+    while at < name.len() {
+        let e = std.bytes.find_byte(name, at, name.len(), '/')
+        if e == name.len() { break }
+        let there = try { look(name[..e], true, true)?.there } catch { std.os.Errno { .. } => false }
+        if !there { return n }
+        n -= 1
+        while e < name.len() && name[e] == '/' { e += 1 }
+        at = e
+    }
+    0
+}
+
+fn Run.look_at(r: Run, name: [u8], guarded: bool) -> Seen needs { Os } {
+    try { look(name, guarded, r.o.follow)? } catch { std.os.Errno { .. } => Seen.nothing() }
+}
+
+/// Finds the file by the names in the patch.
+priv fn Run.choose(r: Run, h: Header, mut j: Job) needs { Os } {
+    j.found = true
+    if r.o.file is .Some(f) {
+        j.input = f.clone()
+        j.seen = r.look_at(j.input, false)
+        return
+    }
+    j.guarded = true
+    let names: Vec<Vec<u8>> = []
+    let sides: Vec<u64> = []
+    let none = h.names[OLD].path is .None && h.names[NEW].path is .None
+    // In the order of the patch, whichever way it is applied.
+    for k in 0..3 {
+        let side: u64 = if k == INDEX || !r.o.reverse { k } else { 1 - k }
+        if side == INDEX && !none && !r.o.posix { continue }
+        if h.names[side].path is .Some(n) && is_safe(n) { names.push(n.clone()); sides.push(side) }
+    }
+    let there: Vec<bool> = []
+    let seen: Vec<Seen> = []
+    let any = false
+    for n in names {
+        let s = r.look_at(n, true)
+        // A file that a waiting patch takes away is gone for those that follow.
+        for w in r.queue { if w.data is .None && is(w.path, n) { s = Seen.nothing() } }
+        there.push(s.there)
+        seen.push(s)
+        if s.there { any = true }
+    }
+    if any {
+        let pick: Option<u64> = .None
+        if r.o.posix { for i in 0..there.len() { if there[i] && pick is .None { pick = .Some(i) } } } else { pick = best(names, there) }
+        if pick is .Some(i) { j.input = names[i].clone(); j.seen = seen[i]; return }
+    }
+    let creates = h.gone[OLD] != 0 || j.empty[OLD]
+    if (creates || h.gone[NEW] == 2 || j.empty[NEW]) && names.len() > 0 && !r.o.posix {
+        let least = std.u64.MAX
+        let costs: Vec<u64> = []
+        for n in names { let c = missing_folders(n); costs.push(c); if c < least { least = c } }
+        let use: Vec<bool> = []
+        for c in costs { use.push(c == least) }
+        if best(names, use) is .Some(i) { j.input = names[i].clone(); return }
+    }
+    j.found = false
+}
+
+/// Asks which file it is when none was found.
+priv fn Run.inquire(mut r: Run, p: Input, h: Header, mut j: Job) needs { Os } {
+    j.guarded = true
+    r.t.tell(std.bytes.of_str("can't find file to patch at input line ${h.shown}\n"))
+    if !(h.form is .Normal) { r.t.tell(if r.o.strip is .None { "Perhaps you should have used the -p or --strip option?\n" } else { "Perhaps you used the wrong -p or --strip option?\n" }) }
+    r.introduce(p, h)
+    if r.o.force || r.o.batch {
+        r.t.say("No file to patch.  Skipping patch.\n")
+        j.skip = true
+        j.named = false
+        return
+    }
+    loop () {
+        let answer = r.t.ask("File to patch: ")
+        if answer.len() > 0 {
+            let s = r.look_at(answer, false)
+            if s.there {
+                j.input = move answer
+                j.guarded = false
+                j.seen = s
+                return
+            }
+            let m = answer.clone()
+            m.push_str(": No such file or directory\n")
+            r.t.say(m)
+        }
+        let skip = r.t.ask("Skip this patch? [y] ")
+        if skip.len() == 0 || skip[0] != 'n' {
+            r.t.tell("Skipping patch.\n")
+            j.skip = true
+            j.named = false
+            return
+        }
+        continue()
+    }
+}
+
+/// What to do with a patch that looks as if it went the other way. True to turn it around.
+fn Run.turn_around(mut r: Run, mut j: Job, what: [u8]) -> bool needs { Os } {
+    if !(r.t.silent && r.o.force && !r.o.forward) { r.t.say(what) }
+    j.judged = true
+    let back = j.reverse
+    if r.o.forward {
+        r.t.say("  Skipping patch.\n")
+        j.skip = true
+        return false
+    }
+    if r.o.force { r.t.tell("  Applying it anyway.\n"); return false }
+    if r.o.batch {
+        r.t.say(if back { "  Ignoring -R.\n" } else { "  Assuming -R.\n" })
+        return true
+    }
+    let answer = r.t.ask(if back { "  Ignore -R? [n] " } else { "  Assume -R? [n] " })
+    if answer.len() > 0 && answer[0] == 'y' { return true }
+    answer = r.t.ask("Apply anyway? [n] ")
+    if answer.len() == 0 || answer[0] != 'y' {
+        r.t.tell("Skipping patch.\n")
+        j.skip = true
+    }
+    false
+}
+
+/// The name on a side, empty for none.
+fn Header.path(h: Header, side: u64) -> Vec<u8> { if h.names[side].path is .Some(n) { n.clone() } else { [] } }
+
+priv fn holds_word(data: [u8], word: [u8]) -> bool {
+    let at: u64 = 0
+    while at < data.len() {
+        let e = std.bytes.find(data, at, data.len(), word)
+        if e == data.len() { return false }
+        let gap: str = " \t\n\r"
+        let before = e == 0 || std.bytes.find_byte(gap, 0, 4, data[e - 1]) < 4
+        let end = e + word.len()
+        if before && (end == data.len() || std.bytes.find_byte(gap, 0, 4, data[end]) < 4) { return true }
+        at = e + 1
+    }
+    false
+}
+
+fn Run.named(r: Run, before: str, name: [u8], after: str) -> Vec<u8> {
+    let m: Vec<u8> = std.bytes.of_str(before)
+    m.push_bytes(r.t.quote(name))
+    m.push_str(after)
+    m
+}
+
+/// Works through one patch. `p` stands before its first hunk, and behind its last one afterwards.
+priv fn Run.one(mut r: Run, mut p: Input, mut h: Header, first: bool) needs { Os } fails { Stop } {
+    let j = Job { seen: Seen.nothing(), reverse: r.o.reverse }
+    let moves = h.rename || h.copy
+    let done = false
+    j.empty = r.empty_sides(mut p, h.form)?
+    if j.reverse { j.empty = [j.empty[1], j.empty[0]] }
+    if r.o.file is .None && h.names[NEW].path is .Some(n) && !is_safe(n) {
+        // Where a file would be made.
+        let from = h.names[OLD].path
+        let mine = if from is .Some(a) { moves && is_safe(a) } else { h.gone[OLD] == 2 }
+        if mine { r.t.say(r.named("Ignoring potentially dangerous file name ", n, "\n")) }
+    }
+    r.choose(h, mut j)
+    // Two edits of one file follow each other, but what moves or is copied is the file as it was.
+    if j.found && (!moves || is(j.input, h.path(NEW))) && r.waits_for(j) {
+        r.write_out()?
+        r.choose(h, mut j)
+    }
+    j.output = j.input.clone()
+    if moves && j.found {
+        let new = h.path(NEW)
+        if r.o.file is .None && (!is_safe(new) || !is_safe(h.path(OLD))) { j.found = false }
+        else if !is(j.input, new) { j.output = move new } else { done = true }
+    }
+    if moves && j.found {
+    } else if moves && !j.empty[OLD] {
+        r.t.say(if h.rename { "Cannot rename file without two valid file names\n" } else { "Cannot copy file without two valid file names\n" })
+        j.skip = true
+        j.save = false
+        r.status = 1
+    }
+    let to_file = r.o.output is .Some(_)
+    let created = h.gone[OLD] == 2
+    // The strict rules know no files that aren't there from the look of a unified diff.
+    if !j.skip && j.found && !(r.o.posix && (h.form is .Unified || !j.empty[NEW] || !j.seen.there)) {
+        let turned = false
+        let leaves_none = j.empty[NEW]
+        let begin: str = if j.reverse { "The next patch, when reversed, would " } else { "The next patch would " }
+        if moves && !(j.seen.there && j.seen.size() == 0 && leaves_none) {}
+        else if h.gone[OLD] == 2 && j.seen.there && j.seen.size() > 0 && !r.o.posix {
+            turned = r.turn_around(mut j, r.named("${begin}create the file ", j.input, ",\nwhich already exists!"))
+        } else if !j.seen.there && (h.gone[NEW] == 2 || leaves_none) {
+            turned = r.turn_around(mut j, r.named("${begin}delete the file ", j.input, ",\nwhich does not exist!"))
+        } else if j.seen.there && j.seen.size() == 0 && (leaves_none || h.gone[NEW] == 2) && !h.hollow[OLD] {
+            turned = r.turn_around(mut j, r.named("${begin}empty out the file ", j.input, ",\nwhich is already empty!"))
+        }
+        if turned { h.turn(); j.reverse = !j.reverse }
+        if j.skip { j.save = false; r.status = 1 }
+    }
+    if !j.skip {
+        if r.t.verbose {
+            r.t.say(if first { "  Looks like " } else { "  The next patch looks like " })
+            r.t.say(match h.form { .Context => if h.bare { "a context diff" } else { "a new-style context diff" }, .Normal => "a normal diff", .Ed => "an ed script", _ => "a unified diff" })
+            r.t.say(" to me...\n")
+        }
+        if h.indent > 0 { r.t.tell(std.bytes.of_str("(Patch is indented ${h.indent} space${if h.indent == 1 { "" } else { "s" }}.)\n")) }
+        if h.strip_cr && !r.o.binary { r.t.tell("(Stripping trailing CRs from patch; use --binary to disable.)\n") }
+        if !j.found { r.inquire(p, h, mut j); j.output = j.input.clone(); if j.skip { r.status = 1 } }
+        else if r.t.verbose { r.introduce(p, h) }
+    }
+    if h.binary && !j.skip {
+        r.t.say(r.named("File ", j.output, ": git binary diffs are not supported.\n"))
+        r.status = 1
+        return
+    }
+    if j.found && !j.skip && j.guarded && r.o.output is .None && !r.look_at(j.output, true).there && r.leads_out(j.output) {
+        r.t.say(r.named("Invalid file name ", j.output, " -- skipping patch\n"))
+        j.skip = true
+        j.save = false
+        j.quiet = true
+        r.status = 1
+    }
+    let link = (if h.modes[OLD] != 0 { h.modes[OLD] } else { h.modes[NEW] }) >> 12 == 10
+    let sort = j.seen.sort()
+    if !j.skip && j.seen.there && !(if link { sort is .Link } else { sort is .Regular }) {
+        r.t.say(r.named("File ", j.input, if link { " is not a symbolic link -- refusing to patch\n" } else { " is not a regular file -- refusing to patch\n" }))
+        j.skip = true
+        r.status = 1
+    }
+    if j.named && sort is .Regular && !(r.o.read_only is .Ignore) && r.is_read_only(j) {
+        let refuse = r.o.read_only is .Fail
+        r.t.say(r.named("File ", j.input, if refuse { " is read-only; refusing to patch\n" } else { " is read-only; trying to patch anyway\n" }))
+        if refuse { j.skip = true; r.status = 1 }
+    }
+    let data: Vec<u8> = []
+    if !j.skip && j.seen.there {
+        data = try { contents(j.input, j.guarded, j.seen, r.o.follow)? } catch {
+            std.os.Errno { code } => { fail r.t.fatal_file("Can't open file", j.input, code) }
+        }
+        if h.prereq.len() > 0 { r.check_version(data, h.prereq)? }
+    }
+    if !j.skip {
+        let m: Vec<u8> = std.bytes.of_str(if r.o.dry { "checking " } else { "patching " })
+        m.push_str(if link { "symbolic link " } else { "file " })
+        m.push_bytes(r.t.quote(r.o.output ?? j.output.clone()))
+        if moves && (to_file || h.rename || !done) {
+            let how = if h.copy { " (copied from " } else if done && !to_file { " (already renamed from " } else { " (renamed from " }
+            m.push_bytes(r.worded(how, if done && !to_file { h.path(OLD) } else { j.input }, ")"))
+        } else if to_file { m.push_bytes(r.worded(" (read from ", j.input, ")")) }
+        m.push('\n')
+        r.t.tell(m)
+        if r.t.verbose && !link { r.t.say("Using Plan A...\n") }
+    }
+    r.hunks(mut p, mut h, mut j, Body.of(move data), moves, done, link)?
+}
+
+/// Whether a link on the way to a file that isn't there leads out of the folder.
+priv fn Run.leads_out(r: Run, name: [u8]) -> bool needs { Os } {
+    let code = try { locate(name, true, false)?.leave(); 0 } catch { std.os.Errno { code } => code }
+    code == 18 || code == 40 || code == 20
+}
+
+/// Whether an earlier patch of this run has yet to write the file this one reads.
+priv fn Run.waits_for(r: Run, j: Job) -> bool {
+    for w in r.queue { if w.from.same(j.seen) || (j.seen.there && is(w.path, j.input) && w.data is .Some(_)) { return true } }
+    false
+}
+
+fn Run.is_read_only(r: Run, j: Job) -> bool needs { Os } {
+    try {
+        let p = locate(j.input, j.guarded, false)?
+        let no = try { Os.access(p.dir, p.leaf, 2, 0x200)?; false } catch { std.os.Errno { .. } => true }
+        p.leave()
+        no
+    } catch { std.os.Errno { .. } => false }
+}
+
+priv fn Run.check_version(mut r: Run, data: [u8], word: [u8]) needs { Os } fails { Stop } {
+    if holds_word(data, word) {
+        if r.t.verbose { r.t.say(r.worded("Good.  This file appears to be the ", word, " version.\n")) }
+        return
+    }
+    if r.o.force {
+        r.t.tell(r.worded("Warning: this file doesn't appear to be the ", word, " version -- patching anyway.\n"))
+        return
+    }
+    if r.o.batch { fail r.t.fatal(r.worded("This file doesn't appear to be the ", word, " version -- aborting.")) }
+    let answer = r.t.ask(r.worded("This file doesn't appear to be the ", word, " version -- patch anyway? [n] "))
+    if answer.len() == 0 || answer[0] != 'y' { fail r.t.fatal("aborted") }
+}
+
+priv fn Run.worded(r: Run, before: str, word: [u8], after: str) -> Vec<u8> {
+    let m: Vec<u8> = std.bytes.of_str(before)
+    m.push_bytes(word)
+    m.push_str(after)
+    m
+}
+
+/// Whether file and patch end their lines in different ways, by the lines where it should go.
+fn other_endings(b: Body, h: Hunk, near: i64) -> bool {
+    if b.lines() == 0 || h.old.len() == 0 { return false }
+    ends_cr(b.line(std.num.max(1, std.num.min(near, b.lines())))) != ends_cr(h.line(h.old[0]))
+}
+
+priv fn ends_cr(s: [u8]) -> bool { s.len() >= 2 && s[s.len() - 2] == '\r' && s[s.len() - 1] == '\n' }

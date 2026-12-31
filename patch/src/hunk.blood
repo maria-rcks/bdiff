@@ -1,0 +1,339 @@
+/// One hunk, whatever kind of diff it came from.
+namespace bpatch
+
+/// A line of a hunk: ' ' for one on both sides, '-' for one of the old, '+' for one of the new. Its text is
+/// `text[from..to]`, with the line feed if it has one.
+@derive(Copy)
+pub struct Row { kind: u8, from: u64, to: u64 }
+
+pub struct Hunk {
+    text: Vec<u8> = []
+    old: Vec<Row> = []
+    new: Vec<Row> = []
+    /// The first line on each side; with no lines, the one it goes behind.
+    old_at: u64 = 0
+    new_at: u64 = 0
+    /// What the header has behind its numbers.
+    label: Vec<u8> = []
+    /// Whether the ranges of a context hunk lost their last stars to a carriage return.
+    short: bool = false
+}
+
+pub fn Hunk.line(h: Hunk, r: Row) -> [u8] { h.text[r.from..r.to] }
+
+pub fn Hunk.turn(mut h: Hunk) {
+    let old = std.mem.take(mut h.old)
+    let new = std.mem.take(mut h.new)
+    for r in new { h.old.push(Row { kind: if r.kind == '+' { '-' } else { r.kind }, ..r }) }
+    for r in old { h.new.push(Row { kind: if r.kind == '-' { '+' } else { r.kind }, ..r }) }
+    let at = h.old_at
+    h.old_at = h.new_at
+    h.new_at = at
+}
+
+/// How many lines at the beginning, or at the end, are on both sides.
+pub fn Hunk.lead(h: Hunk) -> u64 {
+    let n: u64 = 0
+    while n < h.old.len() && n < h.new.len() && h.old[n].kind == ' ' && h.new[n].kind == ' ' { n += 1 }
+    n
+}
+pub fn Hunk.tail(h: Hunk) -> u64 {
+    let n: u64 = 0
+    while n < h.old.len() && n < h.new.len() && h.old[h.old.len() - 1 - n].kind == ' ' && h.new[h.new.len() - 1 - n].kind == ' ' { n += 1 }
+    n
+}
+
+/// Where the first old line is expected: behind the line named when there is none.
+pub fn Hunk.first(h: Hunk) -> i64 { if h.old.len() == 0 { h.old_at.to_i64() + 1 } else { h.old_at.to_i64() } }
+pub fn Hunk.first_new(h: Hunk) -> i64 { if h.new.len() == 0 { h.new_at.to_i64() + 1 } else { h.new_at.to_i64() } }
+
+priv fn Hunk.keep(mut h: Hunk, s: [u8]) -> Row {
+    let from = h.text.len()
+    h.text.push_bytes(s)
+    Row { kind: ' ', from, to: h.text.len() }
+}
+
+/// Drops the line feed of the last line of a side, or of both when they share it.
+priv fn chop(mut h: Hunk, old: bool, new: bool) {
+    if old && h.old.len() > 0 { let k = h.old.len() - 1; h.old[k] = h.unended(h.old[k]) }
+    if new && h.new.len() > 0 { let k = h.new.len() - 1; h.new[k] = h.unended(h.new[k]) }
+}
+
+priv fn Hunk.unended(h: Hunk, r: Row) -> Row {
+    if r.to > r.from && h.text[r.to - 1] == '\n' { Row { to: r.to - 1, ..r } } else { r }
+}
+
+priv fn malformed(mut t: Talk, line: u64, text: [u8]) -> Stop needs { Os } {
+    let m: Vec<u8> = std.bytes.of_str("malformed patch at line $line: ")
+    m.push_bytes(text)
+    t.fatal(m)
+}
+
+priv fn read_count(s: [u8], mut at: u64) -> Option<u64> {
+    let start = at
+    let n: u64 = 0
+    while at < s.len() && s[at] >= '0' && s[at] <= '9' {
+        if n > 100000000000000000 { return .None }
+        n = n * 10 + (s[at] - '0').to_u64()
+        at += 1
+    }
+    if at == start { .None } else { .Some(n) }
+}
+
+/// `N` or `N,M`
+priv fn read_range(s: [u8], mut at: u64) -> Option<(u64, Option<u64>)> {
+    let .Some(first) = read_count(s, mut at) else { return .None }
+    if at >= s.len() || s[at] != ',' { return .Some((first, .None)) }
+    at += 1
+    let .Some(second) = read_count(s, mut at) else { return .None }
+    .Some((first, .Some(second)))
+}
+
+/// The next hunk of the patch at hand, or none.
+pub fn Input.hunk(mut p: Input, form: Form, mut t: Talk) -> Option<Hunk> needs { Os } fails { Stop } {
+    match form {
+        .Unified => p.unified(mut t)?,
+        .Context => p.context(mut t)?,
+        .Normal => p.normal(mut t)?,
+        _ => .None,
+    }
+}
+
+/// A line of a hunk. One without an end counts as lost, and up to three blank ones at the very end may have been
+/// lost on the way: `left` more are needed.
+priv fn Input.row(mut p: Input, mut line: Vec<u8>, mut filled: bool, left: u64, mut t: Talk) needs { Os } fails { Stop } {
+    let number = p.line
+    if p.next(mut line) {
+        if !p.cut_short() { return }
+        t.say("patch unexpectedly ends in middle of line\n")
+        p.line = number
+    }
+    if !filled && left > 3 { fail t.fatal("unexpected end of file in patch") }
+    filled = true
+    line.clear()
+    line.push_bytes(" \n")
+}
+
+priv fn Input.marker(mut p: Input, mut line: Vec<u8>) -> bool {
+    // Nobody indents it with the rest.
+    if p.indent > 0 { return false }
+    let (at, number) = (p.at, p.line)
+    if p.next(mut line) && line.len() > 0 && line[0] == '\\' {
+        // It doesn't count as a line.
+        p.line = number
+        return true
+    }
+    p.at = at
+    p.line = number
+    false
+}
+
+priv fn Input.unified(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fails { Stop } {
+    let line: Vec<u8> = []
+    let (back, back_line) = (p.at, p.line)
+    if !p.next(mut line) { return .None }
+    if !std.bytes.starts_with(line, "@@ -") { p.at = back; p.line = back_line; return .None }
+    let h = Hunk {}
+    let at: u64 = 4
+    let .Some(a) = read_range(line, mut at) else { fail malformed(mut t, back_line, line) }
+    if at < line.len() && line[at] == ' ' { at += 1 }
+    if at >= line.len() || line[at] != '+' { fail malformed(mut t, back_line, line) }
+    at += 1
+    let .Some(b) = read_range(line, mut at) else { fail malformed(mut t, back_line, line) }
+    if at < line.len() && line[at] == ' ' { at += 1 }
+    if at >= line.len() || line[at] != '@' { fail malformed(mut t, back_line, line) }
+    at += 1
+    if at + 1 < line.len() && line[at] == '@' && line[at + 1] == ' ' {
+        let end = line.len()
+        while end > at + 1 && line[end - 1] == '\n' { end -= 1 }
+        h.label = line[at + 1..end].to_vec()
+    }
+    h.old_at = a.0
+    h.new_at = b.0
+    let old = a.1 ?? 1
+    let new = b.1 ?? 1
+    let filled = false
+    let last: Vec<u8> = line.clone()
+    while h.old.len() < old || h.new.len() < new {
+        let number = p.line
+        p.row(mut line, mut filled, std.num.max(old - h.old.len(), new - h.new.len()), mut t)?
+        if filled { number = p.line - 1 }
+        let c = line[0]
+        // Mailers eat the blank of an empty line, and turn one before a tab into nothing.
+        if c == '\t' || c == '\n' {
+            let r = h.keep(line)
+            h.old.push(r)
+            h.new.push(r)
+        } else if c == ' ' || c == '=' {
+            let r = h.keep(line[1..])
+            h.old.push(r)
+            h.new.push(r)
+        } else if c == '-' {
+            let r = h.keep(line[1..])
+            h.old.push(Row { kind: '-', ..r })
+        } else if c == '+' {
+            let r = h.keep(line[1..])
+            h.new.push(Row { kind: '+', ..r })
+        } else { fail malformed(mut t, number, line) }
+        if h.old.len() > old || h.new.len() > new { fail malformed(mut t, number, line) }
+        last = line.clone()
+        let at_marker = p.line
+        if p.marker(mut line) {
+            // It can only stand behind the last line of a side.
+            if (c != '+' && h.old.len() < old) || (c != '-' && h.new.len() < new) { fail malformed(mut t, at_marker, line) }
+            chop(mut h, c != '+', c != '-')
+        }
+    }
+    // One without a change isn't a hunk.
+    if h.lead() == h.old.len() && h.lead() == h.new.len() { fail malformed(mut t, p.line - 1, last) }
+    .Some(move h)
+}
+
+/// The next line, unless it is cut off.
+priv fn Input.whole(mut p: Input, mut line: Vec<u8>, mut t: Talk) -> bool needs { Os } {
+    if !p.next(mut line) { return false }
+    if !p.cut_short() { return true }
+    t.say("patch unexpectedly ends in middle of line\n")
+    false
+}
+
+priv fn Input.normal(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fails { Stop } {
+    let line: Vec<u8> = []
+    let (back, back_line) = (p.at, p.line)
+    if !p.next(mut line) { return .None }
+    let h = Hunk {}
+    let at: u64 = 0
+    let good = false
+    let a: (u64, Option<u64>) = (0, .None)
+    let b: (u64, Option<u64>) = (0, .None)
+    let c: u8 = 0
+    if read_range(line, mut at) is .Some(x) && at < line.len() {
+        a = x
+        c = line[at]
+        at += 1
+        if (c == 'a' || c == 'c' || c == 'd') && read_range(line, mut at) is .Some(y) { b = y; good = true }
+    }
+    if !good { p.at = back; p.line = back_line; return .None }
+    let old: u64 = if c == 'a' { 0 } else { span(a, back_line, line, mut t)? }
+    let new: u64 = if c == 'd' { 0 } else { span(b, back_line, line, mut t)? }
+    h.old_at = a.0
+    h.new_at = b.0
+    for side in 0..2 {
+        let many = if side == 0 { old } else { new }
+        if side == 1 && c == 'c' {
+            let number = p.line
+            if !p.whole(mut line, mut t) { fail t.fatal(std.bytes.of_str("unexpected end of file in patch at line ${number - 1}")) }
+            if line[0] != '-' { fail t.fatal(std.bytes.of_str("'---' expected at line $number of patch")) }
+        }
+        for _ in 0..many {
+            let number = p.line
+            if !p.whole(mut line, mut t) { fail t.fatal(std.bytes.of_str("unexpected end of file in patch at line ${number - 1}")) }
+            let sign: u8 = if side == 0 { '<' } else { '>' }
+            if line[0] != sign || (line[1] != ' ' && line[1] != '\t') {
+                fail t.fatal(std.bytes.of_str(if side == 0 { "'<' followed by space or tab expected at line $number of patch" } else { "'>' followed by space or tab expected at line $number of patch" }))
+            }
+            let r = h.keep(line[2..])
+            if side == 0 { h.old.push(Row { kind: '-', ..r }) } else { h.new.push(Row { kind: '+', ..r }) }
+        }
+        if many > 0 && p.marker(mut line) { chop(mut h, side == 0, side == 1) }
+    }
+    .Some(move h)
+}
+
+priv fn span(r: (u64, Option<u64>), number: u64, line: [u8], mut t: Talk) -> u64 needs { Os } fails { Stop } {
+    let last = r.1 ?? r.0
+    if last < r.0 { fail malformed(mut t, number, line) }
+    last - r.0 + 1
+}
+
+/// `*** 1,5 ****` or `--- 1,5 ----`: the first line and how many. `0` is none.
+priv fn context_range(line: [u8], sign: u8) -> Option<(u64, u64)> {
+    if line.len() < 5 || line[0] != sign || line[1] != sign || line[2] != sign || line[3] != ' ' { return .None }
+    let at: u64 = 4
+    let .Some(r) = read_range(line, mut at) else { return .None }
+    let last = r.1 ?? r.0
+    if last < r.0 { return .None }
+    .Some((r.0, if r.0 == 0 && last == 0 { 0 } else { last - r.0 + 1 }))
+}
+
+/// Both halves show the lines they share, or one half is left out when it has no changes.
+priv fn Input.context(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fails { Stop } {
+    let line: Vec<u8> = []
+    let (back, back_line) = (p.at, p.line)
+    if !p.next(mut line) { return .None }
+    if !std.bytes.starts_with(line, "***************") { p.at = back; p.line = back_line; return .None }
+    let h = Hunk {}
+    let end = line.len()
+    while end > 15 && line[end - 1] == '\n' { end -= 1 }
+    if end > 15 && line[end - 1] == '\r' { end -= 1 }
+    h.label = line[15..end].to_vec()
+    let number = p.line
+    if !p.next(mut line) { p.at = back; p.line = back_line; return .None }
+    let .Some(found) = context_range(line, '*') else { p.at = back; p.line = back_line; return .None }
+    let a = found
+    h.short = p.at >= 2 && p.data[p.at - 2] == '\r'
+    let old: Vec<Row> = []
+    let new: Vec<Row> = []
+    let b: Option<(u64, u64)> = .None
+    // The old half runs up to the line that begins the new one.
+    while old.len() <= a.1 {
+        number = p.line
+        if !p.whole(mut line, mut t) { fail t.fatal(std.bytes.of_str("unexpected end of file in patch")) }
+        if context_range(line, '-') is .Some(x) && (old.len() == a.1 || old.len() == 0) { b = .Some(x); break }
+        if old.len() == a.1 { fail malformed(mut t, number, line) }
+        old.push(p.context_row(mut h, line, '-', number, mut t)?)
+        if p.marker(mut line) { let k = old.len() - 1; old[k] = h.unended(old[k]) }
+    }
+    let .Some(n) = b else { fail malformed(mut t, number, line) }
+    let shared: u64 = 0
+    for r in old { if r.kind == ' ' { shared += 1 } }
+    while new.len() < n.1 {
+        let (at, before) = (p.at, p.line)
+        let got = p.whole(mut line, mut t)
+        if new.len() == 0 && (!got || !begins_row(line, '+') || line[0] == '\n' && shared == n.1) { p.at = at; p.line = before; break }
+        if !got {
+            if n.1 - new.len() > 3 { fail t.fatal("unexpected end of file in patch") }
+            while new.len() < n.1 { new.push(h.keep("\n")) }
+            break
+        }
+        new.push(p.context_row(mut h, line, '+', before, mut t)?)
+        if p.marker(mut line) { let k = new.len() - 1; new[k] = h.unended(new[k]) }
+    }
+    if new.len() == 0 && n.1 > 0 || old.len() == 0 && a.1 > 0 { h.short = false }
+    // The shared lines of the half that is there stand for the other.
+    let none = old.len() == 0 && a.1 == 1
+    for r in new { if r.kind == ' ' { none = false } }
+    // `*** 5 ****` is one line, or none behind the fifth.
+    if none { a.1 = 0 }
+    if old.len() == 0 && a.1 > 0 { for r in new { if r.kind == ' ' { old.push(r) } } }
+    if new.len() == 0 && n.1 > 0 { for r in old { if r.kind == ' ' { new.push(r) } } }
+    if old.len() != a.1 || new.len() != n.1 { fail t.fatal(std.bytes.of_str("replacement text or line numbers mangled in hunk at line ${back_line + 1}")) }
+    // Shared lines have to come in the same order on both sides.
+    let i: u64 = 0
+    let j: u64 = 0
+    loop () {
+        while i < old.len() && old[i].kind != ' ' { i += 1 }
+        while j < new.len() && new[j].kind != ' ' { j += 1 }
+        if i == old.len() || j == new.len() { break }
+        i += 1
+        j += 1
+        continue()
+    }
+    if i != old.len() || j != new.len() { fail t.fatal(std.bytes.of_str("context mangled in hunk at line $back_line")) }
+    h.old = move old
+    h.new = move new
+    h.old_at = a.0
+    h.new_at = n.0
+    .Some(move h)
+}
+
+priv fn begins_row(line: [u8], sign: u8) -> bool {
+    line.len() > 0 && (line[0] == '\n' || line[0] == '\t' || (line.len() > 1 && (line[0] == ' ' || (line[0] == sign || line[0] == '!') && (line[1] == ' ' || line[1] == '\t'))))
+}
+
+priv fn Input.context_row(p: Input, mut h: Hunk, line: [u8], sign: u8, number: u64, mut t: Talk) -> Row needs { Os } fails { Stop } {
+    if !begins_row(line, sign) { fail malformed(mut t, number, line) }
+    if line[0] == '\n' || line[0] == '\t' { return h.keep(line) }
+    let r = h.keep(if line.len() > 1 && line[1] != ' ' && line[1] != '\t' { line[1..] } else { line[2..] })
+    Row { kind: if line[0] == ' ' { ' ' } else { sign }, ..r }
+}

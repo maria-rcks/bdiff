@@ -9,7 +9,8 @@ Everything that was read to write bdiff, and what for. No source of GNU diffutil
 | E. Myers, "An O(ND) Difference Algorithm and Its Variations", 1986 | the comparison |
 | The manual of GNU diffutils, and `diff --help` | the options |
 | The output of GNU diff 3.10 as Debian 13 ships it, on made-up files and on public histories | everything else: which edit is picked, all formats, messages and exit codes. [docs/choices.md](docs/choices.md) has the experiments |
-| GNU diff 3.10 unified diffs and the results of running GNU patch 2.8 on temporary files | Checking the independent single-file patch command |
+| The manual page of GNU patch 2.7.6 and its `--help`, and the results of running Debian 12's 2.7.6-7 on made-up files | `patch`: which file is meant, where a hunk goes, messages, backups, rejects and exit codes |
+| The names of the files in GNU patch's source package, which was unpacked for its manual page | nothing |
 | Blood 0.0.19 and 0.0.20 (MIT): `docs/guide`, `skills/blood/SKILL.md` and its references, signatures in `std`, single functions in `std/os/fd.blood`, `std/bytes/ops.blood`, `std/sys/fs/stat.blood`, `std/vec.blood` and `std/hash_fast.blood`, lines of `pkg/jni` and `pkg/pty`, and in `std/rt/buf.blood` and `std/rt/arena.blood` how the runtime starts | using the language, and skipping its start-up checks |
 | `src/original.blood` of burl (MIT, same owner) | how to declare `execv`, in an earlier version |
 | Notes of the same owner on how small programs start quickly | the build and `src/memory.c`, which was written from them without the code they mention |
@@ -25,4 +26,4 @@ Everything that was read to write bdiff, and what for. No source of GNU diffutil
 
 ## What can't be excluded
 
-bdiff was written by an AI model. Such a model has met GNU diff in its training, and the shape of some guesses in the experiments surely comes from there: that runs of changes slide, that frequent lines are treated apart, that a deep search is cut off. Each rule and each number was then measured on the program, as docs/choices.md describes, and nothing was copied from a source.
+bdiff was written by an AI model. Such a model has met GNU diff and GNU patch in its training, and the shape of some guesses in the experiments surely comes from there: that runs of changes slide, that frequent lines are treated apart, that a deep search is cut off. For `patch` it is the search for a hunk's place, outwards from where it should be, with less context at each step. Each rule and each number was then measured on the program, as docs/choices.md describes, and nothing was copied from a source.

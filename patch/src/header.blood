@@ -1,0 +1,521 @@
+/// Reads a patch file line by line, and what stands before the hunks of each patch in it.
+namespace bpatch
+
+pub struct Input {
+    data: Vec<u8>
+    at: u64 = 0
+    /// The number of the line at `at`.
+    line: u64 = 1
+    /// How far the patch at hand is indented, and whether its lines end in CR LF that aren't meant.
+    indent: u64 = 0
+    strip_cr: bool = false
+}
+
+/// The next line with its line feed, as the patch means it. False at the end.
+pub fn Input.next(mut p: Input, mut out: Vec<u8>) -> bool {
+    out.clear()
+    if p.at >= p.data.len() { return false }
+    let end = std.bytes.find_byte(p.data, p.at, p.data.len(), '\n')
+    let from = p.at
+    let column: u64 = 0
+    while from < end && column < p.indent && (p.data[from] == ' ' || p.data[from] == '\t' || p.data[from] == 'X') {
+        column = if p.data[from] == '\t' { (column / 8 + 1) * 8 } else { column + 1 }
+        from += 1
+    }
+    // Comments, where a patch is set apart from the text around it.
+    if p.indent > 0 && from < end && p.data[from] == '#' {
+        p.at = std.num.min(end + 1, p.data.len())
+        p.line += 1
+        return p.next(mut out)
+    }
+    let to = end
+    if p.strip_cr && end < p.data.len() && to > from && p.data[to - 1] == '\r' { to -= 1 }
+    out.push_bytes(p.data[from..to])
+    if end < p.data.len() { out.push('\n'); end += 1 }
+    p.at = end
+    p.line += 1
+    true
+}
+
+/// Whether the last line has no end, which only a marker may lack.
+pub fn Input.cut_short(p: Input) -> bool { p.at == p.data.len() && p.at > 0 && p.data[p.at - 1] != '\n' }
+
+pub const OLD: u64 = 0
+pub const NEW: u64 = 1
+pub const INDEX: u64 = 2
+
+pub struct Name { path: Option<Vec<u8>> = .None, stamp: Vec<u8> = [], time: Option<(i64, i64)> = .None, zoned: bool = false }
+
+pub struct Header {
+    form: Form = .Unknown
+    git: bool = false
+    binary: bool = false
+    /// Old, new and index, already stripped.
+    names: Vec<Name> = []
+    /// For each side 2 when it says there is no file, 1 when the file may just as well be empty.
+    gone: [u8; 2] = [0, 0]
+    modes: [i32; 2] = [0, 0]
+    /// Whether git says that the file is empty on a side.
+    hollow: [bool; 2] = [false, false]
+    rename: bool = false
+    copy: bool = false
+    prereq: Vec<u8> = []
+    /// Whether a carriage return hides the stars at the end of a context range.
+    bare: bool = false
+    /// Whether the patch ends without a line feed before any hunk.
+    cut: bool = false
+    /// The text up to the first hunk, and the line that one is on.
+    from: u64 = 0
+    to: u64 = 0
+    line: u64 = 0
+    /// The line to name when no file is found.
+    shown: u64 = 0
+    indent: u64 = 0
+    strip_cr: bool = false
+}
+
+priv fn digits(s: [u8], mut at: u64) -> bool {
+    let start = at
+    while at < s.len() && s[at] >= '0' && s[at] <= '9' { at += 1 }
+    at > start
+}
+
+/// `N[,M]c[N[,M]]`: 1 for a line of an ed script, 2 for one of a normal diff.
+priv fn command(s: [u8]) -> u8 {
+    let at: u64 = 0
+    if !digits(s, mut at) { return 0 }
+    if at < s.len() && s[at] == ',' { at += 1; if !digits(s, mut at) { return 0 } }
+    if at == s.len() { return 0 }
+    let c = s[at]
+    at += 1
+    if at == s.len() || s[at] == '\n' || s[at] == '\r' { return if c == 'a' || c == 'c' || c == 'd' || c == 'i' || c == 's' { 1 } else { 0 } }
+    if c != 'a' && c != 'c' && c != 'd' { return 0 }
+    if !digits(s, mut at) { return 0 }
+    if at < s.len() && s[at] == ',' { at += 1; if !digits(s, mut at) { return 0 } }
+    if at == s.len() || s[at] == '\n' || s[at] == '\r' || s[at] == ' ' { 2 } else { 0 }
+}
+
+priv fn blank(c: u8) -> bool { c == ' ' || (c >= '\t' && c <= '\r') }
+
+/// Goes over text up to the first hunk of the next patch, and says what it is. `.Unknown` when there is none.
+/// `known` when the file is named elsewhere: without a name, a diff that has none isn't taken for one.
+pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64>, known: bool) -> Header {
+    let h = Header { from: p.at }
+    h.names = [Name {}, Name {}, Name {}]
+    let line: Vec<u8> = []
+    let stars = false
+    let plain_old = false
+    let plain_new = false
+    let last_command: u8 = 0
+    let command_at: u64 = 0
+    let command_line: u64 = 0
+    let command_cr = false
+    let git_names: Vec<Vec<u8>> = []
+    let extended = false
+    let labelled = false
+    p.indent = 0
+    p.strip_cr = false
+    loop () {
+        let at = p.at
+        let number = p.line
+        // A last line without an end is no part of a patch yet.
+        if !p.next(mut line) || p.cut_short() {
+            h.to = p.at
+            h.line = p.line
+            h.shown = if number > 1 { number - 1 } else { 1 }
+            h.cut = p.cut_short() && p.at > h.from
+            if last_command == 1 && (wanted is .Unknown | .Ed) {
+                h.form = .Ed
+                h.to = command_at
+                h.line = command_line
+            } else if extended { h.form = .Unified }
+            break
+        }
+        let indent: u64 = 0
+        let k: u64 = 0
+        while k < line.len() && (line[k] == ' ' || line[k] == '\t' || line[k] == 'X') {
+            indent = if line[k] == '\t' { (indent / 8 + 1) * 8 } else { indent + 1 }
+            k += 1
+        }
+        let s = line[k..]
+        let cr = s.len() >= 2 && s[s.len() - 2] == '\r' && s[s.len() - 1] == '\n'
+        let now: u8 = if known || labelled { command(s) } else { 0 }
+        let found: Form = .Unknown
+        if last_command == 2 && (std.bytes.starts_with(s, "< ") || std.bytes.starts_with(s, "> ")) && (wanted is .Unknown | .Normal) {
+            h.form = .Normal
+            h.to = command_at
+            h.line = command_line
+            h.indent = indent
+            if command_cr { h.strip_cr = true }
+            break
+        }
+        if now == 1 && last_command != 1 || now == 2 { command_at = at; command_line = number; last_command = now; command_cr = cr }
+        if std.bytes.starts_with(s, "diff --git ") {
+            if extended || h.git && h.names[OLD].path is .Some(_) && h.names[NEW].path is .Some(_) && extended {
+                // An empty patch ends where the next one begins.
+                h.form = .Unified
+                h.to = at
+                h.line = number
+                break
+            }
+            // What came before belongs to nothing.
+            h.git = true
+            h.names = [Name {}, Name {}, Name {}]
+            h.gone = [0, 0]
+            h.modes = [0, 0]
+            h.hollow = [false, false]
+            h.rename = false
+            h.copy = false
+            git_names = split_git(s[11..])
+        } else if h.git && extension(s, mut h, mut extended) {}
+        else if std.bytes.starts_with(s, "*** ") && !stars_line(s) {
+            h.names[OLD] = name_of(s[4..], strip)
+            h.gone[OLD] = nothing(s[4..], h.names[OLD])
+            plain_old = true
+            labelled = true
+            if cr { h.strip_cr = true }
+        } else if std.bytes.starts_with(s, "+++ ") {
+            h.names[NEW] = name_of(s[4..], strip)
+            h.gone[NEW] = nothing(s[4..], h.names[NEW])
+            plain_new = true
+            labelled = true
+            if cr { h.strip_cr = true }
+        } else if std.bytes.starts_with(s, "--- ") && !(s.len() > 4 && s[4] >= '0' && s[4] <= '9' && dashes_end(s)) {
+            // The old name of a unified diff, or the new one of a context diff.
+            let side = if plain_old && stars_before(p.data, h.from, at) { NEW } else { OLD }
+            h.names[side] = name_of(s[4..], strip)
+            h.gone[side] = nothing(s[4..], h.names[side])
+            if side == NEW { plain_new = true }
+            labelled = true
+            if cr { h.strip_cr = true }
+        } else if std.bytes.starts_with(s, "Index:") {
+            h.names[INDEX] = whole_name(s[6..], strip)
+            if cr { h.strip_cr = true }
+            labelled = true
+        } else if std.bytes.starts_with(s, "Prereq:") {
+            let i: u64 = 7
+            while i < s.len() && blank(s[i]) { i += 1 }
+            let e = i
+            while e < s.len() && !blank(s[e]) { e += 1 }
+            h.prereq = s[i..e].to_vec()
+        } else if std.bytes.starts_with(s, "@@ -") && (wanted is .Unknown | .Unified) {
+            if known || labelled { found = .Unified }
+        } else if stars && std.bytes.starts_with(s, "*** ") && (wanted is .Unknown | .Context) {
+            found = .Context
+        }
+        if stars && std.bytes.starts_with(s, "*** ") && found is .Unknown && (wanted is .Unknown | .Context) && stars_line(s) { found = .Context }
+        if !(found is .Unknown) {
+            h.form = found
+            h.indent = indent
+            h.to = at
+            h.line = number
+            if found is .Context { h.to = p.before(at); h.line = number - 1; h.bare = cr }
+            break
+        }
+        stars = std.bytes.starts_with(s, "***************")
+        continue()
+    }
+    // Names from the first line of a git patch count where no others are given.
+    if h.shown == 0 { h.shown = h.line }
+    if h.git && git_names.len() == 2 {
+        for side in 0..2 {
+            if h.names[side].path is .None { h.names[side] = Name { path: stripped(git_names[side], strip) } }
+        }
+    }
+    p.at = h.to
+    p.line = h.line
+    p.indent = h.indent
+    p.strip_cr = h.strip_cr
+    if reverse { h.turn() }
+    h
+}
+
+/// The start of the line before the one at `at`.
+priv fn Input.before(p: Input, at: u64) -> u64 {
+    let i = if at > 0 { at - 1 } else { 0 }
+    while i > 0 && p.data[i - 1] != '\n' { i -= 1 }
+    i
+}
+
+/// Old for new.
+pub fn Header.turn(mut h: Header) {
+    let a = h.names[OLD].clone()
+    h.names[OLD] = h.names[NEW].clone()
+    h.names[NEW] = move a
+    h.gone = [h.gone[1], h.gone[0]]
+    h.modes = [h.modes[1], h.modes[0]]
+    h.hollow = [h.hollow[1], h.hollow[0]]
+}
+
+/// `*** 1,5 ****`, which is no name.
+priv fn stars_line(s: [u8]) -> bool {
+    let at: u64 = 4
+    if !digits(s, mut at) { return false }
+    if at < s.len() && s[at] == ',' { at += 1; if !digits(s, mut at) { return false } }
+    at == s.len() || s[at] == '\n' || s[at] == '\r' || std.bytes.starts_with(s[at..], " **")
+}
+
+/// `--- 1,5 ----`
+priv fn dashes_end(s: [u8]) -> bool {
+    let e = s.len()
+    while e > 0 && blank(s[e - 1]) { e -= 1 }
+    e >= 9 && s[e - 1] == '-' && s[e - 2] == '-' && s[e - 3] == '-'
+}
+
+/// Whether the line before `at` gave the old name of a context diff.
+priv fn stars_before(d: [u8], from: u64, at: u64) -> bool {
+    let i = if at > from { at - 1 } else { return false }
+    while i > from && d[i - 1] != '\n' { i -= 1 }
+    while i < at && (d[i] == ' ' || d[i] == '\t') { i += 1 }
+    std.bytes.starts_with(d[i..], "*** ")
+}
+
+priv fn octal(s: [u8]) -> i32 {
+    let n: i32 = 0
+    let k: u64 = 0
+    while k < s.len() && k < 6 && s[k] >= '0' && s[k] <= '7' { n = n * 8 + (s[k] - '0').to_i32(); k += 1 }
+    n
+}
+
+/// A line that only git writes.
+priv fn extension(s: [u8], mut h: Header, mut extended: bool) -> bool {
+    if std.bytes.starts_with(s, "index ") {
+        // The two sums of the texts, and the mode when it stays.
+        let dots = std.bytes.find(s, 6, s.len(), "..")
+        if dots < s.len() {
+            let e = dots + 2
+            while e < s.len() && !blank(s[e]) { e += 1 }
+            h.hollow = [std.bytes.starts_with(s[6..], "e69de29"), std.bytes.starts_with(s[dots + 2..], "e69de29")]
+            h.gone = [if zeros(s[6..dots]) { 2 } else { 0 }, if zeros(s[dots + 2..e]) { 2 } else { 0 }]
+            if e < s.len() && s[e] == ' ' { let m = octal(s[e + 1..]); h.modes = [m, m] }
+        }
+    }
+    else if std.bytes.starts_with(s, "old mode ") { h.modes[OLD] = octal(s[9..]) }
+    else if std.bytes.starts_with(s, "new mode ") { h.modes[NEW] = octal(s[9..]) }
+    else if std.bytes.starts_with(s, "deleted file mode ") { h.modes[OLD] = octal(s[18..]); h.gone[NEW] = 2 }
+    else if std.bytes.starts_with(s, "new file mode ") { h.modes[NEW] = octal(s[14..]); h.gone[OLD] = 2 }
+    else if std.bytes.starts_with(s, "rename from ") || std.bytes.starts_with(s, "rename to ") { h.rename = true }
+    else if std.bytes.starts_with(s, "copy from ") || std.bytes.starts_with(s, "copy to ") { h.copy = true }
+    else if std.bytes.starts_with(s, "GIT binary patch") { h.binary = true }
+    else { return false }
+    extended = true
+    true
+}
+
+priv fn zeros(s: [u8]) -> bool {
+    for c in s { if c != '0' { return false } }
+    s.len() > 0
+}
+
+/// The two names behind `diff --git`. With blanks in them, and no quotes, they can't be told apart.
+priv fn split_git(s: [u8]) -> Vec<Vec<u8>> {
+    let names: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while names.len() < 3 {
+        while at < s.len() && blank(s[at]) { at += 1 }
+        if at == s.len() { break }
+        if s[at] == '"' {
+            let .Some(name) = unquoted(s, mut at) else { return [] }
+            names.push(name.clone())
+        } else {
+            let from = at
+            while at < s.len() && !blank(s[at]) { at += 1 }
+            names.push(s[from..at].to_vec())
+        }
+    }
+    if names.len() == 2 { move names } else { [] }
+}
+
+/// A name in double quotes, as C writes it. `at` moves behind it.
+priv fn unquoted(s: [u8], mut at: u64) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let i = at + 1
+    while i < s.len() && s[i] != '"' {
+        let c = s[i]
+        i += 1
+        if c != '\\' { out.push(c); continue }
+        if i == s.len() { return .None }
+        c = s[i]
+        i += 1
+        if c >= '0' && c <= '3' {
+            if i + 1 >= s.len() || s[i] < '0' || s[i] > '7' || s[i + 1] < '0' || s[i + 1] > '7' { return .None }
+            out.push(((c - '0') << 6) | ((s[i] - '0') << 3) | (s[i + 1] - '0'))
+            i += 2
+            continue
+        }
+        out.push(match c { 'a' => 7, 'b' => 8, 't' => '\t', 'n' => '\n', 'v' => 11, 'f' => 12, 'r' => '\r', '\\' => '\\', '"' => '"', _ => { return .None } })
+    }
+    if i == s.len() { return .None }
+    at = i + 1
+    .Some(move out)
+}
+
+/// The name in a header line, up to a blank. It may have blanks itself when a tab follows.
+priv fn name_of(s: [u8], strip: Option<u64>) -> Name {
+    let at: u64 = 0
+    while at < s.len() && blank(s[at]) { at += 1 }
+    let end = s.len()
+    while end > at && (s[end - 1] == '\n' || s[end - 1] == '\r') { end -= 1 }
+    if at == end { return Name {} }
+    let name: Vec<u8> = []
+    let quoted = false
+    if s[at] == '"' {
+        let after = at
+        if unquoted(s[..end], mut after) is .Some(n) { name = n.clone(); at = after; quoted = true }
+    }
+    if !quoted {
+        let tab = std.bytes.find_byte(s, at, end, '\t')
+        let stop = at
+        while stop < end && !blank(s[stop]) { stop += 1 }
+        if tab < end {
+            stop = tab
+            while stop > at && blank(s[stop - 1]) { stop -= 1 }
+        }
+        name = s[at..stop].to_vec()
+        at = stop
+    }
+    let stamp = s[at..end].to_vec()
+    let from: u64 = 0
+    while from < stamp.len() && blank(stamp[from]) { from += 1 }
+    let time = moment(stamp[from..])
+    let zoned = has_zone(stamp[from..])
+    if is(name, "/dev/null") { return Name {} }
+    Name { path: stripped(name, strip), stamp: move stamp, time, zoned }
+}
+
+/// The name in an `Index:` line, which is all of it.
+priv fn whole_name(s: [u8], strip: Option<u64>) -> Name {
+    let at: u64 = 0
+    while at < s.len() && blank(s[at]) { at += 1 }
+    let end = std.bytes.find_byte(s, at, s.len(), '\t')
+    while end > at && blank(s[end - 1]) { end -= 1 }
+    if at == end || s[at] == '"' { return name_of(s, strip) }
+    Name { path: stripped(s[at..end], strip) }
+}
+
+/// Whether a header says there is no file on its side.
+priv fn nothing(s: [u8], n: Name) -> u8 {
+    let at: u64 = 0
+    while at < s.len() && blank(s[at]) { at += 1 }
+    if std.bytes.starts_with(s[at..], "/dev/null") && (at + 9 == s.len() || blank(s[at + 9])) { return 2 }
+    if n.time is .Some(t) && t.0 == 0 { 2 } else { 0 }
+}
+
+/// Without the parts before the `strip`th slash. Slashes in a row count as one.
+pub fn stripped(name: [u8], strip: Option<u64>) -> Option<Vec<u8>> {
+    let .Some(n) = strip else {
+        let cut = last_slash(name)
+        return if cut == name.len() { .None } else { .Some(name[cut..].to_vec()) }
+    }
+    let at: u64 = 0
+    let left = n
+    while left > 0 {
+        at = std.bytes.find_byte(name, at, name.len(), '/')
+        if at == name.len() { return .None }
+        while at < name.len() && name[at] == '/' { at += 1 }
+        left -= 1
+    }
+    if at == name.len() { .None } else { .Some(name[at..].to_vec()) }
+}
+
+/// Names from a patch that lead out of the folder are not used.
+pub fn is_safe(name: [u8]) -> bool {
+    if name.len() == 0 || name[0] == '/' { return false }
+    let at: u64 = 0
+    while at <= name.len() {
+        let e = std.bytes.find_byte(name, at, name.len(), '/')
+        if name[at..e].eq("..") { return false }
+        at = e + 1
+    }
+    true
+}
+
+pub fn is_blank(s: [u8]) -> bool {
+    for c in s { if !blank(c) { return false } }
+    true
+}
+
+/// Whether a time ends in `+0100` or the like.
+priv fn has_zone(s: [u8]) -> bool {
+    let e = s.len()
+    while e > 0 && blank(s[e - 1]) { e -= 1 }
+    e > 6 && (s[e - 5] == '+' || s[e - 5] == '-') && s[e - 6] == ' '
+}
+
+priv const MONTHS: str = "JanFebMarAprMayJunJulAugSepOctNovDec"
+
+/// Days from 1970 to a date.
+priv fn days(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let m = if month <= 2 { month + 9 } else { month - 3 }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let of_era = y - era * 400
+    let of_year = (153 * m + 2) / 5 + day - 1
+    era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468
+}
+
+priv fn count(s: [u8], mut at: u64) -> i64 {
+    let n: i64 = 0
+    while at < s.len() && s[at] >= '0' && s[at] <= '9' && n < 100000000 { n = n * 10 + (s[at] - '0').to_i64(); at += 1 }
+    n
+}
+
+/// The time a header gives, as seconds and billionths in UTC: `2020-01-31 12:00:00.5 +0100` or
+/// `Fri Jan 31 12:00:00 2020`. Without a zone it is taken for UTC here.
+pub fn moment(s: [u8]) -> Option<(i64, i64)> {
+    let at: u64 = 0
+    let year: i64 = 0
+    let month: i64 = 0
+    let day: i64 = 0
+    let old = s.len() > 4 && s[0] >= 'A'
+    if old {
+        if s.len() < 11 || s[3] != ' ' { return .None }
+        let m = std.bytes.find(MONTHS, 0, MONTHS.len(), s[4..7])
+        if m == MONTHS.len() || m % 3 != 0 { return .None }
+        month = (m / 3).to_i64() + 1
+        at = 7
+        while at < s.len() && s[at] == ' ' { at += 1 }
+        day = count(s, mut at)
+    } else {
+        let start = at
+        year = count(s, mut at)
+        if at - start != 4 || at >= s.len() || s[at] != '-' { return .None }
+        at += 1
+        month = count(s, mut at)
+        if at >= s.len() || s[at] != '-' { return .None }
+        at += 1
+        day = count(s, mut at)
+    }
+    if month < 1 || month > 12 || day < 1 || day > 31 { return .None }
+    while at < s.len() && s[at] == ' ' { at += 1 }
+    let clock: [i64; 3] = [0, 0, 0]
+    // A date alone is its midnight, and seconds may be left out.
+    if old || at < s.len() && s[at] >= '0' && s[at] <= '9' {
+        for k in 0..3 {
+            if at >= s.len() || s[at] < '0' || s[at] > '9' { return .None }
+            clock[k] = count(s, mut at)
+            if k == 2 { break }
+            if at < s.len() && s[at] == ':' { at += 1 } else if k == 1 { break } else { return .None }
+        }
+    }
+    let nanos: i64 = 0
+    if at < s.len() && s[at] == '.' {
+        at += 1
+        let unit: i64 = 100000000
+        while at < s.len() && s[at] >= '0' && s[at] <= '9' { nanos += (s[at] - '0').to_i64() * unit; unit /= 10; at += 1 }
+    }
+    while at < s.len() && s[at] == ' ' { at += 1 }
+    if old {
+        year = count(s, mut at)
+        while at < s.len() && s[at] == ' ' { at += 1 }
+    }
+    let zone: i64 = 0
+    if at < s.len() && (s[at] == '+' || s[at] == '-') {
+        let back = s[at] == '-'
+        at += 1
+        let z = count(s, mut at)
+        zone = (z / 100) * 3600 + (z % 100) * 60
+        if back { zone = 0 - zone }
+    }
+    .Some((days(year, month, day) * 86400 + clock[0] * 3600 + clock[1] * 60 + clock[2] - zone, nanos))
+}

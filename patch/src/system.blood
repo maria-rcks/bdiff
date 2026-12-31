@@ -1,0 +1,322 @@
+/// The system calls, and how a name becomes a place that is safe to write to. Paths end in a zero for the system.
+namespace bpatch
+
+pub extern service Os {
+    fn open(dir: i32, @ptr path: [u8], flags: i32, mode: i32) -> i32 fails { std.os.Errno } = "openat";
+    fn close(fd: i32) -> i32 = "close";
+    fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read";
+    fn write(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write";
+    fn fstat(fd: i32, @ptr mut data: [i64]) -> i32 fails { std.os.Errno } = "fstat";
+    fn stat(dir: i32, @ptr path: [u8], @ptr mut data: [i64], flags: i32) -> i32 fails { std.os.Errno } = "fstatat";
+    fn readlink(dir: i32, @ptr path: [u8], mut buf: [u8]) -> i64 fails { std.os.Errno } = "readlinkat";
+    fn symlink(@ptr to: [u8], dir: i32, @ptr path: [u8]) -> i32 fails { std.os.Errno } = "symlinkat";
+    fn mkdir(dir: i32, @ptr path: [u8], mode: i32) -> i32 fails { std.os.Errno } = "mkdirat";
+    fn remove(dir: i32, @ptr path: [u8], flags: i32) -> i32 fails { std.os.Errno } = "unlinkat";
+    fn rename(from: i32, @ptr old: [u8], to: i32, @ptr new: [u8]) -> i32 fails { std.os.Errno } = "renameat";
+    fn chmod(fd: i32, mode: i32) -> i32 fails { std.os.Errno } = "fchmod";
+    fn chown(fd: i32, uid: i32, gid: i32) -> i32 fails { std.os.Errno } = "fchown";
+    fn sync(fd: i32) -> i32 fails { std.os.Errno } = "fsync";
+    fn times(fd: i32, @ptr at: [i64]) -> i32 fails { std.os.Errno } = "futimens";
+    fn access(dir: i32, @ptr path: [u8], mode: i32, flags: i32) -> i32 fails { std.os.Errno } = "faccessat";
+    fn chdir(@ptr path: [u8]) -> i32 fails { std.os.Errno } = "chdir";
+    fn random(mut buf: [u8], flags: i32) -> i64 fails { std.os.Errno } = "getrandom";
+    fn entries(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "getdents";
+    /// These fill and read a `struct tm`, seen as fourteen numbers of four bytes.
+    fn split_time(@ptr seconds: [i64], @ptr mut date: [i32]) -> u64 = "gmtime_r";
+    fn local_time(@ptr mut date: [i32]) -> i64 = "mktime";
+    fn umask(mode: i32) -> i32 = "umask";
+}
+
+pub const HERE: i32 = -100
+priv const PATH_ONLY: i32 = 0x200000
+priv const DIRECTORY: i32 = 0x10000
+priv const NOFOLLOW: i32 = 0x20000
+priv const CLOEXEC: i32 = 0x80000
+priv const NONBLOCK: i32 = 0x800
+priv const LINK_ITSELF: i32 = 0x100
+/// O_WRONLY | O_CREAT | O_EXCL
+priv const FRESH: i32 = 0xc1
+
+@derive(Copy, Eq)
+pub enum Sort { Missing, Regular, Folder, Link, Other }
+
+/// What `stat` says, in the layout of x86-64.
+@derive(Copy)
+pub struct Seen { words: [i64; 18], there: bool }
+
+pub fn Seen.nothing() -> Seen { Seen { words: [0; 18], there: false } }
+pub fn Seen.sort(s: Seen) -> Sort {
+    if !s.there { return .Missing }
+    let t = (s.words[3] >> 12) & 15
+    if t == 8 { .Regular } else if t == 4 { .Folder } else if t == 10 { .Link } else { .Other }
+}
+pub fn Seen.mode(s: Seen) -> i32 { (s.words[3] & 0xfff).to_i32() }
+pub fn Seen.size(s: Seen) -> i64 { if s.there { s.words[6] } else { 0 } }
+pub fn Seen.same(s: Seen, o: Seen) -> bool { s.there && o.there && s.words[0] == o.words[0] && s.words[1] == o.words[1] }
+
+/// A name in an open folder. `dir` is closed by [[Place.leave]].
+pub struct Place { dir: i32, leaf: Vec<u8> }
+
+pub fn Place.leave(p: Place) needs { Os } { if p.dir >= 0 { let _ = Os.close(p.dir) } }
+
+pub fn ended(s: [u8]) -> Vec<u8> {
+    let v: Vec<u8> = Vec.with_capacity(s.len() + 1)
+    v.push_bytes(s)
+    v.push(0)
+    v
+}
+
+/// Where `path` is. One that comes from a patch is `guarded`: no step of the way, links included, may leave the
+/// folder we started in. Each folder is opened from its parent, so nobody can swap one for a link meanwhile.
+/// With `make` missing folders are made.
+pub fn locate(path: [u8], guarded: bool, make: bool) -> Place needs { Os } fails { std.os.Errno } {
+    if !guarded && !make {
+        let cut = last_slash(path)
+        if cut == 0 && (path.len() == 0 || path[0] != '/') { return Place { dir: Os.open(HERE, ".\0", PATH_ONLY | DIRECTORY | CLOEXEC, 0)?, leaf: ended(path) } }
+        let dir = Os.open(HERE, ended(path[..cut]), PATH_ONLY | DIRECTORY | CLOEXEC, 0)?
+        return Place { dir, leaf: ended(path[cut..]) }
+    }
+    let absolute = path.len() > 0 && path[0] == '/'
+    if absolute && guarded { fail std.os.Errno { code: 18 } }
+    let folders: Vec<i32> = []
+    folders.push(Os.open(HERE, if absolute { "/\0" } else { ".\0" }, PATH_ONLY | DIRECTORY | CLOEXEC, 0)?)
+    try { walk(path, guarded, make, mut folders)? } catch {
+        std.os.Errno { code } => {
+            for f in folders { let _ = Os.close(f) }
+            fail std.os.Errno { code }
+        }
+    }
+}
+
+priv fn walk(path: [u8], guarded: bool, make: bool, mut folders: Vec<i32>) -> Place needs { Os } fails { std.os.Errno } {
+    let rest: Vec<u8> = path.to_vec()
+    let links: u64 = 0
+    loop () {
+        let at: u64 = 0
+        while at < rest.len() && rest[at] == '/' { at += 1 }
+        let end = std.bytes.find_byte(rest, at, rest.len(), '/')
+        let more = end
+        while more < rest.len() && rest[more] == '/' { more += 1 }
+        let part = rest[at..end].to_vec()
+        let top = folders[folders.len() - 1]
+        if more == rest.len() && links == 0 || end == rest.len() {
+            // The last part is where to write. Everything before it was a folder.
+            if is(part, "..") || is(part, ".") && guarded { fail std.os.Errno { code: 21 } }
+            let dir = folders.pop() ?? -1
+            for f in folders { let _ = Os.close(f) }
+            folders.clear()
+            return Place { dir, leaf: ended(part) }
+        }
+        let next: Vec<u8> = rest[more..].to_vec()
+        if is(part, "..") {
+            if folders.len() == 1 {
+                if guarded { fail std.os.Errno { code: 18 } }
+                folders.push(Os.open(top, "..\0", PATH_ONLY | DIRECTORY | CLOEXEC, 0)?)
+            } else {
+                let _ = Os.close(folders.pop() ?? -1)
+            }
+        } else if part.len() > 0 && !is(part, ".") {
+            let name = ended(part)
+            let fd = try { Os.open(top, name, PATH_ONLY | NOFOLLOW | CLOEXEC, 0)? } catch {
+                std.os.Errno { code } => {
+                    if code != 2 || !make { fail std.os.Errno { code } }
+                    Os.mkdir(top, name, 511)?
+                    Os.open(top, name, PATH_ONLY | NOFOLLOW | CLOEXEC, 0)?
+                }
+            }
+            let seen = Seen.nothing()
+            seen.there = true
+            let known = try { Os.fstat(fd, mut seen.words)? } catch { std.os.Errno { .. } => -1 }
+            let sort = if known == 0 { seen.sort() } else { Sort.Other }
+            if sort == .Folder { folders.push(fd) }
+            else {
+                let _ = Os.close(fd)
+                if sort != .Link { fail std.os.Errno { code: 20 } }
+                links += 1
+                if links > 40 { fail std.os.Errno { code: 40 } }
+                let to = link_text(top, name)?
+                if to.len() > 0 && to[0] == '/' {
+                    if guarded { fail std.os.Errno { code: 18 } }
+                    folders.push(Os.open(HERE, "/\0", PATH_ONLY | DIRECTORY | CLOEXEC, 0)?)
+                }
+                to.push('/')
+                to.push_bytes(next)
+                next = move to
+            }
+        }
+        rest = move next
+        continue()
+    }
+}
+
+/// Where the last part of `path` begins.
+pub fn last_slash(path: [u8]) -> u64 {
+    let i = path.len()
+    while i > 0 && path[i - 1] != '/' { i -= 1 }
+    i
+}
+
+pub fn link_text(dir: i32, name: [u8]) -> Vec<u8> needs { Os } fails { std.os.Errno } {
+    let buf = Vec.zeroed_u8(4096)
+    let n = Os.readlink(dir, name, mut buf.view_of_mut())?
+    buf.truncate(n.to_u64())
+    buf
+}
+
+/// What is at `path`. A link counts as itself unless `follow`.
+pub fn look(path: [u8], guarded: bool, follow: bool) -> Seen needs { Os } fails { std.os.Errno } {
+    let p = locate(path, guarded, false)?
+    let s = Seen.nothing()
+    let code = try { Os.stat(p.dir, p.leaf, mut s.words, if follow { 0 } else { LINK_ITSELF })? } catch { std.os.Errno { code } => code }
+    p.leave()
+    if code != 0 { fail std.os.Errno { code } }
+    s.there = true
+    s
+}
+
+/// All of an open file.
+pub fn drain(fd: i32, size: u64) -> Vec<u8> needs { Os } fails { std.os.Errno } {
+    let data = Vec.zeroed_u8(if size < 4096 { 4096 } else { size + 1 })
+    let len: u64 = 0
+    loop () {
+        if len == data.len() { data.resize_u8(len * 2, 0) }
+        let end = data.len()
+        let got = try { Os.read(fd, mut data.items.slice_mut(len, end))? } catch { std.os.Errno { code } => { if code == 4 { -1 } else { fail std.os.Errno { code } } } }
+        if got == 0 { data.truncate(len); return move data }
+        if got > 0 { len += got.to_u64() }
+        continue()
+    }
+}
+
+/// The text of a file, or where a link leads.
+pub fn contents(path: [u8], guarded: bool, seen: Seen, follow: bool) -> Vec<u8> needs { Os } fails { std.os.Errno } {
+    let p = locate(path, guarded, false)?
+    defer p.leave()
+    if seen.sort() == .Link { return link_text(p.dir, p.leaf)? }
+    let fd = Os.open(p.dir, p.leaf, NONBLOCK | CLOEXEC | if follow { 0 } else { NOFOLLOW }, 0)?
+    defer shut(fd)
+    drain(fd, seen.size().to_u64())?
+}
+
+pub fn shut(fd: i32) needs { Os } { let _ = Os.close(fd) }
+
+pub fn write_all(fd: i32, data: [u8]) needs { Os } fails { std.os.Errno } {
+    let at: u64 = 0
+    while at < data.len() {
+        let n = try { Os.write(fd, data[at..])? } catch { std.os.Errno { code } => { if code == 4 { 0 } else { fail std.os.Errno { code } } } }
+        at += n.to_u64()
+    }
+}
+
+/// What a file is to be: its text, its mode, and the times and group to give it.
+pub struct Wanted { mode: i32, link: bool = false, group: i64 = -1, owner: i64 = -1, times: Option<[i64; 4]> = .None, durable: bool = false }
+
+/// Puts `data` at `path` in one step: it is written in full beside it first, under a name of its own, and then takes
+/// its place. Whatever goes wrong before that leaves the old file as it was, and nothing of ours behind.
+pub fn put(path: [u8], guarded: bool, data: [u8], want: Wanted) needs { Os } fails { std.os.Errno } {
+    let p = locate(path, guarded, true)?
+    defer p.leave()
+    let temp = spare_name()?
+    if want.link {
+        let _ = Os.symlink(ended(data), p.dir, temp)?
+    } else {
+        // Private until it is whole.
+        let fd = Os.open(p.dir, temp, FRESH | NOFOLLOW | CLOEXEC, 384)?
+        let code = try { fill(fd, data, want)?; 0 } catch { std.os.Errno { code } => code }
+        // A full disk or a quota may only show here.
+        if Os.close(fd) != 0 && code == 0 { code = 5 }
+        if code != 0 { discard(p.dir, temp); fail std.os.Errno { code } }
+    }
+    let code = try { Os.rename(p.dir, temp, p.dir, p.leaf)? } catch { std.os.Errno { code } => code }
+    if code != 0 { discard(p.dir, temp); fail std.os.Errno { code } }
+}
+
+priv fn discard(dir: i32, name: [u8]) needs { Os } { let _ = try { Os.remove(dir, name, 0)? } catch { std.os.Errno { .. } => 0 } }
+
+priv fn fill(fd: i32, data: [u8], want: Wanted) needs { Os } fails { std.os.Errno } {
+    write_all(fd, data)?
+    if want.group >= 0 || want.owner >= 0 {
+        // Only root may give files away, and only members may set a group. The mode then must not grant it anything.
+        let _ = try { Os.chown(fd, want.owner.to_i32(), want.group.to_i32())? } catch { std.os.Errno { .. } => 0 }
+    }
+    let _ = Os.chmod(fd, want.mode)?
+    if want.times is .Some(t) { let _ = Os.times(fd, t)? }
+    // Before the only copy of the original goes.
+    if want.durable { let _ = Os.sync(fd)? }
+}
+
+priv fn spare_name() -> Vec<u8> needs { Os } fails { std.os.Errno } {
+    let bytes = Vec.zeroed_u8(12)
+    let _ = Os.random(mut bytes.view_of_mut(), 0)?
+    let name: Vec<u8> = []
+    name.push_bytes(".bpatch-")
+    for b in bytes { name.push_hex(b.to_u64(), 2, .Lower) }
+    name.push(0)
+    name
+}
+
+/// Removes a file, and the folders above it that this leaves empty. Says how many those were.
+pub fn unlink(path: [u8], guarded: bool, folders: bool) -> u64 needs { Os } fails { std.os.Errno } {
+    let p = locate(path, guarded, false)?
+    let code = try { Os.remove(p.dir, p.leaf, 0)? } catch { std.os.Errno { code } => code }
+    p.leave()
+    if code != 0 { fail std.os.Errno { code } }
+    let many: u64 = 0
+    if !folders { return 0 }
+    let cut = last_slash(path)
+    while cut > 0 {
+        while cut > 0 && path[cut - 1] == '/' { cut -= 1 }
+        let q = try { locate(path[..cut], guarded, false)? } catch { std.os.Errno { .. } => { return many } }
+        let gone = q.leaf.len() > 1 && try { Os.remove(q.dir, q.leaf, 0x200)? } catch { std.os.Errno { .. } => -1 } == 0
+        q.leave()
+        if !gone { return many }
+        many += 1
+        cut = last_slash(path[..cut])
+    }
+    many
+}
+
+/// The moment at which clocks here showed what UTC showed at `seconds`.
+pub fn as_local(seconds: i64) -> i64 needs { Os } {
+    let date: [i32; 14] = [0; 14]
+    let _ = Os.split_time([seconds], mut date)
+    // Whether it was summer time is for the library to find out.
+    date[8] = -1
+    Os.local_time(mut date)
+}
+
+/// In the words of the original's C library, which are not musl's.
+pub fn reason(code: i32) -> str {
+    match code {
+        1 => "Operation not permitted"
+        2 => "No such file or directory"
+        4 => "Interrupted system call"
+        5 => "Input/output error"
+        6 => "No such device or address"
+        9 => "Bad file descriptor"
+        12 => "Cannot allocate memory"
+        13 => "Permission denied"
+        16 => "Device or resource busy"
+        17 => "File exists"
+        18 => "Invalid cross-device link"
+        20 => "Not a directory"
+        21 => "Is a directory"
+        22 => "Invalid argument"
+        23 => "Too many open files in system"
+        24 => "Too many open files"
+        26 => "Text file busy"
+        27 => "File too large"
+        28 => "No space left on device"
+        29 => "Illegal seek"
+        30 => "Read-only file system"
+        31 => "Too many links"
+        32 => "Broken pipe"
+        36 => "File name too long"
+        39 => "Directory not empty"
+        40 => "Too many levels of symbolic links"
+        122 => "Disk quota exceeded"
+        _ => "Unknown error ${code}"
+    }
+}
+
+pub fn is(a: [u8], b: [u8]) -> bool { a.eq(b) }

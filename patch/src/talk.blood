@@ -1,0 +1,129 @@
+/// Everything patch says and asks, in the words and the order of the original.
+namespace bpatch
+
+/// Something ended the run. The message is out already.
+pub struct Stop {}
+
+pub struct Talk {
+    out: Vec<u8> = []
+    /// Where ordinary messages go: 2 when the patched file itself goes to standard output.
+    fd: i32 = 1
+    style: Style = .Shell
+    silent: bool = false
+    verbose: bool = false
+    failed: bool = false
+}
+
+pub fn Talk.say(mut t: Talk, text: [u8]) needs { Os } {
+    t.out.push_bytes(text)
+    if t.out.len() > 65536 { t.flush() }
+}
+
+/// For messages that `-s` keeps back.
+pub fn Talk.tell(mut t: Talk, text: [u8]) needs { Os } { if !t.silent { t.say(text) } }
+
+pub fn Talk.flush(mut t: Talk) needs { Os } {
+    if t.out.len() == 0 { return }
+    try { write_all(t.fd, t.out)? } catch { std.os.Errno { .. } => { t.failed = true } }
+    t.out.clear()
+}
+
+/// To standard error, behind what was said so far.
+pub fn Talk.wrong(mut t: Talk, text: [u8]) needs { Os } {
+    t.flush()
+    try { write_all(2, text)? } catch { std.os.Errno { .. } => {} }
+}
+
+pub fn Talk.fatal(mut t: Talk, text: [u8]) -> Stop needs { Os } {
+    let m: Vec<u8> = b"patch: **** "
+    m.push_bytes(text)
+    m.push('\n')
+    t.wrong(m)
+    Stop {}
+}
+
+/// `what NAME : why`, as the original puts it, space and all.
+pub fn Talk.fatal_file(mut t: Talk, what: str, name: [u8], code: i32) -> Stop needs { Os } {
+    let m: Vec<u8> = std.bytes.of_str(what)
+    m.push(' ')
+    m.push_bytes(quoted(name, t.style))
+    m.push_str(" : ${reason(code)}")
+    t.fatal(m)
+}
+
+/// A wrong command line.
+pub fn Talk.misused(mut t: Talk, text: [u8]) -> Stop needs { Os } {
+    let m: Vec<u8> = []
+    if text.len() > 0 {
+        m.push_str("patch: ")
+        m.push_bytes(text)
+        m.push('\n')
+    }
+    m.push_str("patch: Try 'patch --help' for more information.\n")
+    t.wrong(m)
+    Stop {}
+}
+
+/// Asks at the terminal, whatever standard input is. Without one the answer is an empty line.
+pub fn Talk.ask(mut t: Talk, question: [u8]) -> Vec<u8> needs { Os } {
+    t.say(question)
+    t.flush()
+    let answer: Vec<u8> = []
+    let fd = try { Os.open(HERE, "/dev/tty\0", 0x80000, 0)? } catch { std.os.Errno { .. } => -1 }
+    let ended = fd < 0
+    let one = Vec.zeroed_u8(1)
+    while !ended {
+        let n = try { Os.read(fd, mut one.view_of_mut())? } catch { std.os.Errno { .. } => 0 }
+        if n == 0 { ended = true } else if one[0] == '\n' { break } else { answer.push(one[0]) }
+    }
+    if fd >= 0 { shut(fd) }
+    if ended { t.say(if fd >= 0 { "EOF\n" } else { "\n" }) }
+    answer
+}
+
+/// How a name looks in a message.
+pub fn Talk.quote(t: Talk, name: [u8]) -> Vec<u8> { quoted(name, t.style) }
+
+pub fn quoted(name: [u8], style: Style) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if style is .Literal { out.push_bytes(name); return move out }
+    if style is .C | .Escape {
+        if style is .C { out.push('"') }
+        for c in name {
+            let short: u8 = match c { 7 => 'a', 8 => 'b', '\t' => 't', '\n' => 'n', 11 => 'v', 12 => 'f', '\r' => 'r', '\\' => '\\', _ => 0 }
+            if c == '"' && style is .C { out.push_str("\\\"") }
+            else if short != 0 { out.push('\\'); out.push(short) }
+            else if c < ' ' || c > 126 {
+                out.push('\\')
+                out.push('0' + (c >> 6))
+                out.push('0' + ((c >> 3) & 7))
+                out.push('0' + (c & 7))
+            } else { out.push(c) }
+        }
+        if style is .C { out.push('"') }
+        return move out
+    }
+    let special: str = " !\"$&()*;<=>[^`|?\\\t\n\r"
+    let needs = style is .ShellAlways || name.len() == 0 || name.eq("{") || name.eq("}") || name[0] == '#' || name[0] == '~'
+    let single = false
+    // Within double quotes these would mean something.
+    let plain = true
+    for c in name {
+        if c == '\'' { single = true }
+        if std.bytes.find_byte(special, 0, special.len(), c) < special.len() {
+            needs = true
+            if c == '"' || c == '$' || c == '`' || c == '\\' || c == '!' || c == '\n' || c == '\t' || c == '\r' { plain = false }
+        }
+    }
+    if single && plain && style is .Shell {
+        out.push('"')
+        out.push_bytes(name)
+        out.push('"')
+        return move out
+    }
+    if !needs && !single { out.push_bytes(name); return move out }
+    out.push('\'')
+    for c in name { if c == '\'' { out.push_str("'\\''") } else { out.push(c) } }
+    out.push('\'')
+    out
+}

@@ -1,0 +1,352 @@
+/// The hunks of one patch, and everything that is written because of them.
+namespace bpatch
+
+fn Run.hunks(mut r: Run, mut p: Input, mut h: Header, mut j: Job, b: Body, moves: bool, done: bool, link: bool) needs { Os } fails { Stop } {
+    let g = Progress { fresh: h.gone[OLD] == 2 }
+    let total: u64 = 0
+    let failed: u64 = 0
+    let mismatch = false
+    let rejects: Vec<u8> = []
+    let short = false
+    let form: Form = if r.o.reject_form is .Unknown { if h.form is .Unified { .Unified } else { .Context } } else { r.o.reject_form }
+    while p.hunk(h.form, mut r.t)? is .Some(got) {
+        let hunk = got.clone()
+        total += 1
+        // The first hunk settles this for all.
+        if total == 1 { short = hunk.short }
+        if j.reverse { hunk.turn() }
+        let at: i64 = 0
+        let fuzz: i64 = 0
+        let most = std.num.min(r.o.fuzz, std.num.max(hunk.lead(), hunk.tail())).to_i64()
+        if !j.skip && !(r.o.merge is .No) {
+            r.merge(mut g, b, hunk, total)?
+            mismatch = mismatch || g.shift != 0
+            continue
+        }
+        if !j.skip {
+            loop () {
+                at = g.find(b, hunk, fuzz, r.o.loose)
+                if at != 0 { break }
+                // A first hunk that fits the other way round says that the whole patch goes that way.
+                if total == 1 && !r.o.force && !j.judged && hunk.old.len() > 0 {
+                    let other = hunk.clone()
+                    other.turn()
+                    let trial = Progress { fresh: h.gone[OLD] == 2 }
+                    if trial.find(b, other, fuzz, r.o.loose) != 0 {
+                        let back = j.reverse
+                        if r.turn_around(mut j, if back { "Unreversed patch detected!" } else { "Reversed (or previously applied) patch detected!" }) {
+                            hunk = move other
+                            h.turn()
+                            j.reverse = !j.reverse
+                            mismatch = true
+                            g.fresh = h.gone[OLD] == 2
+                            at = g.find(b, hunk, fuzz, r.o.loose)
+                            break
+                        }
+                        if j.skip { break }
+                        // Asked once is enough, whatever the answer.
+                    }
+                }
+                fuzz += 1
+                if fuzz > most { break }
+                continue()
+            }
+        }
+        if j.skip || at == 0 {
+            let line = (if hunk.old.len() == 0 { hunk.first() } else { hunk.first() }) + g.growth
+            failed += 1
+            if j.skip {
+                if r.t.verbose { r.t.say(std.bytes.of_str("Hunk #$total ignored at $line.\n")) }
+            } else {
+                r.t.tell(std.bytes.of_str("Hunk #$total FAILED at $line${if other_endings(b, hunk, line) { " (different line endings)" } else { "" }}.\n"))
+                mismatch = true
+            }
+            if rejects.len() == 0 { r.reject_header(h, form, mut rejects) }
+            hunk.show(form, h.form is .Normal, h.form is .Normal || short, g.growth, mut rejects)
+            continue
+        }
+        let line = at + g.growth
+        g.apply(b, hunk, at, r.o.define)
+        if fuzz > 0 || g.shift != 0 { mismatch = true }
+        if r.t.verbose || fuzz > 0 || g.shift != 0 {
+            let m: Vec<u8> = std.bytes.of_str("Hunk #$total succeeded at $line")
+            if fuzz > 0 { m.push_str(" with fuzz $fuzz") }
+            if g.shift != 0 { m.push_str(" (offset ${g.shift} line${if g.shift == 1 { "" } else { "s" }})") }
+            m.push_str(".\n")
+            r.t.tell(m)
+        }
+    }
+    if h.form is .Unified | .Context && total == 0 && !h.git { fail r.t.fatal("malformed patch") }
+    // A file that isn't there can't be given back unchanged.
+    if failed > 0 && failed == total && !j.skip && !j.seen.there && h.gone[OLD] == 0 && h.gone[NEW] == 0 && !(j.empty[NEW] && known(r.kept, j.input)) && !r.o.dry && r.o.output is .None {
+        r.back_up(j.output, j.guarded, j.seen, [], true)?
+        fail r.t.fatal_file("Can't reopen file", j.input, 2)
+    }
+    // Those of git wait for the end, and so does the complaint about a backup.
+    let late = h.git && failed > 0 && failed == total && known(r.kept, j.output)
+    if !j.skip && !late { r.keep(mut g, h, j, b, moves, done, link, failed > 0 && failed == total, mismatch)? }
+    if failed > 0 && j.quiet { r.status = 1 }
+    else if failed > 0 {
+        r.status = 1
+        let m: Vec<u8> = std.bytes.of_str("$failed out of $total hunk${if total == 1 { "" } else { "s" }} ${if j.skip { "ignored" } else { "FAILED" }}")
+        let into: Option<Vec<u8>> = .None
+        if j.save && j.named && !r.o.dry {
+            if r.o.rejects is .Some(f) { if !is(f, "-") && f.len() > 0 { into = .Some(f.clone()) } }
+            else {
+                let name = r.o.output ?? j.output.clone()
+                into = .Some(beside(name, ".rej", "#"))
+            }
+        }
+        if into is .Some(f) { m.push_bytes(r.named(" -- saving rejects to file ", f, "")) }
+        m.push('\n')
+        r.t.say(m)
+        if into is .Some(f) { r.save_rejects(f, j.guarded && r.o.rejects is .None && r.o.output is .None, rejects)? }
+    }
+    if late && !j.skip { r.keep(mut g, h, j, b, moves, done, link, true, mismatch)? 
+    }
+}
+
+/// Applies a hunk that fits. Where one doesn't, the original compares line by line and may write both sides of a
+/// conflict. That isn't done here, and nothing is written then.
+priv fn Run.merge(mut r: Run, mut g: Progress, b: Body, h: Hunk, number: u64) needs { Os } fails { Stop } {
+    let at = g.find(b, h, 0, r.o.loose)
+    if at == 0 { fail r.t.fatal(std.bytes.of_str("hunk #$number doesn't fit, and --merge can't write conflicts yet; try without it")) }
+    if r.t.verbose {
+        // Each change is named by where it was, and how long it is now.
+        let m: Vec<u8> = std.bytes.of_str("Hunk #$number merged at ")
+        let i: u64 = 0
+        let j: u64 = 0
+        let some = false
+        let added: i64 = 0
+        while i < h.old.len() || j < h.new.len() {
+            let (a, b) = (i, j)
+            while i < h.old.len() && h.old[i].kind == '-' { i += 1 }
+            while j < h.new.len() && h.new[j].kind == '+' { j += 1 }
+            if i > a || j > b {
+                let from = at + a.to_i64() + added + g.added
+                added += (j - b).to_i64()
+                if some { m.push(',') }
+                some = true
+                m.push_i64(from)
+                if j - b > 1 { m.push('-'); m.push_i64(from + (j - b).to_i64() - 1) }
+            } else { i += 1; j += 1 }
+        }
+        m.push_str(".\n")
+        r.t.say(m)
+        g.added += added
+    }
+    g.apply(b, h, at, .None)
+}
+
+priv fn Run.reject_header(r: Run, h: Header, form: Form, mut out: Vec<u8>) {
+    let context = form is .Context
+    if (r.o.posix || r.o.file is .Some(_) || h.names[OLD].path is .None && h.names[NEW].path is .None) && h.names[INDEX].path is .Some(n) { out.push_str("Index: "); out.push_bytes(n); out.push('\n') }
+    for side in [OLD, NEW] {
+        out.push_str(if (side == OLD) == context { if context { "*** " } else { "+++ " } } else { "--- " })
+        out.push_bytes(h.names[side].path ?? std.bytes.of_str("/dev/null"))
+        out.push_bytes(h.names[side].stamp)
+        out.push('\n')
+    }
+}
+
+/// `name` with something behind it. Where that gets too long, `short` has to do.
+fn beside(name: [u8], suffix: [u8], short: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = name.to_vec()
+    let leaf = name.len() - last_slash(name)
+    if leaf + suffix.len() <= 255 { out.push_bytes(suffix); return move out }
+    if leaf + short.len() > 255 { out.truncate(name.len() - 1) }
+    out.push_bytes(short)
+    out
+}
+
+/// Several patches of a run share a file of rejects, but one from an earlier run is replaced.
+priv fn Run.save_rejects(mut r: Run, name: [u8], guarded: bool, text: [u8]) needs { Os } fails { Stop } {
+    let all: Vec<u8> = []
+    if known(r.rejected, name) {
+        let s = r.look_at(name, guarded)
+        if s.there { all = try { contents(name, guarded, s, false)? } catch { std.os.Errno { code } => { fail r.t.fatal_file("Can't open file", name, code) } } }
+    } else { r.rejected.push(name.to_vec()) }
+    all.push_bytes(text)
+    try { put(name, guarded, all, Wanted { mode: 438 & ~r.mask })? } catch { std.os.Errno { code } => { fail r.unwritten(name, code) } }
+}
+
+/// Decides what becomes of the file, and does it now or when all of a git diff is read.
+priv fn Run.keep(mut r: Run, mut g: Progress, h: Header, j: Job, b: Body, moves: bool, done: bool, link: bool, none_fit: bool, mismatch: bool) needs { Os } fails { Stop } {
+    g.keep(b, b.lines())
+    let empty = g.out.len() == 0
+    if r.o.output is .Some(_) {
+        r.collected.push_bytes(g.out)
+        r.wrote = true
+        return
+    }
+    let goes = empty && (r.o.remove_empty || h.gone[NEW] == 2 && !r.o.posix)
+    if h.gone[NEW] == 2 && !empty && !moves && !r.o.posix {
+        r.t.tell(r.named(if r.o.dry { "Not deleting file " } else { "Not deleting file " }, j.output, " as content differs from patch\n"))
+        r.status = 1
+    }
+    if r.o.dry { return }
+    let mode = if h.modes[NEW] != 0 && (h.modes[NEW] != h.modes[OLD] || !j.seen.there) { h.modes[NEW] & 511 } else if j.seen.there { j.seen.mode() } else { 438 & ~r.mask }
+    let want = Wanted { mode, link, durable: j.seen.there }
+    if j.seen.there { want.group = j.seen.words[4] & 0xffffffff; want.owner = (j.seen.words[3] >> 32) & 0xffffffff }
+    if (r.o.set_time || r.o.set_utc) && !none_fit && h.names[NEW].time is .Some(time) {
+        let local = r.o.set_time && !r.o.set_utc
+        let at = if local && !h.names[NEW].zoned { as_local(time.0) } else { time.0 }
+        let fits = !j.seen.there
+        if h.names[OLD].time is .Some(old) && j.seen.there { fits = (if local && !h.names[OLD].zoned { as_local(old.0) } else { old.0 }) == j.seen.words[11] && old.1 == j.seen.words[12] }
+        if r.o.force || (fits && !mismatch) { want.times = .Some([at, time.1, at, time.1]) }
+        else { r.t.tell(r.named("Not setting time of file ", j.output, if !fits { " (time mismatch)\n" } else { " (contents mismatch)\n" })) }
+    }
+    // Without a time in the header it would be the present one, which no file has.
+    if (r.o.set_time || r.o.set_utc) && !none_fit && !r.o.force && j.seen.there && h.names[NEW].path is .Some(_) && is_blank(h.names[NEW].stamp) {
+        r.t.tell(r.named("Not setting time of file ", j.output, " (time mismatch)\n"))
+    }
+    if r.o.backup || (mismatch && (r.o.mismatch ?? true)) {
+        let old = if moves { r.look_at(j.output, j.guarded) } else { j.seen }
+        // What this run wrote is no original. But where no hunk fits, the file is shown as it was found.
+        if none_fit || !known(r.kept, j.output) {
+            let text = if !moves { b.data.clone() } else if old.there { try { contents(j.output, j.guarded, old, false)? } catch { std.os.Errno { .. } => [] } } else { [] }
+            r.back_up(j.output, j.guarded, old, text, none_fit)?
+        }
+        if moves && h.rename && !done && (none_fit || !known(r.kept, j.input)) { r.back_up(j.input, j.guarded, j.seen, b.data, none_fit)? }
+    }
+    r.kept.push(j.output.clone())
+    // Nothing fits, and nothing was there: then nothing is made.
+    if none_fit && !j.seen.there { return }
+    // And a file that stays as it was isn't touched.
+    if none_fit && !moves && !goes && mode == j.seen.mode() { return }
+    let data: Option<Vec<u8>> = if goes { .None } else { .Some(std.mem.take(mut g.out)) }
+    r.queue.push(Waiting { path: j.output.clone(), guarded: j.guarded, from: j.seen, data: move data, want: move want })
+    // A new file is there at once, for a later patch to find.
+    if h.gone[OLD] == 2 && !moves { r.write_last()? }
+    if h.rename && moves && !done && !is(j.input, j.output) {
+        r.queue.push(Waiting { path: j.input.clone(), guarded: j.guarded, from: j.seen, data: .None, want: Wanted { mode: 0 } })
+    }
+    if !h.git { r.write_out()? }
+}
+
+/// Writes only the text that was added last.
+priv fn Run.write_last(mut r: Run) needs { Os } fails { Stop } {
+    let w = r.queue[r.queue.len() - 1].clone()
+    let .Some(d) = w.data else { return }
+    let left: Vec<Waiting> = []
+    for x in r.queue { if !is(x.path, w.path) { left.push(x.clone()) } }
+    r.queue = move left
+    try { put(w.path, w.guarded, d, w.want)? } catch { std.os.Errno { code } => { fail r.unwritten(w.path, code) } }
+}
+
+/// Writes the new texts that wait. What is to go stays until the end, so that a file that moves is always there
+/// under one name or the other.
+pub fn Run.write_out(mut r: Run) needs { Os } fails { Stop } {
+    let all = std.mem.take(mut r.queue)
+    let left: Vec<Waiting> = []
+    for i in 0..all.len() {
+        if all[i].data is .Some(d) {
+            try { put(all[i].path, all[i].guarded, d, all[i].want)? } catch { std.os.Errno { code } => { fail r.unwritten(all[i].path, code) } }
+            continue
+        }
+        // Unless another patch puts something there.
+        let again = false
+        for k in 0..all.len() { if all[k].data is .Some(_) && is(all[k].path, all[i].path) && (k > i || all[i].want.mode == 0) { again = true } }
+        if !again { left.push(all[i].clone()) }
+    }
+    r.queue = move left
+}
+
+pub fn Run.settle(mut r: Run) needs { Os } fails { Stop } {
+    r.write_out()?
+    let all = std.mem.take(mut r.queue)
+    for i in 0..all.len() {
+        if r.t.verbose { r.t.say(r.named("Removing file ", all[i].path, "\n")) }
+        let gone: u64 = 0
+        try { gone = unlink(all[i].path, all[i].guarded, true)? } catch {
+            std.os.Errno { code } => { if code != 2 { fail r.t.fatal_file("Can't remove file", all[i].path, code) } }
+        }
+        if r.t.verbose {
+            let cut = all[i].path.len()
+            for _ in 0..gone {
+                cut = last_slash(all[i].path[..cut])
+                while cut > 0 && all[i].path[cut - 1] == '/' { cut -= 1 }
+                r.t.say(r.named("Removed empty directory ", all[i].path[..cut], "\n"))
+            }
+        }
+    }
+}
+
+/// Saves the old text under another name. The file itself stays where it is until the new one takes its place.
+fn Run.back_up(mut r: Run, name: [u8], guarded: bool, seen: Seen, data: [u8], fresh: bool) needs { Os } fails { Stop } {
+    let to = r.backup_name(name, guarded)
+    // One that this run made may be protected as its original was.
+    if known(r.kept, name) && r.is_read_only(Job { seen: Seen.nothing(), reverse: false, input: to.clone(), guarded: guarded && r.o.prefix.len() == 0 }) && r.look_at(to, false).there {
+        fail r.t.fatal_file("Can't create file", to, 13)
+    }
+    r.kept.push(name.to_vec())
+    let want = Wanted { mode: if seen.there { seen.mode() } else { 438 & ~r.mask }, link: seen.sort() == .Link }
+    if seen.there {
+        // A copy is as old as itself.
+        if !fresh { want.times = .Some([seen.words[9], seen.words[10], seen.words[11], seen.words[12]]) }
+        want.group = seen.words[4] & 0xffffffff
+        want.owner = (seen.words[3] >> 32) & 0xffffffff
+    }
+    let safe = guarded && r.o.prefix.len() == 0
+    try { put(to, safe, data, want)? } catch {
+        std.os.Errno { code } => {
+            if is_full(code) { fail r.unwritten(name, code) }
+            let m = r.named("Can't rename file ", name, " to ")
+            m.push_bytes(r.t.quote(to))
+            m.push_str(" : ${reason(code)}")
+            fail r.t.fatal(m)
+        }
+    }
+}
+
+priv fn Run.backup_name(r: Run, name: [u8], guarded: bool) -> Vec<u8> needs { Os } {
+    if !(r.o.naming is .Simple) {
+        let last = highest(name, guarded)
+        if last > 0 || r.o.naming is .Numbered { return beside(name, std.bytes.of_str(".~${last + 1}~"), "~") }
+    }
+    let cut = last_slash(name)
+    let out: Vec<u8> = r.o.prefix.clone()
+    out.push_bytes(name[..cut])
+    out.push_bytes(r.o.base_prefix)
+    out.push_bytes(name[cut..])
+    let bare = (r.o.prefix.len() > 0 || r.o.base_prefix.len() > 0) && !r.o.own_suffix
+    if bare { move out } else { beside(out, r.o.suffix, "~") }
+}
+
+/// The highest number among the backups `NAME.~N~`.
+priv fn highest(name: [u8], guarded: bool) -> u64 needs { Os } {
+    try {
+        let p = locate(name, guarded, false)?
+        defer p.leave()
+        let fd = Os.open(p.dir, ".\0", 0x90000, 0)?
+        defer shut(fd)
+        let leaf = p.leaf[..p.leaf.len() - 1]
+        let buf = Vec.zeroed_u8(32768)
+        let top: u64 = 0
+        loop () {
+            let n = Os.entries(fd, mut buf.view_of_mut())?.to_u64()
+            if n == 0 { return top }
+            let at: u64 = 0
+            while at < n {
+                let size = buf[at + 16].to_u64() | (buf[at + 17].to_u64() << 8)
+                let e = std.bytes.find_byte(buf, at + 19, at + size, 0)
+                let s = buf[at + 19..e]
+                if s.len() > leaf.len() + 3 && std.bytes.starts_with(s, leaf) && s[leaf.len()] == '.' && s[leaf.len() + 1] == '~' && s[s.len() - 1] == '~' {
+                    let k: u64 = 0
+                    let good = true
+                    for c in s[leaf.len() + 2..s.len() - 1] { if c < '0' || c > '9' || k > 100000000000000000 { good = false; break }; k = k * 10 + (c - '0').to_u64() }
+                    if good && k > top { top = k }
+                }
+                at += size
+            }
+            continue()
+        }
+    } catch { std.os.Errno { .. } => 0 }
+}
+
+/// Whether there was no room, or the disk failed.
+priv fn is_full(code: i32) -> bool { code == 28 || code == 122 || code == 27 || code == 5 }
+
+fn Run.unwritten(mut r: Run, name: [u8], code: i32) -> Stop needs { Os } {
+    if is_full(code) { r.t.fatal(std.bytes.of_str("write error : ${reason(code)}")) } else { r.t.fatal_file("Can't create file", name, code) }
+}

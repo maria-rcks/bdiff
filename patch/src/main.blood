@@ -1,77 +1,61 @@
-/// One explicit target, one exact edit, no external commands.
+/// `patch`: applies diffs to files, as GNU patch 2.7.6 does.
 namespace bpatch
 
-struct Invocation {
-    file: u64
-    dry_run: bool
-    /// Empty only when no input option was given.
-    input: std.bytes.Bytes
-}
-
-fn invocation(args: [std.bytes.Bytes]) -> Option<Invocation> {
-    let prefix: [u8] = "--input="
-    let dry_run = false
-    let silent = false
-    let file = args.len()
-    let input = std.bytes.Bytes.new()
-    let i: u64 = 0
-    while i < args.len() {
-        let arg = args[i].view_of()
-        i += 1
-        if !dry_run && arg.eq("--dry-run") { dry_run = true }
-        else if !silent && arg.eq("-s") { silent = true }
-        else if arg.eq("-i") || std.bytes.starts_with(arg, prefix) {
-            if input.len() != 0 { return .None }
-            if arg.eq("-i") {
-                if i == args.len() { return .None }
-                input = args[i].clone()
-                i += 1
-            } else {
-                input.push_bytes(arg[prefix.len()..])
-            }
-            if input.len() == 0 || input.view_of()[0] == '-' { return .None }
-        }
-        else if silent && file == args.len() && arg.len() > 0 && arg[0] != '-' { file = i - 1 }
-        else { return .None }
-    }
-    if file == args.len() { .None } else { .Some(Invocation { file, dry_run, input: move input }) }
-}
+priv const USAGE: str = "Usage: patch [OPTION]... [ORIGFILE [PATCHFILE]]\n"
 
 pub fn main() -> u8 {
     provide { std.sys.SystemEnv, Os } {
-        let args = std.os.args_bytes()
-        let .Some(call) = invocation(args) else {
-            let _ = Os.write(2, "usage: patch [--dry-run] -s [-i CHANGE | --input=CHANGE] FILE\n")
-            return 2
-        }
-        try {
-            edit(args[call.file], call.input, call.dry_run)?
-            0
-        } catch {
-            Problem.Mismatch => {
-                let _ = Os.write(2, "patch: hunk does not match the original file\n")
-                1
-            }
-            Problem.Malformed => {
-                let _ = Os.write(2, "patch: malformed or unsupported unified diff\n")
-                2
-            }
-            Problem.Unsafe => {
-                let _ = Os.write(2, "patch: cannot safely replace target\n")
-                2
-            }
-            Problem.TooLarge => {
-                let _ = Os.write(2, "patch: input exceeds 16 MiB\n")
-                2
-            }
-            Problem.Io => {
-                let _ = Os.write(2, "patch: cannot read input or save result\n")
-                2
-            }
-            Problem.AppliedUnsynced => {
-                let _ = Os.write(2, "patch: patch applied but could not sync parent directory\n")
-                2
-            }
+        let t = Talk {}
+        let r = Run { o: Options {}, t: move t }
+        r.mask = Os.umask(0)
+        let _ = Os.umask(r.mask)
+        let code: u8 = try { start(mut r)?; r.status } catch { Stop { .. } => 2 }
+        r.t.flush()
+        if r.t.failed && code == 0 { code = 2 }
+        code
+    }
+}
+
+priv fn start(mut r: Run) needs { Os, std.sys.Env } fails { Stop } {
+    let args = std.os.args_bytes()
+    r.o = read_options(args, mut r.t)?
+    r.t.silent = r.o.silent
+    r.t.verbose = r.o.verbose
+    if r.o.help { r.t.say(USAGE); r.t.say(HELP_TEXT); return }
+    if r.o.version { r.t.say("GNU patch 2.7.6\n"); r.t.say("(bpatch, written in Blood)\n"); return }
+    if !(r.o.merge is .No) && r.o.loose { fail r.t.fatal("--merge with -l is not supported") }
+    if r.o.output is .Some(f) && is(f, "-") { r.t.fd = 2 }
+    if r.o.folder is .Some(d) {
+        try { Os.chdir(ended(d))? } catch { std.os.Errno { code } => { fail r.t.fatal_file("Can't change to directory", d, code) } }
+    }
+    if r.o.output is .Some(f) && f.len() == 0 { fail r.t.fatal_file("Can't create file", f, 2) }
+    let data: Vec<u8> = []
+    let name = r.o.input.clone()
+    if name.len() == 0 || is(name, "-") {
+        data = try { drain(0, 65536)? } catch { std.os.Errno { code } => { fail r.t.fatal_file("read error", "", code) } }
+    } else {
+        data = try {
+            let s = look(name, false, true)?
+            contents(name, false, s, true)?
+        } catch { std.os.Errno { code } => { fail r.t.fatal_file("Can't open patch file", name, code) } }
+    }
+    let ended_well = try { r.all(move data)?; true } catch { Stop { .. } => false }
+    // What was done before an error stays done.
+    if !ended_well { r.write_out()? }
+    if ended_well || r.collected.len() > 0 { r.deliver()? }
+    if !ended_well { fail Stop {} }
+}
+
+/// Writes what `-o` collected.
+priv fn Run.deliver(mut r: Run) needs { Os } fails { Stop } {
+    if r.o.output is .Some(f) && !r.o.dry {
+        r.t.flush()
+        let text = std.mem.take(mut r.collected)
+        if is(f, "-") {
+            try { write_all(1, text)? } catch { std.os.Errno { code } => { fail r.t.fatal(std.bytes.of_str("write error : ${reason(code)}")) } }
+        } else {
+            let s = r.look_at(f, false)
+            try { put(f, false, text, Wanted { mode: if s.there { s.mode() } else { 384 } })? } catch { std.os.Errno { code } => { fail r.unwritten(f, code) } }
         }
     }
 }
