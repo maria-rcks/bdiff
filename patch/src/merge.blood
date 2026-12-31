@@ -1,0 +1,124 @@
+/// `--merge` for a hunk that doesn't fit: both texts are written where the file was changed too.
+namespace bpatch
+
+/// The place of such a hunk: the lines from `from` up to `to`, that one left out, stand where its change belongs.
+priv struct Gap { from: i64, to: i64 }
+
+priv fn Hunk.has(h: Hunk, line: [u8], lead: u64, tail: u64) -> bool {
+    for k in 0..lead { if h.line(h.old[k]).eq(line) { return true } }
+    for k in h.old.len() - tail..h.old.len() { if h.line(h.old[k]).eq(line) { return true } }
+    false
+}
+
+/// Whether the old lines are in the text at another place too, but for at most `most` lines more or less.
+priv fn has_rival(b: Body, h: Hunk, from: i64, to: i64, most: i64) -> bool {
+    let n = h.old.len().to_i64()
+    let width = (most * 2 + 1).to_u64()
+    let far = most + 1
+    let row: Vec<i64> = std.Vec.filled(width, 0)
+    let next: Vec<i64> = std.Vec.filled(width, 0)
+    for s in 1..b.lines() + 2 {
+        if s == from { continue }
+        // What it costs to come from the first lines of the hunk to so many lines of the text, along the diagonal.
+        for k in 0..width { let j = k.to_i64() - most; row[k] = if j >= 0 && s + j - 1 <= b.lines() { j } else { far } }
+        let open = true
+        for i in 1..n + 1 {
+            let least = far
+            for k in 0..width {
+                let j = i + k.to_i64() - most
+                let c = far
+                if j >= 0 && s + j - 1 <= b.lines() {
+                    if j > 0 && b.line(s + j - 1).eq(h.line(h.old[(i - 1).to_u64()])) { c = row[k] }
+                    if k + 1 < width { c = std.num.min(c, row[k + 1] + 1) }
+                    if k > 0 { c = std.num.min(c, next[k - 1] + 1) }
+                }
+                next[k] = c
+                least = std.num.min(least, c)
+            }
+            std.mem.swap(mut row, mut next)
+            if least > most { open = false; break }
+        }
+        if !open { continue }
+        for k in 0..width { if row[k] <= most && s + n + k.to_i64() - most != to { return true } }
+    }
+    false
+}
+
+/// Finds the place, or says why it is left alone. The original looks for the text that is most alike, and what it takes
+/// among several isn't known. So the lines around the change have to be there as they are, and only once.
+priv fn Hunk.gap(h: Hunk, b: Body, settled: i64) -> Option<Gap> {
+    let lead = h.lead()
+    let tail = h.tail()
+    if lead < 3 || lead != tail || h.old.len() < lead + tail || h.new.len() < lead + tail { return .None }
+    let core = h.old.len() - lead - tail
+    // One change only.
+    for k in lead..lead + core { if h.old[k].kind == ' ' { return .None } }
+    for k in lead..h.new.len() - tail { if h.new[k].kind == ' ' || h.has(h.line(h.new[k]), lead, tail) { return .None } }
+    for k in lead..lead + core { if h.has(h.line(h.old[k]), lead, tail) { return .None } }
+    if core > lead + tail { return .None }
+    let room = (lead + tail - core).to_i64()
+    let found: Option<Gap> = .None
+    let n = lead.to_i64()
+    for s in settled + 1..b.lines() - n * 2 + 2 {
+        if !b.holds(s, h, 0, lead) { continue }
+        for wide in 0..room + 1 {
+            if !b.holds(s + n + wide, h, lead + core, tail) { continue }
+            if found is .Some(_) { return .None }
+            found = .Some(Gap { from: s + n, to: s + n + wide })
+        }
+    }
+    let .Some(g) = found else { return .None }
+    for k in g.from..g.to { if h.has(b.line(k), lead, tail) { return .None } }
+    if has_rival(b, h, g.from - n, g.to + n, core.to_i64() + g.to - g.from + 1) { return .None }
+    .Some(g)
+}
+
+/// Whether `many` old lines of the hunk stand at line `at`.
+priv fn Body.holds(b: Body, at: i64, h: Hunk, first: u64, many: u64) -> bool {
+    if at + many.to_i64() - 1 > b.lines() { return false }
+    for k in 0..many { if !b.line(at + k.to_i64()).eq(h.line(h.old[first + k])) { return false } }
+    true
+}
+
+/// Applies a hunk that doesn't fit, and says how that went. False when it's left alone.
+fn Run.settle_hunk(mut r: Run, mut g: Progress, b: Body, h: Hunk, number: u64) -> bool needs { Os } {
+    let .Some(gap) = h.gap(b, g.settled) else { return false }
+    let from = h.lead()
+    let to = h.new.len() - h.tail()
+    let there = (gap.to - gap.from).to_u64()
+    let same = there == to - from
+    for k in 0..there { if same && !b.line(gap.from + k.to_i64()).eq(h.line(h.new[from + k])) { same = false } }
+    let full = r.o.merge is .Diff3
+    let first = gap.from
+    let last = gap.to
+    if !same && !full {
+        // What both texts begin and end with needs no choice.
+        while first < last && from < to && b.line(first).eq(h.line(h.new[from])) { first += 1; from += 1 }
+        while first < last && from < to && b.line(last - 1).eq(h.line(h.new[to - 1])) { last -= 1; to -= 1 }
+    }
+    let line = first + g.added
+    let end = line + last - first - 1
+    if !same {
+        g.keep(b, first - 1)
+        let before = g.added
+        g.mark("<<<<<<<\n")
+        g.keep(b, last - 1)
+        if full {
+            g.mark("|||||||\n")
+            for k in h.lead()..h.old.len() - h.tail() { g.mark(h.line(h.old[k])) }
+        }
+        g.mark("=======\n")
+        for k in from..to { g.mark(h.line(h.new[k])) }
+        g.mark(">>>>>>>\n")
+        end += g.added - before
+        r.status = 1
+    }
+    g.keep(b, gap.to - 1)
+    r.t.say(std.bytes.of_str("Hunk #$number ${if same { "already applied" } else { "NOT MERGED" }} at $line${if end > line { "-$end" } else { "" }}.\n"))
+    true
+}
+
+priv fn Progress.mark(mut p: Progress, text: [u8]) {
+    p.put(text)
+    p.added += 1
+}

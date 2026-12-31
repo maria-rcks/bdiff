@@ -46,6 +46,8 @@ pub struct Options {
     verbose: bool = false
     dry: bool = false
     posix: bool = false
+    /// Whether a character may have several bytes.
+    wide: bool = false
     binary: bool = false
     follow: bool = false
     set_time: bool = false
@@ -109,6 +111,7 @@ pub fn read_options(args: [std.bytes.Bytes], mut t: Talk) -> Options needs { Os,
     let o = Options {}
     let later = Later {}
     o.posix = std.os.env_bytes("POSIXLY_CORRECT") is .Some(_)
+    o.wide = speaks_utf8()
     if std.os.env_bytes("QUOTING_STYLE") is .Some(v) {
         let hits = matches(v, STYLES)
         if hits.len() == 1 { o.style = style(hits[0]) }
@@ -320,4 +323,17 @@ priv fn naming(value: [u8], what: str, mut t: Talk) -> Naming needs { Os } fails
     for i in 0..4 { m.push_str("  - '${NAMINGS[i * 2]}', '${NAMINGS[i * 2 + 1]}'\n") }
     t.wrong(m)
     fail Stop {}
+}
+
+/// Whether a character may have several bytes, by the locale.
+priv fn speaks_utf8() -> bool needs { std.sys.Env } {
+    for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
+        if std.os.env_bytes(name) is .Some(v) {
+            if v.len() == 0 { continue }
+            let low: Vec<u8> = []
+            for c in v.view_of() { if c != '-' { low.push(std.text.ascii_lower(c)) } }
+            return std.bytes.find(low, 0, low.len(), "utf8") < low.len()
+        }
+    }
+    false
 }

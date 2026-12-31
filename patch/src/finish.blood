@@ -17,10 +17,11 @@ fn Run.hunks(mut r: Run, mut p: Input, mut h: Header, mut j: Job, b: Body, moves
         if j.reverse { hunk.turn() }
         let at: i64 = 0
         let fuzz: i64 = 0
+        let shift = g.shift
         let most = std.num.min(r.o.fuzz, std.num.max(hunk.lead(), hunk.tail())).to_i64()
         if !j.skip && !(r.o.merge is .No) {
-            r.merge(mut g, b, hunk, total)?
-            mismatch = mismatch || g.shift != 0
+            let forced = r.merge(mut g, b, hunk, total)?
+            mismatch = mismatch || forced || g.shift != 0
             continue
         }
         if !j.skip {
@@ -52,8 +53,10 @@ fn Run.hunks(mut r: Run, mut p: Input, mut h: Header, mut j: Job, b: Body, moves
                 continue()
             }
         }
-        if j.skip || at == 0 {
-            let line = (if hunk.old.len() == 0 { hunk.first() } else { hunk.first() }) + g.growth
+        let late = at != 0 && !j.skip && g.is_late(hunk, at)
+        if late { r.t.tell("misordered hunks! output would be garbled\n"); g.shift = shift }
+        if j.skip || at == 0 || late {
+            let line = (if late { at } else { hunk.first() }) + g.growth
             failed += 1
             if j.skip {
                 if r.t.verbose { r.t.say(std.bytes.of_str("Hunk #$total ignored at $line.\n")) }
@@ -78,13 +81,13 @@ fn Run.hunks(mut r: Run, mut p: Input, mut h: Header, mut j: Job, b: Body, moves
     }
     if h.form is .Unified | .Context && total == 0 && !h.git { fail r.t.fatal("malformed patch") }
     // A file that isn't there can't be given back unchanged.
-    if failed > 0 && failed == total && !j.skip && !j.seen.there && h.gone[OLD] == 0 && h.gone[NEW] == 0 && !(j.empty[NEW] && known(r.kept, j.input)) && !r.o.dry && r.o.output is .None {
+    if failed > 0 && failed == total && !j.skip && !j.seen.there && h.gone[OLD] == 0 && h.gone[NEW] != 2 && !(j.empty[NEW] && known(r.kept, j.input)) && !r.o.dry && r.o.output is .None {
         r.back_up(j.output, j.guarded, j.seen, [], true)?
         fail r.t.fatal_file("Can't reopen file", j.input, 2)
     }
     // Those of git wait for the end, and so does the complaint about a backup.
-    let late = h.git && failed > 0 && failed == total && known(r.kept, j.output)
-    if !j.skip && !late { r.keep(mut g, h, j, b, moves, done, link, failed > 0 && failed == total, mismatch)? }
+    let deferred = h.git && failed > 0 && failed == total && known(r.kept, j.output)
+    if !j.skip && !deferred { r.keep(mut g, h, j, b, moves, done, link, failed > 0 && failed == total, mismatch)? }
     if failed > 0 && j.quiet { r.status = 1 }
     else if failed > 0 {
         r.status = 1
@@ -102,15 +105,18 @@ fn Run.hunks(mut r: Run, mut p: Input, mut h: Header, mut j: Job, b: Body, moves
         r.t.say(m)
         if into is .Some(f) { r.save_rejects(f, j.guarded && r.o.rejects is .None && r.o.output is .None, rejects)? }
     }
-    if late && !j.skip { r.keep(mut g, h, j, b, moves, done, link, true, mismatch)? 
+    if deferred && !j.skip { r.keep(mut g, h, j, b, moves, done, link, true, mismatch)? 
     }
 }
 
-/// Applies a hunk that fits. Where one doesn't, the original compares line by line and may write both sides of a
-/// conflict. That isn't done here, and nothing is written then.
-priv fn Run.merge(mut r: Run, mut g: Progress, b: Body, h: Hunk, number: u64) needs { Os } fails { Stop } {
+/// Applies a hunk that fits, or one whose place is certain. For any other nothing is written.
+/// True when it didn't fit.
+priv fn Run.merge(mut r: Run, mut g: Progress, b: Body, h: Hunk, number: u64) -> bool needs { Os } fails { Stop } {
     let at = g.find(b, h, 0, r.o.loose)
-    if at == 0 { fail r.t.fatal(std.bytes.of_str("hunk #$number doesn't fit, and --merge can't write conflicts yet; try without it")) }
+    if at == 0 || g.is_late(h, at) {
+        if at == 0 && !r.o.loose && r.settle_hunk(mut g, b, h, number) { return true }
+        fail r.t.fatal(std.bytes.of_str("hunk #$number doesn't fit, and its place isn't certain enough for --merge; try without it"))
+    }
     if r.t.verbose {
         // Each change is named by where it was, and how long it is now.
         let m: Vec<u8> = std.bytes.of_str("Hunk #$number merged at ")
@@ -133,9 +139,10 @@ priv fn Run.merge(mut r: Run, mut g: Progress, b: Body, h: Hunk, number: u64) ne
         }
         m.push_str(".\n")
         r.t.say(m)
-        g.added += added
     }
+    for x in h.new { if x.kind == '+' { g.added += 1 } }
     g.apply(b, h, at, .None)
+    false
 }
 
 priv fn Run.reject_header(r: Run, h: Header, form: Form, mut out: Vec<u8>) {
@@ -171,7 +178,7 @@ priv fn Run.save_rejects(mut r: Run, name: [u8], guarded: bool, text: [u8]) need
 }
 
 /// Decides what becomes of the file, and does it now or when all of a git diff is read.
-priv fn Run.keep(mut r: Run, mut g: Progress, h: Header, j: Job, b: Body, moves: bool, done: bool, link: bool, none_fit: bool, mismatch: bool) needs { Os } fails { Stop } {
+fn Run.keep(mut r: Run, mut g: Progress, h: Header, j: Job, b: Body, moves: bool, done: bool, link: bool, none_fit: bool, mismatch: bool) needs { Os } fails { Stop } {
     g.keep(b, b.lines())
     let empty = g.out.len() == 0
     if r.o.output is .Some(_) {
@@ -180,8 +187,8 @@ priv fn Run.keep(mut r: Run, mut g: Progress, h: Header, j: Job, b: Body, moves:
         return
     }
     let goes = empty && (r.o.remove_empty || h.gone[NEW] == 2 && !r.o.posix)
-    if h.gone[NEW] == 2 && !empty && !moves && !r.o.posix {
-        r.t.tell(r.named(if r.o.dry { "Not deleting file " } else { "Not deleting file " }, j.output, " as content differs from patch\n"))
+    if h.gone[NEW] == 2 && !empty && !moves && (!r.o.posix || r.o.remove_empty) {
+        r.t.tell(r.named("Not deleting file ", j.output, " as content differs from patch\n"))
         r.status = 1
     }
     if r.o.dry { return }

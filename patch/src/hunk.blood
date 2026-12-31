@@ -19,6 +19,8 @@ pub struct Hunk {
     short: bool = false
     /// Whether it came from a context diff.
     context: bool = false
+    /// Whether the lines behind its last change don't count as such, so that it only fits at the end of the file.
+    lost: bool = false
 }
 
 pub fn Hunk.line(h: Hunk, r: Row) -> [u8] { h.text[r.from..r.to] }
@@ -40,6 +42,7 @@ pub fn Hunk.lead(h: Hunk) -> u64 {
     n
 }
 pub fn Hunk.tail(h: Hunk) -> u64 {
+    if h.lost { return 0 }
     let n: u64 = 0
     while n < h.old.len() && n < h.new.len() && h.old[h.old.len() - 1 - n].kind == ' ' && h.new[h.new.len() - 1 - n].kind == ' ' { n += 1 }
     n
@@ -281,7 +284,8 @@ priv fn Input.context(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fa
     let end = line.len()
     while end > stars && line[end - 1] == '\n' { end -= 1 }
     if end > stars && line[end - 1] == '\r' { end -= 1 }
-    h.label = line[stars..end].to_vec()
+    // Only what stands behind all the stars that diff writes.
+    if stars >= 15 { h.label = line[15..end].to_vec() }
     let number = p.line
     // What stops here lost a hunk, and isn't the end of the patch.
     if !p.next(mut line) { fail t.fatal("unexpected end of file in patch") }
@@ -313,7 +317,9 @@ priv fn Input.context(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fa
     while new.len() < n.1 {
         let (at, before) = (p.at, p.line)
         let got = p.whole(mut line, mut t)
-        if new.len() == 0 && got && line.len() > 1 && (line[0] == '!' || line[0] == '+') && line[1] == '*' { fail malformed(mut t, before, line) }
+        if new.len() == 0 && got && (line[0] == '!' || line[0] == '+') && !begins_row(line, '+') { fail malformed(mut t, before, line) }
+        // The original takes such a line for more of the hunk, which then seems to end with a change.
+        if new.len() == 0 && got && std.bytes.starts_with(line, "--") { h.lost = true }
         if new.len() == 0 && (!got || !begins_row(line, '+') || line[0] == '\n' && shared == n.1) { p.at = at; p.line = before; break }
         if !got {
             if n.1 - new.len() > 3 { fail t.fatal("unexpected end of file in patch") }
@@ -333,7 +339,7 @@ priv fn Input.context(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fa
     // `!` is a line that changed, so the other half has to be there. GNU patch loses such a line and says nothing.
     if bangs && (old.len() == 0 && a.1 > 0 || new.len() == 0 && n.1 > 0) { fail t.fatal(std.bytes.of_str("replacement text or line numbers mangled in hunk at line ${back_line + 1}")) }
     // The shared lines of the half that is there stand for the other.
-    let none = old.len() == 0 && a.1 == 1
+    let none = old.len() == 0 && a.1 == 1 && new.len() > 0
     for r in new { if r.kind == ' ' { none = false } }
     // `*** 5 ****` is one line, or none behind the fifth.
     if none { a.1 = 0 }

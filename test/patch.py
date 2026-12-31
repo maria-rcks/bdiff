@@ -6,22 +6,29 @@
 GNU_PATCH names the original, which has to be 2.7.6: later versions answer differently. The hand-written cases, the
 questions at a terminal and the checks for safety always run. Random patches follow for SECONDS, 20 by default.
 """
-import collections, itertools, os, pty, random, select, shutil, signal, stat, subprocess, sys, tempfile, time
+import collections, difflib, itertools, os, pty, random, select, shutil, signal, stat, subprocess, sys, tempfile, time
 from concurrent.futures import ProcessPoolExecutor
 
 OURS = os.path.abspath(os.environ.get('PATCH', 'out/patch'))
 REF = os.path.abspath(os.environ.get('GNU_PATCH', '/usr/bin/patch'))
 DIFF = os.environ.get('ORIGINAL', '/usr/bin/diff')
 ENV = dict(LC_ALL='C', TZ='UTC0', PATH='/usr/bin:/bin')
+ED = shutil.which('ed', path=ENV['PATH'])
 SPOT = '/dev/shm' if os.access('/dev/shm', os.W_OK) else None
 
 # Where ours is meant to differ, by the beginning of the case's name. docs/patch.md has the reasons.
-MEANT = ('ed', 'merge', 'opt [\'-x3\'', 'opt [\'-e\'', 'opt [\'-n\'', 'opt [\'-c\'', 'version', "env {'PATCH_GET'", "env {'SIMPLE_BACKUP_SUFFIX': 'a/b'}")
+MEANT = ('opt [\'-x3\'', 'opt [\'-e\'', 'opt [\'-n\'', 'opt [\'-c\'', 'version', "env {'PATCH_GET'", "env {'SIMPLE_BACKUP_SUFFIX': 'a/b'}")
 
 
 def meant(name):
     # A dry run refuses what the real one would, and names that lead out are refused in either direction.
     return name.startswith(MEANT) or name.startswith('out ') and ('--dry-run' in name or '-R' in name)
+
+
+def refused(c, b):
+    """Whether ours left a merge alone that it isn't certain of."""
+    kept = {k: ('file', oct(v[1]) if isinstance(v, tuple) else '0o644', v[0] if isinstance(v, tuple) else v) for k, v in c[1].items()}
+    return b[0] == 2 and b"certain enough for --merge" in b[2] and b[3] == kept
 
 
 def tree(d):
@@ -123,7 +130,6 @@ def formats():
     ('context',{'f':B},['-p0'],b'*** f\n--- f\n***************\n*** 1,5 ****\n  a\n  b\n! c\n  d\n  e\n--- 1,5 ----\n  a\n  b\n! C\n  d\n  e\n'),
     ('context rej',{'f':b'z\n'},['-p0'],b'*** f\n--- f\n***************\n*** 1,5 ****\n  a\n  b\n! c\n  d\n  e\n--- 1,5 ----\n  a\n  b\n! C\n  d\n  e\n'),
     ('normal',{'f':B},['f'],b'3c3\n< c\n---\n> C\n'),('normal rej',{'f':b'z\n'},['f'],b'3c3\n< c\n---\n> C\n'),('normal add',{'f':B},['f'],b'2a3,4\n> x\n> y\n'),
-    ('ed',{'f':B},['f'],b'3c\nC\n.\n'),('ed e',{'f':B},['-e','f'],b'3c\nC\n.\n'),
     ('fmt ctx',{'f':b'z\n'},['-p0','--reject-format=context'],u(b'f',b'f')),
     ('merge',{'f':B.replace(b'c',b'q')},['--merge','-p0'],u(b'f',b'f')),('merge3',{'f':B.replace(b'c',b'q')},['--merge=diff3','-p0'],u(b'f',b'f')),
     ('merge done',{'f':B.replace(b'c',b'C')},['--merge','-p0'],u(b'f',b'f')),
@@ -426,6 +432,25 @@ def more():
     q = b'b\n1\n'; new = b'--- /dev/null\n+++ f\n@@ -0,0 +1 @@\n+new\n'; end = b'\\ No newline at end of file\n'
     for before in (b'--- q\n+++ q\n', b'*** q\n--- q\n', b'*** q\n', b'*** q\n junk\n', b'Index: q\n--- q\n+++ q\n junk\n', b'+++ q\n'):
         for o in ([], ['--posix']): yield f'more: header without hunks {before!r}', {'q': q, 'f': b''}, ['-p0', *o], before + new
+    n = {'g': b'a\n', 'd/g': b'c\n', 'e': b'', 'd/e': b'', 'longer': b'x\n'}
+    for a, z in itertools.permutations(('g', 'd/g', 'e', 'd/e', 'longer', 'no', 'd/no', '/dev/null'), 2):
+        for k in (b'@@ -0,0 +1 @@\n+X\n', b'@@ -1 +0,0 @@\n-a\n', b'@@ -1 +1 @@\n-a\n+X\n'):
+            for o in ([], ['-R'], ['--posix'], ['-f']): yield f'more: names {a} {z}', n, ['-p0', *o], f'--- {a}\n+++ {z}\n'.encode() + k
+    v = b''.join(b'%d\n' % i for i in range(1, 21))
+    for k in (b'1a2\n> X\n', b'2a2\n> X\n', b'6a2\n> X\n', b'4d3\n< 4\n', b'5a6\n> Y\n', b'9a9\n> Y\n'):
+        for first in (b'5a6\n> X\n', b'5,8d4\n< 5\n< 6\n< 7\n< 8\n', b'1,3d0\n< 1\n< 2\n< 3\n'): yield 'more: hunks out of order', {'f': v}, ['-p0'], b'Index: f\n' + first + k
+    for c in (1, 2, 3):
+        half = b'*** f\n--- f\n***************\n*** %d,%d ****\n' % (10 - c, 10 + c) + b''.join((b'- %d\n' if i == 10 else b'  %d\n') % i for i in range(10 - c, 11 + c)) + b'--- %d,%d ----\n' % (10 - c, 9 + c)
+        for t in (b'', b'-- \n', b'--- q\n+++ q\n@@ -1 +1 @@\n-b\n+B\n', b'- x\n', b'text\n'):
+            for o in ([], ['-F0'], ['-F3'], ['-R']): yield f'more: half a hunk, then {t!r}', {'f': v, 'q': q}, ['-p0', *o], half + t
+    for h in (b'', b'text\n', b'Prereq: x\n'): yield 'more: a context hunk without a name', {'f': b'a\n'}, ['-p0'], h + b'***************\n*** 1 ****\n! a\n--- 1 ----\n! X\n'
+    for t in (b'b\n', q, b'0\nb\n'):
+        for o in ([], ['--posix'], ['--posix', '-E'], ['-E']): yield 'more: what is left of a file that goes', {'q': t}, ['-p0', *o], b'--- q\n+++ /dev/null\n@@ -1 +0,0 @@\n-b\n'
+    cr = {'q': b'b\r\n1\r\n'}; hunk = b'@@ -1,2 +1,2 @@\n-b\n+B\n 1\n'
+    for h in (b'1,5d0\n--- q\n x\r\n', b'1c1\n< x\r\n--- q\n+++ q\n', b'--- q\n x\r\n'):
+        for b in (hunk, hunk.replace(b'\n', b'\r\n')): yield f'more: CR LF before a hunk {h!r}', cr, ['-p0'], h + b
+    for x in (b'===\n', b'x\n', b''): yield 'more: a normal diff with a line in between', {'q': q}, ['-p0'], b'Index: q\n1d0\n' + x + b'< b\n'
+    for u in (b'--- q\n', b'--- q\n+++ q\n'): yield 'more: no file, and then a name', {'q': q}, ['-p0'], b'--- /dev/null\n' + u + b'@@ -0,0 +1 @@\n+X\n'
     for stars in (7, 8, 14, 16): yield f'more: {stars} stars', {'f': b'a\nb\nc\nd\n'}, ['-p0'], b'*** f\n--- f\n***************\n*** 1 ****\n! a\n--- 1 ----\n! A\n' + b'*' * stars + b'\n*** 4 ****\n! d\n--- 4 ----\n! D\n'
     for c in (b'1c', b'1c ', b'1,c1', b'1c1,', b'1c1\t', b'1,,2c1', b'2a'): yield f'more: normal {c!r}', {'q': q, 'f': b'x\n'}, ['-p0'], b'Index: q\n' + c + b'\n< b\n---\n> Q\n--- f\n+++ f\n@@ -1 +1 @@\n-x\n+X\n'
     for what in (b'new', b'deleted'):
@@ -537,6 +562,65 @@ def merge(r):
     return {"f": (base, 0o644)}, ['--merge' if r.random() < .8 else '--merge=diff3', '-p0'] + r.choice([[], [], ['--verbose'], ['-R'], ['-b'], ['--dry-run'], ['-s']]), st + d
 
 
+def conflict(r):
+    """For --merge, with the same places changed on both sides."""
+    odd = r.choice([0, .1, .3])
+    lines = lambda n: [r.choice([b'', b'}', b'{', b'  return 0;']) if r.random() < odd else b'%s%d' % (r.choice([b'int a', b'  x', b'call ', b'\ty']), r.randrange(400)) for _ in range(n)]
+    def change(s, n):
+        s = list(s)
+        for _ in range(n):
+            i = r.randrange(len(s) + 1); w = r.random(); m = r.choice([1, 1, 2, 3])
+            if w < .5: s[i:i + m] = lines(r.choice([1, 1, 2, 3]))
+            elif w < .7: del s[i:i + m]
+            else: s[i:i] = lines(m)
+        return s
+    old = lines(r.choice([10, 20, 40, 80])); new = change(old, r.choice([1, 1, 2, 3])); mine = list(old)
+    for t, i1, i2, j1, j2 in reversed(difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()):
+        if t == 'equal': continue
+        w = r.random(); more = new[j1:j2] + lines(1)
+        if w < .35: mine[i1:i2] = lines(r.choice([0, 1, 2, 3, 4]))
+        elif w < .55: mine[i1:i2] = new[j1:j2]
+        elif w < .7: mine[i1:i2] = more if r.random() < .5 else more[::-1]
+    if r.random() < .4: mine = change(mine, 1)
+    if r.random() < .3: mine = lines(r.choice([1, 3])) + mine
+    old, new, mine = (b''.join(x + b'\n' for x in s) for s in (old, new, mine))
+    d = body(diff(r, old, new, r.choice([['-U3'], ['-U3'], ['-U3'], ['-U5'], ['-c']])))
+    return {'f': (mine, 0o644)}, [r.choice(['--merge', '--merge', '--merge=diff3']), '-p0'] + r.choice([[], [], ['--verbose'], ['-R'], ['-b'], ['--dry-run'], ['-s'], ['-o', 'O'], ['-DX']]), (b'*** f\n--- f\n' if d.startswith(b'****') else b'--- f\n+++ f\n') + d
+
+
+def merges():
+    """Every small change against every small text in its place."""
+    for old, new in itertools.product(('', 'c', 'cd', 'cde'), ('', 'X', 'XY', 'cX', 'Xc', 'XX')):
+        if not old and ('c' in new or not new): continue
+        d = '--- f\n+++ f\n@@ -3,%d +3,%d @@\n' % (6 + len(old), 6 + len(new)) + ''.join(x + '\n' for x in [' p', ' q', ' r'] + ['-' + x for x in old] + ['+' + x for x in new] + [' s', ' t', ' u'])
+        for n in range(3):
+            for there in itertools.product('cdXYQ', repeat=n):
+                for o in ('--merge', '--merge=diff3'): yield f'merge -{old} +{new} on {"".join(there)}', {'f': ''.join(x + '\n' for x in '12pqr' + ''.join(there) + 'stu34').encode()}, ['-p0', o], d.encode()
+
+
+def script(r):
+    """What diff -e writes, and now and then with a line that doesn't belong."""
+    words = [b'a', b'b', b'.', b'..', b'x y', b'', b'.x', b'c', b'2d', b'  z']
+    old = b''.join(r.choice(words) + b'\n' for _ in range(r.choice([0, 1, 3, 8, 30]))); new = edit(r, old, r.choice([1, 2, 4]))
+    if r.random() < .1: old = old[:-1]
+    s = diff(r, old, new, ['-e'])
+    if r.random() < .3 and s:
+        l = s.splitlines(True); i = r.randrange(len(l)); l[i] = r.choice([b'1d\n', b'.\n', b'', b'd\n', b's/.//\n', b'9a\n', b'x\n', b'i\n', l[i] * 2]); s = b''.join(l)
+    return {'f': (old, 0o644)}, r.choice([['f'], ['f', '-b'], ['-e', 'f'], ['-E', 'f'], ['f', '--verbose'], ['-R', 'f'], ['-s', 'f']]), s
+
+
+def scripts():
+    """Scripts for ed. GNU patch hands them to that program."""
+    if not ED: return
+    b = b'a\nb\nc\nd\ne\n'; f = {'f': b, 'g': b'a\n'}; u = b'--- g\n+++ g\n@@ -1 +1 @@\n-a\n+A\n'
+    for c in (b'2c', b'2,3c', b'2a', b'2i', b'2d', b'2,4d', b'0a', b'0i', b'0c', b'0d', b'9d', b'9a', b'3,2d', b'2,9d', b'2,2c', b',d', b'2,d', b',2d', b'd', b'a', b'c', b'i', b's/a/b/', b'2s/.//', b's/.//', b'2,3i', b'$d', b'2p', b'2', b'2d ', b'02d', b'2 d', b'99999999999999999999d', b'w', b'q', b'!ls'):
+        yield f'ed {c!r}', f, ['f'], c + b'\n' + (b'NEW\n.\n' if c[-1:] in b'aci' else b'')
+    for x in (b'2c\nB\n', b'2c\nB\n..\n.\ns/.//\na\nq\n.\n', b'2a\n.\n', b'2c\n. \n.\n', b'2c\nx\n.', b'2c\nx\n.\n1d\n2c\ny\n.\n1a\nz\n.\n', b'2d\n\n1d\n', b'2d\n9d\n1d\n', b'3s/.//\n3s/.//\n', b'2c\n\0\n.\n', b'2a\n1d\n.\n', b'x\r\n3d\n', b'2d\r\n3d\n', b'3d\n2d\r\n', b'2d3\n3d\n', b'x\n2d3\n3d\n', b'3d\n2d3\n', b'  3d\n  1d\n', b'text\n3d\n' + u, u + b'3d\n'):
+        for o in (['f'], ['-e', 'f'], ['-b', 'f'], ['-u', 'f']): yield f'ed {x!r}', f, o, x
+    for h in (b'Index: f\n', b'Index: f\r\n', b'--- f\n+++ f\n', b'*** f\n--- f\n', b'--- f\n+++ /dev/null\n', b'--- /dev/null\n+++ f\n', b'--- no\n', b'Prereq: zz\nIndex: f\n', b'diff --git a/f b/f\n', u + b'Index: f\n', u + b'--- no\n', b''):
+        for o in (['-p0'], ['-p0', '--posix'], ['-p0', '-E'], ['-p0', '-t']): yield f'ed under {h!r}', f, o, h + b'1,5d\n'; yield f'ed under {h!r}', f, o, h + b'1d\n'
+
+
 def ask(prog, files, args, patch, answers):
     d=tempfile.mkdtemp(dir='/dev/shm')
     for n,c in files.items(): open(d+'/'+n,'wb').write(c)
@@ -593,11 +677,9 @@ def at_random(job):
     end = time.time() + seconds; count = collections.Counter(); bad = []; i = 0
     while time.time() < end:
         s = seed * 1000003 + i; i += 1; r = random.Random(s)
-        c = (kind,) + (merge(r) if kind == 'merge' else one(r, kind)); a, b = both(c); count['cases'] += 1
+        c = (kind,) + (merge(r) if kind == 'merge' else conflict(r) if kind == 'conflict' else script(r) if kind == 'ed' else one(r, kind)); a, b = both(c); count['cases'] += 1
         if a[0] == b[0] == 2 and '-o' in c[2]: a[3].pop('O', 0); b[3].pop('O', 0)  # GNU empties it first
-        if b"can't write conflicts" in b[2]:
-            untouched = {k: ('file', oct(v[1]), v[0]) for k, v in c[1].items()}
-            count['refused' if b[3] == untouched else 'TOUCHED'] += 1; continue
+        if b'certain enough for --merge' in b[2]: count['refused' if refused(c, b) else 'TOUCHED'] += 1; continue
         if a == b: continue
         if a[0] == b[0] == 2 and a[3] == b[3]: count['other words'] += 1; continue
         count['differ'] += 1; bad.append((len(c[3]), s, c[1:], a, b))
@@ -652,10 +734,11 @@ def main():
     if not said.startswith(b'GNU patch 2.7.6'): sys.exit('GNU_PATCH has to be GNU patch 2.7.6')
     bad = 0
     with ProcessPoolExecutor(4) as pool:
-        cases = [c for f in (everyday, formats, several, odd, names, options_given, sides, moves, backups, escapes, more) for c in f()]
+        cases = [c for f in (everyday, formats, several, odd, names, options_given, sides, moves, backups, escapes, more, merges, scripts) for c in f()]
         for c, (a, b) in zip(cases, pool.map(both, cases, chunksize=16)):
-            if a != b and not meant(c[0]): bad += 1; show(c[0], c[2], a, b)
+            if a != b and not meant(c[0]) and not refused(c, b): bad += 1; show(c[0], c[2], a, b)
         print(len(cases), 'cases,', bad, 'differ')
+        if not ED: print('scripts for ed: not checked, GNU patch needs an ed for them')
         cases = list(damaged()); taken = 0
         for c, (a, b) in zip(cases, pool.map(both, cases, chunksize=16)):
             if trusting(a, b): taken += 1; show(c[0], c[2], a, b)
@@ -671,10 +754,10 @@ def main():
         bad += taken + wrong + late + full_disk()
         if seconds > 0:
             print('seed', seed)
-            for kind, count, worst in pool.map(at_random, [(seed, seconds, k) for k in ('plain', 'multi', 'git', 'broken', 'merge')]):
+            for kind, count, worst in pool.map(at_random, [(seed, seconds, k) for k in ('plain', 'multi', 'git', 'broken', 'merge', 'conflict') + (('ed',) if ED else ())]):
                 print(f'{kind}:', dict(count))
                 for _, s, c, a, b in worst: show(f'{kind} {s} {c[2]!r:.600}', c[1], a, b)
-                bad += count['TOUCHED'] + (count['differ'] if kind in ('plain', 'merge') else 0)
+                bad += count['TOUCHED'] + (count['differ'] if kind in ('plain', 'merge', 'conflict', 'ed') else 0)
     sys.exit(bad != 0)
 
 

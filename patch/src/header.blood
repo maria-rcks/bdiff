@@ -57,11 +57,17 @@ pub struct Header {
     names: Vec<Name> = []
     /// For each side 2 when it says there is no file, 1 when the file may just as well be empty.
     gone: [u8; 2] = [0, 0]
+    /// The same, by the lines that git writes and not by the names.
+    told: [u8; 2] = [0, 0]
     modes: [i32; 2] = [0, 0]
     /// Whether git says that the file is empty on a side.
     hollow: [bool; 2] = [false, false]
     rename: bool = false
     copy: bool = false
+    /// Which of the lines `rename from`, `rename to`, `copy from` and `copy to` there were. It takes both of a kind.
+    ends: [bool; 4] = [false, false, false, false]
+    /// Whether a hunk follows, and not only the lines that git writes.
+    hunk: bool = false
     prereq: Vec<u8> = []
     /// Whether a carriage return hides the stars at the end of a context range.
     bare: bool = false
@@ -99,21 +105,6 @@ priv fn may_begin(s: [u8]) -> bool {
     at == s.len()
 }
 
-/// `N[,M]c[N[,M]]`: 1 for a line of an ed script, 2 for one of a normal diff.
-priv fn command(s: [u8]) -> u8 {
-    let at: u64 = 0
-    if !digits(s, mut at) { return 0 }
-    if at < s.len() && s[at] == ',' { at += 1; if !digits(s, mut at) { return 0 } }
-    if at == s.len() { return 0 }
-    let c = s[at]
-    at += 1
-    if at == s.len() || s[at] == '\n' || s[at] == '\r' { return if c == 'a' || c == 'c' || c == 'd' || c == 'i' || c == 's' { 1 } else { 0 } }
-    if c != 'a' && c != 'c' && c != 'd' { return 0 }
-    if !digits(s, mut at) { return 0 }
-    if at < s.len() && s[at] == ',' { at += 1; if !digits(s, mut at) { return 0 } }
-    if at == s.len() || s[at] == '\n' || s[at] == '\r' || s[at] == ' ' { 2 } else { 0 }
-}
-
 priv fn blank(c: u8) -> bool { c == ' ' || (c >= '\t' && c <= '\r') }
 
 /// Goes over text up to the first hunk of the next patch, and says what it is. `.Unknown` when there is none.
@@ -126,10 +117,17 @@ pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64
     // The name behind `***` or `+++`, and the one behind `---`: which is old and which new, only the hunk tells.
     let marked = Side {}
     let dashed = Side {}
-    let last_command: u8 = 0
     let begun: Option<(u64, u64, bool)> = .None
-    let command_at: u64 = 0
-    let command_line: u64 = 0
+    // Whether a line that begins a normal diff came at all. The original then takes any later one with `<` or `>` for
+    // its first, and the line before that for the beginning, which leaves a diff without hunks.
+    let opened = false
+    // The same before any name. From then on text that ends in CR LF counts for the lines of the patch too.
+    let numbered = false
+    // The first line of what may be a script for ed: where, on which line, and how far any of them is indented.
+    let script: Option<(u64, u64)> = .None
+    let script_indent: u64 = 0
+    // Whether a line came first that begins a normal diff, and is no command. What follows is no script then.
+    let other = false
     let git_names: Vec<Vec<u8>> = []
     let extended = false
     // Whether a hunk was found, and not only the end of an empty git patch.
@@ -146,10 +144,14 @@ pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64
             h.line = p.line
             h.shown = if number > 1 { number - 1 } else { 1 }
             h.cut = p.cut_short() && p.at > h.from
-            if last_command == 1 && (wanted is .Unknown | .Ed) {
+            if script is .Some(x) {
                 h.form = .Ed
-                h.to = command_at
-                h.line = command_line
+                h.to = x.0
+                h.line = x.1
+                h.indent = script_indent
+                h.shown = x.1
+                // Such lines aren't taken for ones that lost their CR LF on the way.
+                h.strip_cr = false
             } else if extended { h.form = .Unified }
             break
         }
@@ -161,7 +163,12 @@ pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64
         }
         let s = line[k..]
         let cr = s.len() >= 2 && s[s.len() - 2] == '\r' && s[s.len() - 1] == '\n'
-        let now: u8 = if known || labelled { command(s) } else { 0 }
+        if (known || labelled || wanted is .Ed) && !other && !p.cut_short() {
+            if command_of(s) is .Some(_) {
+                if script is .None { script = .Some((at, number)) }
+                script_indent = std.num.max(script_indent, indent)
+            } else if script is .None && may_begin(s) { other = true }
+        }
         let found: Form = .Unknown
         if begun is .Some(b) && (std.bytes.starts_with(s, "< ") || std.bytes.starts_with(s, "> ")) && (wanted is .Unknown | .Normal) {
             h.form = .Normal
@@ -171,8 +178,10 @@ pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64
             if b.2 { h.strip_cr = true }
             break
         }
-        begun = if (known || labelled) && may_begin(s) { .Some((at, number, cr)) } else { .None }
-        if now == 1 && last_command != 1 || now == 2 { command_at = at; command_line = number; last_command = now }
+        if numbered && dashed.given && !marked.given && cr { h.strip_cr = true }
+        numbered = numbered || may_begin(s)
+        opened = opened || (known || labelled) && may_begin(s)
+        begun = if opened { .Some((at, number, cr)) } else { .None }
         if std.bytes.starts_with(s, "diff --git ") {
             if extended || h.git && h.names[OLD].path is .Some(_) && h.names[NEW].path is .Some(_) && extended {
                 // An empty patch ends where the next one begins.
@@ -191,24 +200,25 @@ pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64
             h.hollow = [false, false]
             h.rename = false
             h.copy = false
+            h.ends = [false, false, false, false]
             git_names = split_git(s[11..])
             labelled = true
         } else if h.git && extension(s, mut h, mut extended) {}
         else if std.bytes.starts_with(s, "*** ") && !(stars && (wanted is .Unknown | .Context)) {
-            marked.take(s[4..], strip)
+            marked.take(s[4..], strip, false)
             labelled = true
             if cr { h.strip_cr = true }
         } else if std.bytes.starts_with(s, "+++ ") {
-            marked.take(s[4..], strip)
+            marked.take(s[4..], strip, false)
             labelled = true
             if cr { h.strip_cr = true }
         } else if std.bytes.starts_with(s, "--- ") {
-            dashed.take(s[4..], strip)
+            dashed.take(s[4..], strip, true)
             labelled = true
             if cr { h.strip_cr = true }
         } else if std.bytes.starts_with(s, "Index:") {
-            h.names[INDEX] = whole_name(s[6..], strip)
-            if cr { h.strip_cr = true }
+            // One that ends in CR LF names no file, as the return would be part of its name.
+            if cr { h.strip_cr = true } else { h.names[INDEX] = whole_name(s[6..], strip) }
             labelled = true
         } else if std.bytes.starts_with(s, "Prereq:") {
             let i: u64 = 7
@@ -219,7 +229,7 @@ pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64
         } else if std.bytes.starts_with(s, "@@ -") && (wanted is .Unknown | .Unified) {
             if known || labelled { found = .Unified }
         } else if stars && std.bytes.starts_with(s, "*** ") && (wanted is .Unknown | .Context) {
-            found = .Context
+            if known || labelled { found = .Context }
         }
         if !(found is .Unknown) {
             h.form = found
@@ -233,6 +243,7 @@ pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64
         stars = std.bytes.starts_with(s, SEPARATOR)
         continue()
     }
+    h.told = h.gone
     // The names in the first line of a git patch count where no others are given.
     if hunk && h.form is .Unified {
         if git_names.len() == 2 {
@@ -243,18 +254,21 @@ pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64
         h.names[NEW] = marked.name.clone()
         // Without such a line, a hunk that has nothing on a side only says that the file may be empty there.
         let e = std.bytes.find_byte(p.data, h.to, p.data.len(), '\n')
-        h.gone[OLD] = if dashed.given { dashed.gone } else if std.bytes.find(p.data, h.to, e, "-0,0 ") < e { 1 } else { h.gone[OLD] }
-        h.gone[NEW] = if marked.given { marked.gone } else if std.bytes.find(p.data, h.to, e, "+0,0 ") < e { 1 } else { h.gone[NEW] }
+        h.gone[OLD] = if dashed.given { dashed.gone } else if at_nothing(p.data[h.to..e], " -0") { 1 } else { h.gone[OLD] }
+        h.gone[NEW] = if marked.given { marked.gone } else if at_nothing(p.data[h.to..e], " +0") { 1 } else { h.gone[NEW] }
     } else {
         let (old, new) = if h.form is .Unified { (dashed, marked) } else { (marked, dashed) }
         if old.given { h.names[OLD] = old.name.clone(); h.gone[OLD] = old.gone }
         if new.given { h.names[NEW] = new.name.clone(); h.gone[NEW] = new.gone }
-        if h.git && git_names.len() == 2 {
+        if h.git && git_names.len() == 2 && !(h.form is .Ed) {
             for side in 0..2 {
                 if h.names[side].path is .None { h.names[side] = Name { path: stripped(git_names[side], strip) } }
             }
         }
     }
+    // A script says nothing about a file that comes or goes, and asks for no version.
+    if h.form is .Ed { h.gone = [0, 0]; h.prereq = [] }
+    h.hunk = hunk
     if h.shown == 0 { h.shown = h.line }
     p.at = h.to
     p.line = h.line
@@ -268,9 +282,12 @@ priv struct Side { given: bool = false, name: Name = Name {}, gone: u8 = 0 }
 
 /// Takes a name from its line. `/dev/null` doesn't take back one from an earlier header that no hunk followed: the file
 /// of that one then counts, and a part of the patch that got lost doesn't pass unnoticed.
-priv fn Side.take(mut d: Side, s: [u8], strip: Option<u64>) {
+priv fn Side.take(mut d: Side, s: [u8], strip: Option<u64>, lasts: bool) {
     let n = name_of(s, strip)
-    d.gone = nothing(s, n)
+    // Nothing is left of the name without its first parts, so the line says nothing.
+    if n.path is .None && !is_null(s) && !is_blank(s) { return }
+    // Without a time of its own a line with `---` leaves what an earlier one said about the file.
+    if !lasts || is_null(s) || n.time is .Some(_) { d.gone = nothing(s, n) }
     if is_null(s) { n.path = d.name.path.clone() }
     d.name = move n
     d.given = true
@@ -289,6 +306,7 @@ pub fn Header.turn(mut h: Header) {
     h.names[OLD] = h.names[NEW].clone()
     h.names[NEW] = move a
     h.gone = [h.gone[1], h.gone[0]]
+    h.told = [h.told[1], h.told[0]]
     h.modes = [h.modes[1], h.modes[0]]
     h.hollow = [h.hollow[1], h.hollow[0]]
 }
@@ -317,8 +335,10 @@ priv fn extension(s: [u8], mut h: Header, mut extended: bool) -> bool {
     else if std.bytes.starts_with(s, "new mode ") { h.modes[NEW] = octal(s[9..]) }
     else if std.bytes.starts_with(s, "deleted file mode ") { h.modes[OLD] = octal(s[18..]); h.gone[NEW] = 2 }
     else if std.bytes.starts_with(s, "new file mode ") { h.modes[NEW] = octal(s[14..]); h.gone[OLD] = 2 }
-    else if std.bytes.starts_with(s, "rename from ") || std.bytes.starts_with(s, "rename to ") { h.rename = true }
-    else if std.bytes.starts_with(s, "copy from ") || std.bytes.starts_with(s, "copy to ") { h.copy = true }
+    else if std.bytes.starts_with(s, "rename from ") { h.ends[0] = true; h.rename = h.ends[1] }
+    else if std.bytes.starts_with(s, "rename to ") { h.ends[1] = true; h.rename = h.ends[0] }
+    else if std.bytes.starts_with(s, "copy from ") { h.ends[2] = true; h.copy = h.ends[3] }
+    else if std.bytes.starts_with(s, "copy to ") { h.ends[3] = true; h.copy = h.ends[2] }
     else if std.bytes.starts_with(s, "GIT binary patch") { h.binary = true }
     else { return false }
     extended = true

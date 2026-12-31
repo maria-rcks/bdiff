@@ -9,7 +9,7 @@ Everything that was read to write bdiff, and what for. No source of GNU diffutil
 | E. Myers, "An O(ND) Difference Algorithm and Its Variations", 1986 | the comparison |
 | The manual of GNU diffutils, and `diff --help` | the options |
 | The output of GNU diff 3.10 as Debian 13 ships it, on made-up files and on public histories | everything else: which edit is picked, all formats, messages and exit codes. [docs/choices.md](docs/choices.md) has the experiments |
-| The manual page of GNU patch 2.7.6 and its `--help`, and the results of running Debian 12's 2.7.6-7 on made-up files | `patch`: which file is meant, where a hunk goes, messages, backups, rejects and exit codes |
+| The manual page of GNU patch 2.7.6 and its `--help`, and the results of running Debian 12's 2.7.6-7 on made-up files, also with Debian 12's ed 1.19 for it to call | `patch`: which file is meant, where a hunk goes, messages, backups, rejects, exit codes, scripts for `ed` and `--merge` |
 | The names of the files in GNU patch's source package, which was unpacked for its manual page | nothing |
 | Blood 0.0.19 and 0.0.20 (MIT): `docs/guide`, `skills/blood/SKILL.md` and its references, signatures in `std`, single functions in `std/os/fd.blood`, `std/bytes/ops.blood`, `std/sys/fs/stat.blood`, `std/vec.blood` and `std/hash_fast.blood`, lines of `pkg/jni` and `pkg/pty`, and in `std/rt/buf.blood` and `std/rt/arena.blood` how the runtime starts | using the language, and skipping its start-up checks |
 | `src/original.blood` of burl (MIT, same owner) | how to declare `execv`, in an earlier version |
