@@ -36,13 +36,24 @@ As with GNU patch, binary git diffs are named, skipped, and make the exit code 1
 
 ## Merging
 
-With `--merge`, a hunk that fits is applied as usual. One that doesn't gets the conflict written into the file, or is reported as already applied, when all of this holds:
+With `--merge`, a hunk that fits is applied as usual. One that doesn't gets the conflict written into the file, or is reported as merged or already applied, when it is clear which part of the file it is about. There are two ways to be sure.
 
-- the lines around its changes are in the file as they are, in one place only, and there are three or more of them on one side at least. With fewer on the other side the hunk has to be at the beginning or the end of the file, and to have one change;
+The lines around its changes are in the file as they are, in one place only, and:
+
+- there are three or more of them on one side at least. With fewer on the other side the hunk has to be at the beginning or the end of the file, and to have one change;
 - none of the lines that change, and none that stand there instead, is also among those around;
 - the lines that are replaced and those that stand there instead are together no more than the lines around on one side, which mostly are three. Up to three lines behind the place where the hunk should be, each may be as many.
 
-GNU patch also merges the rest, by looking for the text that is most alike. How far it looks and what it takes among several places depends on sizes and distances in ways that were measured only for these forms. Everything else is refused, and the file stays as it was. That is mostly where the lines around a change were edited too, where a hunk has little around its changes, and where one place could be taken for another. When a change that is there already is followed by one that isn't, in one hunk, GNU patch writes the second in a wrong place, so that is refused as well.
+Or lines around the changes were edited too, and:
+
+- there are as many of them before the changes as behind, two or more;
+- lost and foreign lines are together no more than those on one side;
+- no other part of the file comes as close, and none keeps more of the lines;
+- the lines can be told apart: there is only one way to match as many of them.
+
+Then old, new and present lines are merged three ways, and changes of both sides without a common line in between are one conflict.
+
+GNU patch also merges the rest, by looking for the text that is most alike. What it takes among several places depends on sizes and distances in ways that were measured only for these forms. Everything else is refused, and the file stays as it was. That is mostly where more was edited than there are lines around, where a hunk has little around its changes, and where one place could be taken for another. When a change that is there already is followed by one that isn't, in one hunk, GNU patch writes the second in a wrong place, so that is refused as well.
 
 ## Meant to be different
 
@@ -62,6 +73,7 @@ GNU patch also merges the rest, by looking for the text that is most alike. How 
 
 Found with random patches, all of them rare:
 
+- `--merge`, a hunk that only takes lines out and is applied already: the message can name another line.
 - `-u` or `-c` with a diff of the other kind: which part is taken for garbage.
 - Damaged patches: when both give up, the message may name another line. In about one of 45 one program accepts a line that the other doesn't. It's nearly always GNU patch that does, and it can write that line into the file.
 - Git diffs that change, move or copy one file several times in one input, which git doesn't write. GNU patch then sometimes patches the text from before, or leaves an earlier patch out. Here each follows the one before it.
@@ -76,19 +88,21 @@ Found with random patches, all of them rare:
 
 Scripts for `ed` need an `ed` that GNU patch can call, and are left out without one. Debian 13's ed 1.21 was used.
 
-Of 4,840 hand-written cases, 1,008 with times in the header, and 42 dialogues at a terminal none differ, except where the lists above say so. Of 1,353 good patches with one line lost, doubled, changed or added, none is taken that GNU patch refuses, and none ends in another file. 10,136 normal diffs have one byte lost, added or swapped with the next, or a command with odd ranges. All of them end the same, but for a few on which GNU patch hangs.
+Of 5,608 hand-written cases, 1,008 with times in the header, and 42 dialogues at a terminal none differ, except where the lists above say so. Of 1,353 good patches with one line lost, doubled, changed or added, none is taken that GNU patch refuses, and none ends in another file. 10,136 normal diffs have one byte lost, added or swapped with the next, or a command with odd ranges. All of them end the same, but for a few on which GNU patch hangs.
 
-The last part makes up patches at random. A run of 30 seconds for each kind, with seed 31337:
+The last part makes up patches at random. A run of 25 seconds for each kind, with seed 31337:
 
 | Kind | Cases | Differ | Same end, other words | Refused, file untouched |
 |---|---:|---:|---:|---:|
-| one file, unified, context or normal | 1,021 | 1 | 0 | |
-| several files and formats | 746 | 3 | 4 | |
-| git diffs that change, move and copy the same few files | 690 | 14 | 0 | |
-| damaged patches | 770 | 13 | 80 | |
-| scripts for `ed` | 560 | 0 | 0 | |
-| `--merge`, mostly hunks that fit | 708 | 0 | 0 | 390 |
-| `--merge`, with the same places changed on both sides | 682 | 0 | 0 | 387 |
+| one file, unified, context or normal | 1,125 | 1 | 0 | |
+| several files and formats | 818 | 3 | 4 | |
+| git diffs that change, move and copy the same few files | 755 | 15 | 0 | |
+| damaged patches | 850 | 15 | 86 | |
+| scripts for `ed` | 1,080 | 0 | 0 | |
+| `--merge`, mostly hunks that fit | 1,324 | 0 | 0 | 692 |
+| `--merge`, with the same places changed on both sides | 1,270 | 0 | 0 | 725 |
+
+For `--merge` alone, 46,000 more merges were made up: 20,774 with the last two kinds, and others where the file and the diff both have several edits. One differed, in a line number of a message.
 
 Run it as an ordinary user. As root, or with `unshare -r`, every file can be written, and the cases with read-only files test nothing.
 

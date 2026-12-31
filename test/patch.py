@@ -640,7 +640,7 @@ def conflict(r):
         if w < .35: mine[i1:i2] = lines(r.choice([0, 1, 2, 3, 4]))
         elif w < .55: mine[i1:i2] = new[j1:j2]
         elif w < .7: mine[i1:i2] = more if r.random() < .5 else more[::-1]
-    if r.random() < .4: mine = change(mine, 1)
+    if r.random() < .4: mine = change(mine, r.choice([1, 1, 2, 3]))
     if r.random() < .3: mine = lines(r.choice([1, 3])) + mine
     old, new, mine = (b''.join(x + b'\n' for x in s) for s in (old, new, mine))
     d = body(diff(r, old, new, r.choice([['-U3'], ['-U3'], ['-U3'], ['-U5'], ['-c']])))
@@ -669,6 +669,15 @@ def merges():
     # Moved, and with more there than the hunk has around it.
     for off, old, there in itertools.product((-12, -6, -3, 0, 3, 4, 9), ('', 'c', 'cd', 'cde', 'cdef'), ('', '0', '01', '012', '0123')):
         if old != there: yield from text(17, [' p', ' q', ' r'] + change(old, 'X') + [' s', ' t', ' u'], [f'v{i}' for i in range(16 + off)] + list('pqr' + there + 'stu') + [f'w{i}' for i in range(20)])
+    # The lines around the change were edited as well: each of them alone, and together with the changed one.
+    v = [b'l%d' % i for i in range(1, 41)]; put = lambda l: b''.join(x + b'\n' for x in l); h = b'--- f\n+++ f\n@@ -17,7 +17,7 @@\n l17\n l18\n l19\n-l20\n+N\n l21\n l22\n l23\n'
+    for i in range(16, 24):
+        for x in ([b'X'], [], [b'X', v[i - 1]], [b'l18']):
+            for y in ([b'l20'], [b'Y'], [b'N'], []):
+                t = list(v); t[19:20] = y
+                if i != 20: k = i - 1 if i < 20 else i - 2 + len(y); t[k:k + 1] = x
+                for more in ([], [b'u'] * 6):
+                    for o in (['--merge'], ['--merge=diff3'], ['--merge', '-R']): yield 'merge: lines around edited', {'f': put(more + t)}, [*o, '-p0'], h
 
 
 def script(r):

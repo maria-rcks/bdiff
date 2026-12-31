@@ -126,6 +126,158 @@ priv fn Hunk.gaps(h: Hunk, b: Body, settled: i64, all: Vec<Change>, forced: bool
     .Some(gaps)
 }
 
+/// Whether the old lines can be had from any other part of the text for as little as `most` lines more or less.
+priv fn has_equal(b: Body, h: Hunk, from: i64, to: i64, most: i64) -> bool {
+    let n = h.old.len().to_i64()
+    let width = (most * 2 + 1).to_u64()
+    let far = most + 1
+    let row: Vec<i64> = std.Vec.filled(width, 0)
+    let next: Vec<i64> = std.Vec.filled(width, 0)
+    for s in 1..b.lines() + 2 {
+        for k in 0..width { let j = k.to_i64() - most; row[k] = if j >= 0 && s + j - 1 <= b.lines() { j } else { far } }
+        let open = true
+        for i in 1..n + 1 {
+            let least = far
+            for k in 0..width {
+                let j = i + k.to_i64() - most
+                let c = far
+                if j >= 0 && s + j - 1 <= b.lines() {
+                    if j > 0 && b.line(s + j - 1).eq(h.line(h.old[(i - 1).to_u64()])) { c = row[k] }
+                    if k + 1 < width { c = std.num.min(c, row[k + 1] + 1) }
+                    if k > 0 { c = std.num.min(c, next[k - 1] + 1) }
+                }
+                next[k] = c
+                least = std.num.min(least, c)
+            }
+            std.mem.swap(mut row, mut next)
+            if least > most { open = false; break }
+        }
+        if !open { continue }
+        for k in 0..width { if row[k] <= most && (s != from || s + n + k.to_i64() - most != to) { return true } }
+    }
+    false
+}
+
+/// Where in the lines from `s` up to `e` each old line of a hunk is, 0 for one that is gone, when as many as can be are
+/// found again. Then how many those are, and whether there is no other way to have as many.
+priv fn Body.pair(b: Body, h: Hunk, s: i64, e: i64) -> (Vec<i64>, u64, bool) {
+    let n = h.old.len()
+    let m = (e - s).to_u64()
+    let w = m + 1
+    // From each old line and each present one on: the most pairs, and in how many ways, two standing for more.
+    let most: Vec<u64> = std.Vec.filled((n + 1) * w, 0)
+    let ways: Vec<u64> = std.Vec.filled((n + 1) * w, 1)
+    for x in 0..n {
+        let i = n - 1 - x
+        for y in 0..m {
+            let j = m - 1 - y
+            let best = std.num.max(most[(i + 1) * w + j], most[i * w + j + 1])
+            let pairs = b.line(s + j.to_i64()).eq(h.line(h.old[i]))
+            if pairs { best = std.num.max(best, most[(i + 1) * w + j + 1] + 1) }
+            let many: u64 = 0
+            if pairs && most[(i + 1) * w + j + 1] + 1 == best { many += ways[(i + 1) * w + j + 1] }
+            if most[(i + 1) * w + j] == best { many += ways[(i + 1) * w + j] }
+            if most[i * w + j + 1] == best { many += ways[i * w + j + 1] }
+            // What leaves out both lines was counted from either side.
+            if most[(i + 1) * w + j + 1] == best { many -= std.num.min(many, ways[(i + 1) * w + j + 1]) }
+            most[i * w + j] = best
+            ways[i * w + j] = std.num.min(many, 1000000)
+        }
+    }
+    let at: Vec<i64> = []
+    let j: u64 = 0
+    for i in 0..n {
+        let k = j
+        // The first line that it can be paired with and still leave as many for the rest.
+        while k < m && !(b.line(s + k.to_i64()).eq(h.line(h.old[i])) && most[(i + 1) * w + k + 1] + 1 == most[i * w + j]) { k += 1 }
+        if k < m { at.push(s + k.to_i64()); j = k + 1 } else { at.push(0) }
+    }
+    (move at, most[0], ways[0] == 1)
+}
+
+/// For a hunk where the lines around its changes were edited too. The part of the text that is meant begins with the
+/// first of its old lines and ends with the last one, or one near those when they are gone, and has no more lines too many or too few than there are around
+/// the changes. When nothing else in the text comes as close, the original takes it, and then merges old, new and
+/// present lines three ways: what was changed on both sides without a common line in between is one conflict.
+/// Gives those pieces that the hunk changes, and where they are.
+priv fn Hunk.weave(h: Hunk, b: Body, settled: i64) -> Option<(Vec<Change>, Vec<Gap>)> {
+    let around = h.lead()
+    let n = h.old.len()
+    if around < 2 || around != h.tail() || n < around * 2 { return .None }
+    for r in h.old { if !ends(h.line(r)) { return .None } }
+    for r in h.new { if !ends(h.line(r)) { return .None } }
+    let found: Option<(i64, i64)> = .None
+    let cost: u64 = 0
+    let clear = false
+    // How many old lines are still there, and how many at the place where most are.
+    let kept: u64 = 0
+    let fullest: u64 = 0
+    let places: Vec<i64> = []
+    for s in settled + 1..b.lines() + 1 {
+        if !b.is_one(s, h, 0, around) { continue }
+        for e in std.num.max(s + 1, s + n.to_i64() - around.to_i64() * 2)..std.num.min(b.lines() + 1, s + n.to_i64() + around.to_i64() * 2) + 1 {
+            if !b.is_one(e - 1, h, n - around, n) { continue }
+            let (at, same, only) = b.pair(h, s, e)
+            let c = n - same + (e - s).to_u64() - same
+            if c <= around * 3 { fullest = std.num.max(fullest, same) }
+            if c > around { continue }
+            // Lines that are gone at an end don't count for what stands there instead.
+            let (first, last) = (0i64, 0i64)
+            for k in at { if k != 0 { if first == 0 { first = k }; last = k } }
+            if first != s || last != e - 1 { continue }
+            if found is .Some(_) && c >= cost { continue }
+            clear = only
+            kept = same
+            found = .Some((s, e))
+            cost = c
+            places = move at
+        }
+    }
+    let .Some((s, e)) = found else { return .None }
+    // The original can take a place that keeps more lines, even if there is more else in it.
+    if !clear || fullest > kept { return .None }
+    // Lines close by that read like one of these could be taken for it.
+    for i in 0..3i64 {
+        for k in [s - 1 - i, e + i] {
+            if k < 1 || k > b.lines() { continue }
+            for r in h.old { if h.line(r).eq(b.line(k)) { return .None } }
+        }
+    }
+    let changes: Vec<Change> = []
+    let gaps: Vec<Gap> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    let k = s
+    while i < n || j < h.new.len() || k < e {
+        // Up to the next old line that both sides still have.
+        let to = i
+        let next = j
+        while to < n {
+            if h.old[to].kind == '-' { to += 1; continue }
+            while h.new[next].kind == '+' { next += 1 }
+            if places[to] != 0 { break }
+            to += 1
+            next += 1
+        }
+        let end = if to < n { places[to] } else { e }
+        if to >= n { next = h.new.len() }
+        // What only the text changed stays as it is.
+        let theirs = false
+        for x in i..to { theirs = theirs || h.old[x].kind == '-' }
+        for x in j..next { theirs = theirs || h.new[x].kind == '+' }
+        // A change at an end where lines are gone could reach further out.
+        if theirs && (i == 0 || to >= n) { return .None }
+        if theirs { changes.push(Change { old: i, old_to: to, new: j, new_to: next }); gaps.push(Gap { from: k, to: end }) }
+        i = to
+        j = next
+        k = end
+        if to < n { i += 1; j += 1; k += 1 }
+    }
+    if gaps.len() == 0 || has_equal(b, h, s, e, cost.to_i64()) { return .None }
+    for x in 0..gaps.len() - 1 { if b.reads(gaps[x], h, changes[x]) { return .None } }
+    .Some((move changes, move gaps))
+}
+
 priv fn ends(line: [u8]) -> bool { line.len() > 0 && line[line.len() - 1] == '\n' }
 
 /// Tries every way in which the changes from `k` on can stand from line `at` on, with up to `room` lines in their
@@ -166,10 +318,19 @@ priv fn Body.holds(b: Body, at: i64, h: Hunk, first: u64, many: u64) -> bool {
     true
 }
 
+/// Whether line `at` reads like one of the old lines from `from` up to `to`.
+priv fn Body.is_one(b: Body, at: i64, h: Hunk, from: u64, to: u64) -> bool {
+    for i in from..to { if b.line(at).eq(h.line(h.old[i])) { return true } }
+    false
+}
+
 /// Applies a hunk that doesn't fit, and says how that went. False when it's left alone.
 fn Run.settle_hunk(mut r: Run, mut g: Progress, b: Body, h: Hunk, number: u64) -> bool needs { Os } {
     let all = h.changes()
-    let .Some(gaps) = h.gaps(b, g.settled, all, g.forced) else { return false }
+    let gaps: Vec<Gap> = []
+    if h.gaps(b, g.settled, all, g.forced) is .Some(x) { gaps = x.clone() }
+    else if h.weave(b, g.settled) is .Some((c, x)) { all = c.clone(); gaps = x.clone() }
+    else { return false }
     g.forced = true
     let full = r.o.merge is .Diff3
     let m: Vec<u8> = std.bytes.of_str("Hunk #$number ")
