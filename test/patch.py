@@ -18,12 +18,13 @@ SPOT = '/dev/shm' if os.access('/dev/shm', os.W_OK) else None
 
 # Where ours is meant to differ, by the beginning of the case's name. docs/patch.md has the reasons.
 # The original names a temporary file, by chance, when a name has a line feed in it.
+# It fails or crashes where a second backup would replace a read-only one.
 MEANT = ("q 'a\\nb'", 'style ', 'opt [\'-x3\'', 'opt [\'-e\'', 'opt [\'-n\'', 'opt [\'-c\'', 'version', "env {'PATCH_GET'", "env {'SIMPLE_BACKUP_SUFFIX': 'a/b'}")
 
 
 def meant(name):
     # A dry run refuses what the real one would, and names that lead out are refused in either direction.
-    return name.startswith(MEANT) or name.startswith('out ') and ('--dry-run' in name or '-R' in name)
+    return name.startswith(MEANT) or '0o444 fail>fail' in name or name.startswith('out ') and ('--dry-run' in name or '-R' in name)
 
 
 def refused(c, b):
@@ -424,6 +425,22 @@ index 0000000..123
             for how, x in made: yield f'damaged: {how} line {i + 1} of {l[0]!r}', F, args, b'\n'.join(x) + b'\n'
 
 
+def mistyped():
+    """Normal diffs with one byte lost, added or swapped with the next one. Here the answers have to be the same: GNU
+    patch says what is wrong with a command, and never takes one for the end of the patch."""
+    F = {'f': b''.join(b'%c\n' % c for c in b'abcdefghijklmnop')}
+    for good in (b'2,3c2\n< b\n< c\n---\n> B\n12d10\n< l\n', b'8a9,10\n> x\n> y\n10,11c12,13\n< j\n< k\n---\n> J\n> K\n',
+                 b'1d0\n< a\n3a3\n> 2c2\n15,16d15\n< o\n< p\n', b'Index: f\n5c5\n< e\n---\n> E\n9a10\n> 1\n\\ No newline at end of file\n'):
+        made = {good[:i] + x + good[i:] for i in range(len(good) + 1) for x in [b'%c' % c for c in b' \t\n\r0139,-acdx<>\\']}
+        made |= {good[:i] + good[i + 1:] for i in range(len(good))} | {good[:i] + good[i:i + 2][::-1] + good[i + 2:] for i in range(len(good) - 1)}
+        for x in sorted(made):
+            for o in ([], ['-R', '--verbose']): yield 'mistyped', F, [*o, *([] if good.startswith(b'Index') else ['f'])], x
+    for a in ('9', '9,9', '9,8', '9,7', '9,10', ' 9 , 10 ', '0', '0,0', '9,', '9' * 20):
+        for c in 'acdx2,-\n':
+            for b in ('7', '7,7', '7,6', '7,5', '7,8', ' 7 , 8 ', '7,', '', '9' * 20):
+                for rows in (b'> x\n', b'< i\n', b'< i\n< j\n', b'< i\n---\n> x\n', b'< i\n> x\n'): yield 'mistyped', F, ['f'], b'2a3\n> X\n' + f'{a}{c}{b}\n'.encode() + rows
+
+
 def trusting(a, b):
     """Whether ours took what GNU patch refused, or wrote something else. When GNU patch crashes, nothing is known."""
     return b[0] == 0 and (a[0] in (1, 2) or a[0] == 0 and a[3] != b[3])
@@ -445,6 +462,31 @@ def more():
         half = b'*** f\n--- f\n***************\n*** %d,%d ****\n' % (10 - c, 10 + c) + b''.join((b'- %d\n' if i == 10 else b'  %d\n') % i for i in range(10 - c, 11 + c)) + b'--- %d,%d ----\n' % (10 - c, 9 + c)
         for t in (b'', b'-- \n', b'--- q\n+++ q\n@@ -1 +1 @@\n-b\n+B\n', b'- x\n', b'text\n'):
             for o in ([], ['-F0'], ['-F3'], ['-R']): yield f'more: half a hunk, then {t!r}', {'f': v, 'q': q}, ['-p0', *o], half + t
+    for kind, rows in itertools.product((b'rename', b'copy'), (b'', b'--- a/q\n+++ b/r\n@@ -1 +0,0 @@\n-a\n')):
+        for there in ({'q': b''}, {'q': b'a\n'}, {'q': b'', 'r': b''}, {'q': b'a\n', 'r': b'x\n'}, {'r': b''}):
+            for o in ([], ['-R'], ['-b'], ['-t'], ['--dry-run']): yield 'more: -E and a file that moves and is empty', there, ['-p1', '-E', *o], b'diff --git a/q b/r\nsimilarity index 90%%\n%s from q\n%s to r\n' % (kind, kind) + rows
+    for x in (b'9c10<,11', b'1ca18', b'9', b'5c', b'3,4x', b'>q'):
+        for y in (b'', b'x\n', b'>c\n'): yield 'more: where a normal diff begins', {'f': v}, ['f', '--verbose'], b'4a5\n' + y + x + b'\n< 5\n9d8\n< 9\n'
+    for t in (b'2c2\n< 2\n---\n> B\n5a6\n> X\n', b'Index: f\n2c2\n< 2\n---\n> B\n5a6\n> X\n', b'--- f\n+++ f\n@@ -1,3 +1,3 @@\n 1\n-2\n+B\n 3\n@@ -8 +8 @@\n-8\n+H\n', b'*** f\n--- f\n***************\n*** 1,2 ****\n  1\n! 2\n--- 1,2 ----\n  1\n! B\n***************\n*** 8 ****\n! 8\n--- 8 ----\n! H\n'):
+        l = t.splitlines(True)
+        for i in range(len(l) + 1):
+            for x in (b'#\n', b'# < 2\n', b'#> y\n#1c1\n'): yield 'more: a comment in a diff', {'f': v}, ['f', '--verbose'], b''.join(l[:i] + [x] + l[i:])
+    lost = b'\\ No newline at end of file\n'
+    for t in (b'1a2\n> \n' + lost, b'2c2,3\n< b\n---\n> \n> \n' + lost, b'1c1\n< a\n---\n> \n' + lost, b'0a1\n> \n' + lost + b'1a3\n> \n' + lost, b'@@ -1,2 +1,3 @@\n a\n b\n+\n' + lost, b'***************\n*** 1 ****\n--- 1,2 ----\n  a\n+ \n' + lost, b'2a3\n> c\n'):
+        for x in (b'a\nb\nc\n', b'a\nb', b'a\n', b''):
+            for o in ([], ['-R'], ['-DX']): yield 'more: an empty line without an end', {'f': x}, [*o, 'f'], t
+    for i in (b' ', b'  ', b'\t', b'X'):
+        for x in (b'---', b'x ---', b'\n' + i + b'---', b'ab\n' + i + b'---', i[:-1] + b'---'): yield 'more: a line that is indented less', {'q': q}, [], b'Index: q\n' + i + b'2c2\n' + i + b'< 1\n' + x + b'\n' + i + b'> one\n'
+    for x in (b'q\t', b'q ', b'q\tx', b'q x', b'"q"', b'"q"\t', b'q\r'):
+        for t in (b'2c2\n< 1\n---\n> one\n', b'@@ -2 +2 @@\n-1\n+one\n'): yield f'more: Index: {x!r}', {'q': q, 'q x': q}, [], b'Index: ' + x + b'\n' + t
+    for head in (b'Index: q\n', b'--- q\n', b'*** q\n', b'--- q\n+++ q\n'):
+        for t in (b'2c2\n< 1\n---\n> one\n', b'@@ -2 +2 @@\n-1\n+one\n', b'***************\n*** 2 ****\n! 1\n--- 2 ----\n! one\n'):
+            for a, b in itertools.product((head, head.replace(b'\n', b'\r\n')), (t, t.replace(b'\n', b'\r\n'))): yield 'more: CR LF in one part', {'q': q}, ['q'], a + b
+    for x in (b'', b'***', b'****x', b'**9', b'x****'): yield 'more: the end of a context range', {'q': q}, ['q', '--verbose'], b'*** q\n--- q\n***************\n*** 1,2 ' + x + b'\n  z\n! z\n--- 1,2 ----\n  z\n! Z\n'
+    yield 'more: a normal diff without hunks, and then one', {'f': v}, ['f'], b'12,13c12\n   12\n< 13\n---\n> x\n17d15\n< 20\n'
+    for t in (b'28a9\n> x\n2a12\n> y\n', b'28a9\n> x\n9a12\n> y\n', b'28a9\n> x\n30a12\n> y\n', b'28a9\n> x\n2d12\n< 1\n'):
+        for o in ([], ['-DX'], ['-R']): yield 'more: lines behind the end, and then others', {'q': q}, [*o, 'q'], t
+    yield 'more: far behind the end', {'q': q}, ['q'], b'@@ -1000000000000000001 +1 @@\n-1\n+one\n'
     for h in (b'', b'text\n', b'Prereq: x\n'): yield 'more: a context hunk without a name', {'f': b'a\n'}, ['-p0'], h + b'***************\n*** 1 ****\n! a\n--- 1 ----\n! X\n'
     for t in (b'b\n', q, b'0\nb\n'):
         for o in ([], ['--posix'], ['--posix', '-E'], ['-E']): yield 'more: what is left of a file that goes', {'q': t}, ['-p0', *o], b'--- q\n+++ /dev/null\n@@ -1 +0,0 @@\n-b\n'
@@ -646,7 +688,7 @@ def scripts():
     b = b'a\nb\nc\nd\ne\n'; f = {'f': b, 'g': b'a\n'}; u = b'--- g\n+++ g\n@@ -1 +1 @@\n-a\n+A\n'
     for c in (b'2c', b'2,3c', b'2a', b'2i', b'2d', b'2,4d', b'0a', b'0i', b'0c', b'0d', b'9d', b'9a', b'3,2d', b'2,9d', b'2,2c', b',d', b'2,d', b',2d', b'd', b'a', b'c', b'i', b's/a/b/', b'2s/.//', b's/.//', b'2,3i', b'$d', b'2p', b'2', b'2d ', b'02d', b'2 d', b'99999999999999999999d', b'w', b'q', b'!ls'):
         yield f'ed {c!r}', f, ['f'], c + b'\n' + (b'NEW\n.\n' if c[-1:] in b'aci' else b'')
-    for x in (b'2c\nB\n', b'2c\nB\n..\n.\ns/.//\na\nq\n.\n', b'2a\n.\n', b'2c\n. \n.\n', b'2c\nx\n.', b'2c\nx\n.\n1d\n2c\ny\n.\n1a\nz\n.\n', b'2d\n\n1d\n', b'2d\n9d\n1d\n', b'3s/.//\n3s/.//\n', b'2c\n\0\n.\n', b'2a\n1d\n.\n', b'x\r\n3d\n', b'2d\r\n3d\n', b'3d\n2d\r\n', b'2d3\n3d\n', b'x\n2d3\n3d\n', b'3d\n2d3\n', b'  3d\n  1d\n', b'text\n3d\n' + u, u + b'3d\n'):
+    for x in (b'2c\n#B\n.\n', b'#x\n3a\n# t\n.\n#y\n1a\n#\n.\n#z\n', b'2c\nB\n', b'2c\nB\n..\n.\ns/.//\na\nq\n.\n', b'2a\n.\n', b'2c\n. \n.\n', b'2c\nx\n.', b'2c\nx\n.\n1d\n2c\ny\n.\n1a\nz\n.\n', b'2d\n\n1d\n', b'2d\n9d\n1d\n', b'3s/.//\n3s/.//\n', b'2c\n\0\n.\n', b'2a\n1d\n.\n', b'x\r\n3d\n', b'2d\r\n3d\n', b'3d\n2d\r\n', b'2d3\n3d\n', b'x\n2d3\n3d\n', b'3d\n2d3\n', b'  3d\n  1d\n', b'text\n3d\n' + u, u + b'3d\n'):
         for o in (['f'], ['-e', 'f'], ['-b', 'f'], ['-u', 'f']): yield f'ed {x!r}', f, o, x
     for h in (b'Index: f\n', b'Index: f\r\n', b'--- f\n+++ f\n', b'*** f\n--- f\n', b'--- f\n+++ /dev/null\n', b'--- /dev/null\n+++ f\n', b'--- no\n', b'Prereq: zz\nIndex: f\n', b'diff --git a/f b/f\n', u + b'Index: f\n', u + b'--- no\n', b''):
         for o in (['-p0'], ['-p0', '--posix'], ['-p0', '-E'], ['-p0', '-t']): yield f'ed under {h!r}', f, o, h + b'1,5d\n'; yield f'ed under {h!r}', f, o, h + b'1d\n'
@@ -774,6 +816,10 @@ def main():
         for c, (a, b) in zip(cases, pool.map(both, cases, chunksize=16)):
             if trusting(a, b): taken += 1; show(c[0], c[2], a, b)
         print(len(cases), 'damaged patches,', taken, 'taken that GNU patch refuses or reads otherwise')
+        cases = list(mistyped()); wrong = 0
+        for c, (a, b) in zip(cases, pool.map(both, cases, chunksize=16)):
+            if a != b and a[0] != 'stuck': wrong += 1; show(c[0], (c[2], c[3]), a, b)
+        print(len(cases), 'mistyped normal diffs,', wrong, 'differ'); bad += wrong
         cases = questions(); wrong = 0
         for c, (a, b) in zip(cases, pool.map(both_asked, cases)):
             if a != b: wrong += 1; show('question', c[1:], a, b)

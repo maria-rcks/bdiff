@@ -12,21 +12,26 @@ pub struct Input {
 }
 
 /// The next line with its line feed, as the patch means it. False at the end.
-pub fn Input.next(mut p: Input, mut out: Vec<u8>) -> bool {
+pub fn Input.next(mut p: Input, mut out: Vec<u8>) -> bool { p.read(mut out, true) }
+
+/// The same, and `#` begins a comment only with `comments`.
+pub fn Input.read(mut p: Input, mut out: Vec<u8>, comments: bool) -> bool {
     out.clear()
-    if p.at >= p.data.len() { return false }
-    let end = std.bytes.find_byte(p.data, p.at, p.data.len(), '\n')
+    // Whatever isn't indented is lost, up to where enough of it is: a whole line too. The original does the same.
     let from = p.at
     let column: u64 = 0
-    while from < end && column < p.indent && (p.data[from] == ' ' || p.data[from] == '\t' || p.data[from] == 'X') {
-        column = if p.data[from] == '\t' { (column / 8 + 1) * 8 } else { column + 1 }
+    while column < p.indent && from < p.data.len() {
+        let c = p.data[from]
+        column = if c == '\t' { (column / 8 + 1) * 8 } else if c == ' ' || c == 'X' { column + 1 } else { column }
         from += 1
     }
-    // Comments, where a patch is set apart from the text around it.
-    if p.indent > 0 && from < end && p.data[from] == '#' {
+    if from >= p.data.len() { return false }
+    let end = std.bytes.find_byte(p.data, from, p.data.len(), '\n')
+    // Comments, wherever they are but in the text of a script for ed.
+    if comments && from < end && p.data[from] == '#' {
         p.at = std.num.min(end + 1, p.data.len())
         p.line += 1
-        return p.next(mut out)
+        return p.read(mut out, comments)
     }
     let to = end
     if p.strip_cr && end < p.data.len() && to > from && p.data[to - 1] == '\r' { to -= 1 }
@@ -69,7 +74,7 @@ pub struct Header {
     /// Whether a hunk follows, and not only the lines that git writes.
     hunk: bool = false
     prereq: Vec<u8> = []
-    /// Whether a carriage return hides the stars at the end of a context range.
+    /// Whether the first range of a context diff doesn't end with a star.
     bare: bool = false
     /// The line that has a zero byte, which none here may have.
     zero: u64 = 0
@@ -97,14 +102,21 @@ priv fn numbers(s: [u8], mut at: u64) { while at < s.len() && (s[at] >= '0' && s
 /// Whether the line may begin a hunk of a normal diff, when one with `<` or `>` follows. One with a mistake counts, so
 /// that it's an error and not text to pass over.
 priv fn may_begin(s: [u8]) -> bool {
-    if s.len() == 0 || s[0] < '0' || s[0] > '9' { return false }
+    if !has_command(s) { return false }
     let at: u64 = 0
     numbers(s, mut at)
-    if at >= s.len() || s[at] != 'a' && s[at] != 'c' && s[at] != 'd' { return false }
     at += 1
     numbers(s, mut at)
     while at < s.len() && blank(s[at]) { at += 1 }
     at == s.len()
+}
+
+/// Whether the line begins with numbers and `a`, `c` or `d`.
+priv fn has_command(s: [u8]) -> bool {
+    if s.len() == 0 || s[0] < '0' || s[0] > '9' { return false }
+    let at: u64 = 0
+    numbers(s, mut at)
+    at < s.len() && (s[at] == 'a' || s[at] == 'c' || s[at] == 'd')
 }
 
 priv fn blank(c: u8) -> bool { c == ' ' || (c >= '\t' && c <= '\r') }
@@ -135,6 +147,8 @@ pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64
     // Whether a hunk was found, and not only the end of an empty git patch.
     let hunk = false
     let labelled = false
+    // Where the line before this one begins, with the comments in front of it.
+    let before = (p.at, p.line)
     p.indent = 0
     p.strip_cr = false
     loop () {
@@ -178,12 +192,14 @@ pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64
             h.to = b.0
             h.line = b.1
             h.indent = indent
-            if b.2 { h.strip_cr = true }
+            // Only the line that begins the hunk tells.
+            h.strip_cr = b.2
             break
         }
         if numbered && dashed.given && !marked.given && cr { h.strip_cr = true }
         numbered = numbered || may_begin(s)
-        opened = opened || (known || labelled) && may_begin(s)
+        // One that has a command and then something else ends that again.
+        if has_command(s) { opened = (known || labelled) && may_begin(s) }
         begun = if opened { .Some((at, number, cr)) } else { .None }
         if std.bytes.starts_with(s, "diff --git ") {
             if extended || h.git && h.names[OLD].path is .Some(_) && h.names[NEW].path is .Some(_) && extended {
@@ -210,7 +226,6 @@ pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64
         else if std.bytes.starts_with(s, "*** ") && !(stars && (wanted is .Unknown | .Context)) {
             marked.take(s[4..], strip, false)
             labelled = true
-            if cr { h.strip_cr = true }
         } else if std.bytes.starts_with(s, "+++ ") {
             marked.take(s[4..], strip, false)
             labelled = true
@@ -240,10 +255,11 @@ pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64
             h.indent = indent
             h.to = at
             h.line = number
-            if found is .Context { h.to = p.before(at); h.line = number - 1; h.bare = cr }
+            if found is .Context { h.to = before.0; h.line = before.1; h.bare = s[s.len() - 2] != '*'; h.strip_cr = cr }
             break
         }
         stars = std.bytes.starts_with(s, SEPARATOR)
+        before = (at, number)
         continue()
     }
     h.told = h.gone
@@ -296,12 +312,6 @@ priv fn Side.take(mut d: Side, s: [u8], strip: Option<u64>, lasts: bool) {
     d.given = true
 }
 
-/// The start of the line before the one at `at`.
-priv fn Input.before(p: Input, at: u64) -> u64 {
-    let i = if at > 0 { at - 1 } else { 0 }
-    while i > 0 && p.data[i - 1] != '\n' { i -= 1 }
-    i
-}
 
 /// Old for new.
 pub fn Header.turn(mut h: Header) {
@@ -433,9 +443,11 @@ priv fn name_of(s: [u8], strip: Option<u64>) -> Name {
 priv fn whole_name(s: [u8], strip: Option<u64>) -> Name {
     let at: u64 = 0
     while at < s.len() && blank(s[at]) { at += 1 }
-    let end = std.bytes.find_byte(s, at, s.len(), '\t')
-    while end > at && blank(s[end - 1]) { end -= 1 }
-    if at == end || s[at] == '"' { return name_of(s, strip) }
+    let end = if s.len() > at && s[s.len() - 1] == '\n' { s.len() - 1 } else { s.len() }
+    if at >= end { return Name {} }
+    // One with something behind it is none.
+    if blank(s[end - 1]) || std.bytes.find_byte(s, at, end, '\t') < end { return Name {} }
+    if s[at] == '"' { return name_of(s, strip) }
     Name { path: stripped(s[at..end], strip) }
 }
 

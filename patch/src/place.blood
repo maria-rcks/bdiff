@@ -68,6 +68,8 @@ pub struct Progress {
     /// Whether --merge had to settle a hunk that didn't fit.
     forced: bool = false
     out: Vec<u8> = []
+    /// Whether the last line written has no end. It may be an empty one, of which nothing shows then.
+    open: bool = false
 }
 
 priv fn fits(b: Body, h: Hunk, at: i64, before: i64, after: i64, loose: bool) -> bool {
@@ -116,6 +118,8 @@ pub fn Progress.find(mut p: Progress, b: Body, h: Hunk, fuzz: i64, loose: bool) 
     // From the place it should be at to both sides. When that is settled already, `back` is less than nothing: the first
     // free line comes first, and then those that are settled, for `is_late` to refuse. The original goes the same way.
     let off = std.num.min(back, 0)
+    // Not from beyond the end of the file, which may be far.
+    if off == 0 && forth < 0 { off = -forth }
     while off <= most {
         if off <= forth && fits(b, h, guess + off, before, after, loose) { p.shift += off; return guess + off }
         if off != 0 && off <= back && fits(b, h, guess - off, before, after, loose) { p.shift -= off; return guess - off }
@@ -125,13 +129,13 @@ pub fn Progress.find(mut p: Progress, b: Body, h: Hunk, fuzz: i64, loose: bool) 
 }
 
 /// Whether a hunk at line `at` would change lines before the last change, which are written already.
-pub fn Progress.is_late(p: Progress, h: Hunk, at: i64) -> bool { at + h.lead().to_i64() <= p.settled }
+pub fn Progress.is_late(p: Progress, h: Hunk, at: i64) -> bool { h.old.len() + h.new.len() > 0 && at + h.lead().to_i64() <= p.settled }
 
 /// Writes a line. One without an end that wasn't the last after all gets one.
 fn Progress.put(mut p: Progress, text: [u8]) {
-    if text.len() == 0 { return }
-    if p.out.len() > 0 && p.out[p.out.len() - 1] != '\n' { p.out.push('\n') }
+    if p.open { p.out.push('\n') }
     p.out.push_bytes(text)
+    p.open = text.len() == 0 || text[text.len() - 1] != '\n'
 }
 
 /// Copies the old text up to line `last`.
@@ -139,8 +143,9 @@ pub fn Progress.keep(mut p: Progress, b: Body, last: i64) {
     let end = std.num.min(last, b.lines())
     if end > p.settled {
         p.put(b.between(p.settled + 1, end + 1))
-        p.settled = end
     }
+    // Lines can be added behind the end of the file, wherever they say they go. What comes before that is late then.
+    p.settled = std.num.max(p.settled, last)
 }
 
 /// Puts a hunk at line `at`. With `define` both texts stay, for the C preprocessor to choose from.
@@ -159,12 +164,16 @@ pub fn Progress.apply(mut p: Progress, b: Body, h: Hunk, at: i64, define: Option
                 p.directive("#ifndef ", name)
                 p.keep(b, line + (i - gone).to_i64() - 1)
                 if j > come {
-                    let unended = !h.context && p.out.len() > 0 && p.out[p.out.len() - 1] != '\n'
+                    let unended = !h.context && p.open
                     p.directive("#else", "")
                     // The original ends such a line twice, but not in a context diff.
                     if unended { p.out.push('\n') }
                 }
-            } else if j > come { p.directive("#ifdef ", name) }
+            } else if j > come {
+                let unended = !h.context && p.open
+                p.directive("#ifdef ", name)
+                if unended { p.out.push('\n') }
+            }
             for k in come..j { p.put(h.line(h.new[k])) }
             if i > gone || j > come { p.directive("#endif", "") }
         } else {

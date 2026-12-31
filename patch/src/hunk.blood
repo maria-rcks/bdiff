@@ -15,7 +15,7 @@ pub struct Hunk {
     new_at: u64 = 0
     /// What the header has behind its numbers.
     label: Vec<u8> = []
-    /// Whether the ranges of a context hunk lost their last stars to a carriage return.
+    /// Whether the first range of a context hunk doesn't end with a star.
     short: bool = false
     /// Whether it came from a context diff.
     context: bool = false
@@ -79,7 +79,8 @@ priv fn read_count(s: [u8], mut at: u64) -> Option<u64> {
     let start = at
     let n: u64 = 0
     while at < s.len() && s[at] >= '0' && s[at] <= '9' {
-        if n > 100000000000000000 { return .None }
+        // Too large even for the original: `at` stays at the number, for `misnumbered` to name it.
+        if n > 922337203685477579 || n == 922337203685477579 { at = start; return .None }
         n = n * 10 + (s[at] - '0').to_u64()
         at += 1
     }
@@ -159,15 +160,15 @@ priv fn Input.marker(mut p: Input, mut line: Vec<u8>) -> bool {
 priv fn Input.unified(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fails { Stop } {
     let line: Vec<u8> = []
     let (back, back_line) = (p.at, p.line)
-    if !p.next(mut line) { return .None }
+    if !p.next(mut line) { p.at = back; p.line = back_line; return .None }
     if !p.cut_short() { no_zero(line, back_line, mut t)? } else if holds_zero(line) { t.say("patch unexpectedly ends in middle of line\n") }
     if !std.bytes.starts_with(line, "@@ -") { p.at = back; p.line = back_line; return .None }
     let h = Hunk {}
     let at: u64 = 4
-    let .Some(a) = loose_range(line, mut at) else { fail unnumbered(mut t, back_line, line) }
+    let .Some(a) = loose_range(line, mut at) else { fail misnumbered(mut t, back_line, line, at) }
     if at >= line.len() || line[at] != '+' { fail malformed(mut t, back_line, line) }
     at += 1
-    let .Some(b) = loose_range(line, mut at) else { fail unnumbered(mut t, back_line, line) }
+    let .Some(b) = loose_range(line, mut at) else { fail misnumbered(mut t, back_line, line, at) }
     if at >= line.len() || line[at] != '@' { fail malformed(mut t, back_line, line) }
     at += 1
     if at + 1 < line.len() && line[at] == '@' && line[at + 1] == ' ' {
@@ -227,23 +228,33 @@ priv fn Input.whole(mut p: Input, mut line: Vec<u8>, mut t: Talk) -> bool needs 
 priv fn Input.normal(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fails { Stop } {
     let line: Vec<u8> = []
     let (back, back_line) = (p.at, p.line)
-    if !p.next(mut line) { return .None }
-    if !p.cut_short() { no_zero(line, back_line, mut t)? } else if holds_zero(line) { t.say("patch unexpectedly ends in middle of line\n") }
+    if !p.next(mut line) { p.at = back; p.line = back_line; return .None }
+    // A line without an end is none, whatever is in it.
+    if p.cut_short() {
+        t.say("patch unexpectedly ends in middle of line\n")
+        p.at = back
+        p.line = back_line
+        return .None
+    }
+    no_zero(line, back_line, mut t)?
     let h = Hunk {}
     let at: u64 = 0
     pass_blanks(line, mut at)
     if at == line.len() || line[at] < '0' || line[at] > '9' { p.at = back; p.line = back_line; return .None }
-    // From here on what is wrong is an error, or the header would find the same line again.
+    // From here on what is wrong is an error, and never the end of the patch: whatever stands behind the numbers is
+    // taken for the command, and only `a`, `c` and `d` mean something.
     let a = need_range(line, mut at, back_line, mut t)?
+    let old = span(a, false, back_line, line, mut t)?
     let c: u8 = if at < line.len() { line[at] } else { 0 }
-    if c == ',' { fail malformed(mut t, back_line, line) }
-    if c != 'a' && c != 'c' && c != 'd' { p.at = back; p.line = back_line; return .None }
-    at += 1
+    if c == 'a' && a.1 is .None { old = 0 }
+    if at < line.len() { at += 1 }
     let b = need_range(line, mut at, back_line, mut t)?
-    let old: u64 = if c == 'a' { 0 } else { span(a, back_line, line, mut t)? }
-    let new: u64 = if c == 'd' { 0 } else { span(b, back_line, line, mut t)? }
-    h.old_at = a.0
-    h.new_at = b.0
+    if (b.1 ?? b.0) < b.0 { fail malformed(mut t, back_line, line) }
+    let new = span(b, c == 'd', back_line, line, mut t)?
+    // `a` and `d` name the line before the place on the side without lines, and one that has some all the same begins
+    // behind that. With any other command, or none, it is the place itself.
+    h.old_at = if c == 'a' { if old > 0 { a.0 + 1 } else { a.0 } } else if old > 0 || a.0 == 0 { a.0 } else { a.0 - 1 }
+    h.new_at = if c == 'd' && new > 0 { b.0 + 1 } else { b.0 }
     for side in 0..2 {
         let many = if side == 0 { old } else { new }
         if side == 1 && c == 'c' {
@@ -266,28 +277,33 @@ priv fn Input.normal(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fai
     .Some(move h)
 }
 
-/// `N` or `N,M` of a normal diff.
+/// `N` or `N,M` of a normal diff, with blanks anywhere.
 priv fn need_range(line: [u8], mut at: u64, number: u64, mut t: Talk) -> (u64, Option<u64>) needs { Os } fails { Stop } {
-    let comma = at
-    while comma < line.len() && line[comma] >= '0' && line[comma] <= '9' { comma += 1 }
-    let missing = comma == at || comma < line.len() && line[comma] == ',' && (comma + 1 >= line.len() || line[comma + 1] < '0' || line[comma + 1] > '9')
-    if !missing {
-        if read_range(line, mut at) is .Some(r) { return r }
-        fail malformed(mut t, number, line)
-    }
-    fail unnumbered(mut t, number, line)
+    if loose_range(line, mut at) is .Some(r) { return r }
+    fail misnumbered(mut t, number, line, at)
 }
 
-priv fn unnumbered(mut t: Talk, number: u64, line: [u8]) -> Stop needs { Os } {
-    let m: Vec<u8> = std.bytes.of_str("missing line number at line $number: ")
+/// No number at `at`, or one that is too large.
+priv fn misnumbered(mut t: Talk, number: u64, line: [u8], at: u64) -> Stop needs { Os } {
+    let e = at
+    while e < line.len() && line[e] >= '0' && line[e] <= '9' { e += 1 }
+    let m: Vec<u8> = []
+    if e > at {
+        m.push_str("line number ")
+        m.push_bytes(line[at..e])
+        m.push_str(" is too large at line $number: ")
+    } else { m.push_str("missing line number at line $number: ") }
     m.push_bytes(line)
     t.fatal(m)
 }
 
-priv fn span(r: (u64, Option<u64>), number: u64, line: [u8], mut t: Talk) -> u64 needs { Os } fails { Stop } {
-    let last = r.1 ?? r.0
-    if last < r.0 { fail malformed(mut t, number, line) }
-    last - r.0 + 1
+/// How many lines a range has. One that ends right before it begins has none. `behind` when the first number names the
+/// line before it.
+priv fn span(r: (u64, Option<u64>), behind: bool, number: u64, line: [u8], mut t: Talk) -> u64 needs { Os } fails { Stop } {
+    let from = if behind { r.0 + 1 } else { r.0 }
+    let end = (r.1 ?? r.0) + 1
+    if end < from { fail malformed(mut t, number, line) }
+    end - from
 }
 
 /// `*** 1,5 ****` or `--- 1,5 ----`: the first line and how many. `0` is none.
@@ -304,7 +320,7 @@ priv fn context_range(line: [u8], sign: u8) -> Option<(u64, u64)> {
 priv fn Input.context(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fails { Stop } {
     let line: Vec<u8> = []
     let (back, back_line) = (p.at, p.line)
-    if !p.next(mut line) { return .None }
+    if !p.next(mut line) { p.at = back; p.line = back_line; return .None }
     if !p.cut_short() { no_zero(line, back_line, mut t)? } else if holds_zero(line) { t.say("patch unexpectedly ends in middle of line\n") }
     if !std.bytes.starts_with(line, SEPARATOR) { p.at = back; p.line = back_line; return .None }
     let h = Hunk {}
@@ -321,7 +337,7 @@ priv fn Input.context(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fa
     no_zero(line, number, mut t)?
     let .Some(found) = context_range(line, '*') else { fail malformed(mut t, number, line) }
     let a = found
-    h.short = p.at >= 2 && p.data[p.at - 2] == '\r'
+    h.short = p.at >= 2 && p.data[p.at - 2] != '*'
     let old: Vec<Row> = []
     let new: Vec<Row> = []
     let b: Option<(u64, u64)> = .None
@@ -338,7 +354,8 @@ priv fn Input.context(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fa
         if p.marker(mut line) {
             if old.len() < a.1 { fail malformed(mut t, at_marker, line) }
             let k = old.len() - 1
-            old[k] = h.unended(old[k])
+            // The marker says nothing about an empty line here.
+            if old[k].to > old[k].from + 1 { old[k] = h.unended(old[k]) }
         }
     }
     let .Some(n) = b else { fail malformed(mut t, number, line) }
@@ -362,7 +379,7 @@ priv fn Input.context(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fa
         if p.marker(mut line) {
             if new.len() < n.1 { fail malformed(mut t, at_marker, line) }
             let k = new.len() - 1
-            new[k] = h.unended(new[k])
+            if new[k].to > new[k].from + 1 { new[k] = h.unended(new[k]) }
         }
     }
     if new.len() == 0 && n.1 > 0 || old.len() == 0 && a.1 > 0 { h.short = false }

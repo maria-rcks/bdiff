@@ -83,6 +83,8 @@ fn Run.hunks(mut r: Run, mut p: Input, mut h: Header, mut j: Job, b: Body, moves
     // Those of git wait for the end, and so does the complaint about a backup.
     let deferred = h.git && failed > 0 && failed == total && known(r.kept, j.output)
     if !j.skip && !deferred { r.keep(mut g, h, j, b, moves, done, link, failed > 0 && failed == total, mismatch)? }
+    // A normal diff without a hunk changes nothing, and what comes later still finds the original.
+    if total == 0 && h.form is .Normal && r.kept.len() > 0 && !r.o.dry && r.o.output is .None && !j.skip { r.kept.truncate(r.kept.len() - 1) }
     if failed > 0 && j.quiet { r.status = 1 }
     else if failed > 0 {
         r.status = 1
@@ -187,6 +189,9 @@ fn Run.keep(mut r: Run, mut g: Progress, h: Header, j: Job, b: Body, moves: bool
         r.status = 1
     }
     if r.o.dry { return }
+    // A file that moves and ends up empty is to go under its new name, which has to be there for that. The old one stays.
+    let vanishes = goes && moves && !done
+    if vanishes && !r.look_at(j.output, j.guarded).there { fail r.t.fatal_file("Can't get file attributes of file", j.output, 2) }
     let mode = if h.modes[NEW] != 0 && (h.modes[NEW] != h.modes[OLD] || !j.seen.there) { h.modes[NEW] & 511 } else if j.seen.there { j.seen.mode() } else { 438 & ~r.mask }
     let want = Wanted { mode, link, durable: j.seen.there }
     if j.seen.there { want.group = j.seen.words[4] & 0xffffffff; want.owner = (j.seen.words[3] >> 32) & 0xffffffff }
@@ -210,7 +215,7 @@ fn Run.keep(mut r: Run, mut g: Progress, h: Header, j: Job, b: Body, moves: bool
             let text = if !moves { b.data.clone() } else if old.there { try { contents(j.output, j.guarded, old, false)? } catch { std.os.Errno { .. } => [] } } else { [] }
             r.back_up(j.output, j.guarded, old, text)?
         }
-        if moves && h.rename && !done && !known(r.kept, j.input) { r.back_up(j.input, j.guarded, j.seen, b.data)? }
+        if moves && h.rename && !done && !vanishes && !known(r.kept, j.input) { r.back_up(j.input, j.guarded, j.seen, b.data)? }
     }
     r.kept.push(j.output.clone())
     // Nothing fits, and nothing was there: then nothing is made.
@@ -221,7 +226,7 @@ fn Run.keep(mut r: Run, mut g: Progress, h: Header, j: Job, b: Body, moves: bool
     r.queue.push(Waiting { path: j.output.clone(), guarded: j.guarded, from: j.seen, data: move data, want: move want })
     // A new file is there at once, for a later patch to find.
     if h.gone[OLD] == 2 && !moves { r.write_last()? }
-    if h.rename && moves && !done && !is(j.input, j.output) {
+    if h.rename && moves && !done && !vanishes && !is(j.input, j.output) {
         r.queue.push(Waiting { path: j.input.clone(), guarded: j.guarded, from: j.seen, data: .None, want: Wanted { mode: 0 } })
     }
     if !h.git { r.write_out()? }

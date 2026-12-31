@@ -118,13 +118,13 @@ fn Run.script(mut r: Run, mut p: Input, old: [u8], skip: bool) -> Option<Vec<u8>
     let line: Vec<u8> = []
     loop () {
         let (back, number) = (p.at, p.line)
-        if !p.next(mut line) { break }
+        if !p.next(mut line) { p.at = back; p.line = number; break }
         if holds_zero(line) { fail r.t.fatal(std.bytes.of_str("patch line $number contains NUL byte")) }
         let .Some(c) = command_of(line) else { p.at = back; p.line = number; break }
         let text: Vec<Piece> = []
         if c.letter == 'a' || c.letter == 'c' || c.letter == 'i' {
             let ends = false
-            while p.next(mut line) {
+            while p.read(mut line, false) {
                 if holds_zero(line) { fail r.t.fatal(std.bytes.of_str("patch line ${p.line - 1} contains NUL byte")) }
                 if p.cut_short() { r.t.say("patch unexpectedly ends in middle of line\n"); break }
                 if is(line, ".\n") { ends = true; break }
