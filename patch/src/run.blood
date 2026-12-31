@@ -19,6 +19,8 @@ pub struct Run {
     /// Files that have their backup, and files of rejects that were begun. Later ones add to them.
     kept: Vec<Vec<u8>> = []
     rejected: Vec<Vec<u8>> = []
+    /// Files whose backup this run made.
+    saved: Vec<Vec<u8>> = []
     /// What `-o` collects.
     collected: Vec<u8> = []
     wrote: bool = false
@@ -314,6 +316,12 @@ priv fn Run.one(mut r: Run, mut p: Input, mut h: Header, first: bool) needs { Os
         r.write_out()?
         r.choose(h, mut j)
     }
+    // A file that waits to be written can't be the end of a move too. Then what came before is settled first.
+    if j.found && moves && !is(j.input, h.path(NEW)) {
+        let taken = false
+        for w in r.queue { if w.data is .Some(_) && is(w.path, h.path(NEW)) { taken = true } }
+        if taken { r.write_out()?; r.choose(h, mut j) }
+    }
     j.output = j.input.clone()
     if moves && j.found {
         let new = h.path(NEW)
@@ -329,13 +337,13 @@ priv fn Run.one(mut r: Run, mut p: Input, mut h: Header, first: bool) needs { Os
     }
     let to_file = r.o.output is .Some(_)
     let created = h.gone[OLD] == 2
-    // The strict rules know no files that aren't there from the look of a unified diff.
-    if !j.skip && j.found && !(r.o.posix && (h.form is .Unified || !j.empty[NEW] || !j.seen.there)) {
+    // The strict rules don't look for this, unless the file is given.
+    if !j.skip && j.found && !(r.o.posix && r.o.file is .None) {
         let turned = false
         let leaves_none = j.empty[NEW]
         let begin: str = if j.reverse { "The next patch, when reversed, would " } else { "The next patch would " }
         if moves && !(j.seen.there && j.seen.size() == 0 && leaves_none) {}
-        else if h.gone[OLD] == 2 && j.seen.there && j.seen.size() > 0 && !r.o.posix {
+        else if h.gone[OLD] == 2 && j.seen.there && j.seen.size() > 0 {
             turned = r.turn_around(mut j, r.named("${begin}create the file ", j.input, ",\nwhich already exists!"))
         } else if !j.seen.there && (h.gone[NEW] == 2 || leaves_none) {
             turned = r.turn_around(mut j, r.named("${begin}delete the file ", j.input, ",\nwhich does not exist!"))

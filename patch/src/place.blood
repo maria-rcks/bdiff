@@ -152,9 +152,9 @@ pub fn Progress.apply(mut p: Progress, b: Body, h: Hunk, at: i64, define: Option
                 p.directive("#ifndef ", name)
                 p.keep(b, line + (i - gone).to_i64() - 1)
                 if j > come {
-                    let unended = p.out.len() > 0 && p.out[p.out.len() - 1] != '\n'
+                    let unended = !h.context && p.out.len() > 0 && p.out[p.out.len() - 1] != '\n'
                     p.directive("#else", "")
-                    // The original ends such a line twice.
+                    // The original ends such a line twice, but not in a context diff.
                     if unended { p.out.push('\n') }
                 }
             } else if j > come { p.directive("#ifdef ", name) }

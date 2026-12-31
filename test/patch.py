@@ -334,6 +334,112 @@ def escapes():
 
 W = [b'a', b'b', b'c', b'x y', b'', b'\tq', b'  z', b'}', b'int main()', b'#if', b'-- ', b'+x', b'-y', b'long line here', b'k']
 tmp = tempfile.mkdtemp(prefix='pf.', dir='/dev/shm')
+def damaged():
+    """Good patches with one line lost, doubled, changed or added. Ours may refuse more than GNU patch, but never take
+    what it refuses, or write another file."""
+    F = {'f': b''.join(b'%c\n' % c for c in b'abcdefghijkl'), 'q': b'k\n'}
+    sets = [(['-p0'], b"""*** f
+--- f
+***************
+*** 1,4 ****
+  a
+! b
+  c
+  d
+--- 1,4 ----
+  a
+! B
+  c
+  d
+***************
+*** 8,10 ****
+  h
+- i
+  j
+--- 8,9 ----
+***************
+*** 11,12 ****
+--- 10,12 ----
+  k
++ x
+  l"""), (['-p0'], b"""--- f
++++ f
+@@ -1,4 +1,4 @@
+ a
+-b
++B
+ c
+ d
+@@ -8,3 +8,2 @@
+ h
+-i
+ j
+--- q
++++ q
+@@ -1 +1 @@
+-k
++K"""), (['-p0', 'f'], b"""2,3c2
+< b
+< c
+---
+> B
+5d3
+< e
+8a7,8
+> x
+> y"""), (['-p1'], b"""diff --git a/f b/f
+index 123..456 100644
+--- a/f
++++ b/f
+@@ -1,4 +1,4 @@
+ a
+-b
++B
+ c
+ d
+diff --git a/z b/z
+new file mode 100644
+index 0000000..123
+--- /dev/null
++++ b/z
+@@ -0,0 +1,2 @@
++1
++2""")]
+    for args, good in sets:
+        l = good.split(b'\n')
+        for i in range(len(l) + 1):
+            made = [('add %r' % x, l[:i] + [x] + l[i:]) for x in (b'\\ No newline at end of file', b'', b'junk', b'*' * 15, b'  z', b'! z')]
+            if i < len(l):
+                made += [('lose', l[:i] + l[i + 1:]), ('double', l[:i + 1] + l[i:]), ('stop before', l[:i])]
+                made += [('begin with %c in' % c, l[:i] + [b'%c' % c + l[i][1:]] + l[i + 1:]) for c in b'!+- *<>@\\']
+                if b'mode' not in l[i]: made.append(('end otherwise in', l[:i] + [l[i][:-1] + b'?'] + l[i + 1:]))
+            for how, x in made: yield f'damaged: {how} line {i + 1} of {l[0]!r}', F, args, b'\n'.join(x) + b'\n'
+
+
+def trusting(a, b):
+    """Whether ours took what GNU patch refused, or wrote something else. When GNU patch crashes, nothing is known."""
+    return b[0] == 0 and (a[0] in (1, 2) or a[0] == 0 and a[3] != b[3])
+
+
+def more():
+    """Found with random patches, each once wrong here."""
+    q = b'b\n1\n'; new = b'--- /dev/null\n+++ f\n@@ -0,0 +1 @@\n+new\n'; end = b'\\ No newline at end of file\n'
+    for before in (b'--- q\n+++ q\n', b'*** q\n--- q\n', b'*** q\n', b'*** q\n junk\n', b'Index: q\n--- q\n+++ q\n junk\n', b'+++ q\n'):
+        for o in ([], ['--posix']): yield f'more: header without hunks {before!r}', {'q': q, 'f': b''}, ['-p0', *o], before + new
+    for stars in (7, 8, 14, 16): yield f'more: {stars} stars', {'f': b'a\nb\nc\nd\n'}, ['-p0'], b'*** f\n--- f\n***************\n*** 1 ****\n! a\n--- 1 ----\n! A\n' + b'*' * stars + b'\n*** 4 ****\n! d\n--- 4 ----\n! D\n'
+    for c in (b'1c', b'1c ', b'1,c1', b'1c1,', b'1c1\t', b'1,,2c1', b'2a'): yield f'more: normal {c!r}', {'q': q, 'f': b'x\n'}, ['-p0'], b'Index: q\n' + c + b'\n< b\n---\n> Q\n--- f\n+++ f\n@@ -1 +1 @@\n-x\n+X\n'
+    for what in (b'new', b'deleted'):
+        for o in ([], ['-R']):
+            for t in (b'', q): yield f'more: git {what} file with --posix', {'q': t}, ['--posix', '-p1', *o, 'q'], b'diff --git a/q b/q\n' + what + b' file mode 100644\n'
+    for h in (b'@@ -1,2 +1,2 @@\n-b\n+B\n 1\n', b'@@ -0,0 +1 @@\n+B\n'):
+        for x in (b'', b'index 1..2\n', b'new file mode 100644\n', b'deleted file mode 100644\n'): yield f'more: git without names {x!r}', {'q': q}, ['-p1'], b'diff --git a/q b/q\n' + x + h
+    for form in (b'*** f\n--- f\n***************\n*** 1,2 ****\n  a\n! b\n' + end + b'--- 1,2 ----\n  a\n! c\n', b'--- f\n+++ f\n@@ -1,2 +1,2 @@\n a\n-b\n' + end + b'+c\n'):
+        for o in ([], ['-R']): yield 'more: -D without a line feed', {'f': b'a\nc\n' if o else b'a\nb'}, ['-DX', '-p0', *o], form
+    big = b''.join(b'%d\n' % i for i in range(1, 12))
+    edit = b'diff --git a/q b/q\n--- a/q\n+++ b/q\n@@ -1,3 +1,3 @@\n-1\n+one\n 2\n 3\n'; other = b'diff --git a/w b/w\n--- a/w\n+++ b/w\n@@ -1 +1 @@\n-w\n+W\n'
+    yield 'more: an edit, and then a move over another', {'q': big, 'w': b'w\n'}, ['-p1'], edit + other + b'diff --git a/q b/w\nsimilarity index 100%\nrename from q\nrename to w\n'
+
+
 def text(r, n, crlf=False):
     l = [r.choice(W) if r.random() < .6 else b'%d' % i for i in range(n)]
     s = b''.join(x + (b'\r\n' if crlf else b'\n') for x in l)
@@ -546,10 +652,14 @@ def main():
     if not said.startswith(b'GNU patch 2.7.6'): sys.exit('GNU_PATCH has to be GNU patch 2.7.6')
     bad = 0
     with ProcessPoolExecutor(4) as pool:
-        cases = [c for f in (everyday, formats, several, odd, names, options_given, sides, moves, backups, escapes) for c in f()]
+        cases = [c for f in (everyday, formats, several, odd, names, options_given, sides, moves, backups, escapes, more) for c in f()]
         for c, (a, b) in zip(cases, pool.map(both, cases, chunksize=16)):
             if a != b and not meant(c[0]): bad += 1; show(c[0], c[2], a, b)
         print(len(cases), 'cases,', bad, 'differ')
+        cases = list(damaged()); taken = 0
+        for c, (a, b) in zip(cases, pool.map(both, cases, chunksize=16)):
+            if trusting(a, b): taken += 1; show(c[0], c[2], a, b)
+        print(len(cases), 'damaged patches,', taken, 'taken that GNU patch refuses or reads otherwise')
         cases = questions(); wrong = 0
         for c, (a, b) in zip(cases, pool.map(both_asked, cases)):
             if a != b: wrong += 1; show('question', c[1:], a, b)
@@ -558,7 +668,7 @@ def main():
         for c, (a, b) in zip(cases, pool.map(dated, cases, chunksize=16)):
             if a != b: late += 1; show('times', c, a, b)
         print(len(cases), 'cases with times,', late, 'differ')
-        bad += wrong + late + full_disk()
+        bad += taken + wrong + late + full_disk()
         if seconds > 0:
             print('seed', seed)
             for kind, count, worst in pool.map(at_random, [(seed, seconds, k) for k in ('plain', 'multi', 'git', 'broken', 'merge')]):

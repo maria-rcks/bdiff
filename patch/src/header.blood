@@ -44,6 +44,9 @@ pub const OLD: u64 = 0
 pub const NEW: u64 = 1
 pub const INDEX: u64 = 2
 
+/// What the line before a hunk of a context diff begins with. diff writes 15 stars.
+pub const SEPARATOR: str = "********"
+
 pub struct Name { path: Option<Vec<u8>> = .None, stamp: Vec<u8> = [], time: Option<(i64, i64)> = .None, zoned: bool = false }
 
 pub struct Header {
@@ -80,6 +83,22 @@ priv fn digits(s: [u8], mut at: u64) -> bool {
     at > start
 }
 
+/// Digits and commas, in any order.
+priv fn numbers(s: [u8], mut at: u64) { while at < s.len() && (s[at] >= '0' && s[at] <= '9' || s[at] == ',') { at += 1 } }
+
+/// Whether the line may begin a hunk of a normal diff, when one with `<` or `>` follows. One with a mistake counts, so
+/// that it's an error and not text to pass over.
+priv fn may_begin(s: [u8]) -> bool {
+    if s.len() == 0 || s[0] < '0' || s[0] > '9' { return false }
+    let at: u64 = 0
+    numbers(s, mut at)
+    if at >= s.len() || s[at] != 'a' && s[at] != 'c' && s[at] != 'd' { return false }
+    at += 1
+    numbers(s, mut at)
+    while at < s.len() && blank(s[at]) { at += 1 }
+    at == s.len()
+}
+
 /// `N[,M]c[N[,M]]`: 1 for a line of an ed script, 2 for one of a normal diff.
 priv fn command(s: [u8]) -> u8 {
     let at: u64 = 0
@@ -104,14 +123,17 @@ pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64
     h.names = [Name {}, Name {}, Name {}]
     let line: Vec<u8> = []
     let stars = false
-    let plain_old = false
-    let plain_new = false
+    // The name behind `***` or `+++`, and the one behind `---`: which is old and which new, only the hunk tells.
+    let marked = Side {}
+    let dashed = Side {}
     let last_command: u8 = 0
+    let begun: Option<(u64, u64, bool)> = .None
     let command_at: u64 = 0
     let command_line: u64 = 0
-    let command_cr = false
     let git_names: Vec<Vec<u8>> = []
     let extended = false
+    // Whether a hunk was found, and not only the end of an empty git patch.
+    let hunk = false
     let labelled = false
     p.indent = 0
     p.strip_cr = false
@@ -141,15 +163,16 @@ pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64
         let cr = s.len() >= 2 && s[s.len() - 2] == '\r' && s[s.len() - 1] == '\n'
         let now: u8 = if known || labelled { command(s) } else { 0 }
         let found: Form = .Unknown
-        if last_command == 2 && (std.bytes.starts_with(s, "< ") || std.bytes.starts_with(s, "> ")) && (wanted is .Unknown | .Normal) {
+        if begun is .Some(b) && (std.bytes.starts_with(s, "< ") || std.bytes.starts_with(s, "> ")) && (wanted is .Unknown | .Normal) {
             h.form = .Normal
-            h.to = command_at
-            h.line = command_line
+            h.to = b.0
+            h.line = b.1
             h.indent = indent
-            if command_cr { h.strip_cr = true }
+            if b.2 { h.strip_cr = true }
             break
         }
-        if now == 1 && last_command != 1 || now == 2 { command_at = at; command_line = number; last_command = now; command_cr = cr }
+        begun = if (known || labelled) && may_begin(s) { .Some((at, number, cr)) } else { .None }
+        if now == 1 && last_command != 1 || now == 2 { command_at = at; command_line = number; last_command = now }
         if std.bytes.starts_with(s, "diff --git ") {
             if extended || h.git && h.names[OLD].path is .Some(_) && h.names[NEW].path is .Some(_) && extended {
                 // An empty patch ends where the next one begins.
@@ -161,31 +184,26 @@ pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64
             // What came before belongs to nothing.
             h.git = true
             h.names = [Name {}, Name {}, Name {}]
+            marked = Side {}
+            dashed = Side {}
             h.gone = [0, 0]
             h.modes = [0, 0]
             h.hollow = [false, false]
             h.rename = false
             h.copy = false
             git_names = split_git(s[11..])
+            labelled = true
         } else if h.git && extension(s, mut h, mut extended) {}
-        else if std.bytes.starts_with(s, "*** ") && !stars_line(s) {
-            h.names[OLD] = name_of(s[4..], strip)
-            h.gone[OLD] = nothing(s[4..], h.names[OLD])
-            plain_old = true
+        else if std.bytes.starts_with(s, "*** ") && !(stars && (wanted is .Unknown | .Context)) {
+            marked.take(s[4..], strip)
             labelled = true
             if cr { h.strip_cr = true }
         } else if std.bytes.starts_with(s, "+++ ") {
-            h.names[NEW] = name_of(s[4..], strip)
-            h.gone[NEW] = nothing(s[4..], h.names[NEW])
-            plain_new = true
+            marked.take(s[4..], strip)
             labelled = true
             if cr { h.strip_cr = true }
-        } else if std.bytes.starts_with(s, "--- ") && !(s.len() > 4 && s[4] >= '0' && s[4] <= '9' && dashes_end(s)) {
-            // The old name of a unified diff, or the new one of a context diff.
-            let side = if plain_old && stars_before(p.data, h.from, at) { NEW } else { OLD }
-            h.names[side] = name_of(s[4..], strip)
-            h.gone[side] = nothing(s[4..], h.names[side])
-            if side == NEW { plain_new = true }
+        } else if std.bytes.starts_with(s, "--- ") {
+            dashed.take(s[4..], strip)
             labelled = true
             if cr { h.strip_cr = true }
         } else if std.bytes.starts_with(s, "Index:") {
@@ -203,31 +221,59 @@ pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64
         } else if stars && std.bytes.starts_with(s, "*** ") && (wanted is .Unknown | .Context) {
             found = .Context
         }
-        if stars && std.bytes.starts_with(s, "*** ") && found is .Unknown && (wanted is .Unknown | .Context) && stars_line(s) { found = .Context }
         if !(found is .Unknown) {
             h.form = found
+            hunk = true
             h.indent = indent
             h.to = at
             h.line = number
             if found is .Context { h.to = p.before(at); h.line = number - 1; h.bare = cr }
             break
         }
-        stars = std.bytes.starts_with(s, "***************")
+        stars = std.bytes.starts_with(s, SEPARATOR)
         continue()
     }
-    // Names from the first line of a git patch count where no others are given.
-    if h.shown == 0 { h.shown = h.line }
-    if h.git && git_names.len() == 2 {
-        for side in 0..2 {
-            if h.names[side].path is .None { h.names[side] = Name { path: stripped(git_names[side], strip) } }
+    // The names in the first line of a git patch count where no others are given.
+    if hunk && h.form is .Unified {
+        if git_names.len() == 2 {
+            if marked.name.path is .None { marked.name.path = stripped(git_names[OLD], strip) }
+            if dashed.name.path is .None { dashed.name.path = stripped(git_names[NEW], strip) }
+        }
+        h.names[OLD] = dashed.name.clone()
+        h.names[NEW] = marked.name.clone()
+        // Without such a line, a hunk that has nothing on a side only says that the file may be empty there.
+        let e = std.bytes.find_byte(p.data, h.to, p.data.len(), '\n')
+        h.gone[OLD] = if dashed.given { dashed.gone } else if std.bytes.find(p.data, h.to, e, "-0,0 ") < e { 1 } else { h.gone[OLD] }
+        h.gone[NEW] = if marked.given { marked.gone } else if std.bytes.find(p.data, h.to, e, "+0,0 ") < e { 1 } else { h.gone[NEW] }
+    } else {
+        let (old, new) = if h.form is .Unified { (dashed, marked) } else { (marked, dashed) }
+        if old.given { h.names[OLD] = old.name.clone(); h.gone[OLD] = old.gone }
+        if new.given { h.names[NEW] = new.name.clone(); h.gone[NEW] = new.gone }
+        if h.git && git_names.len() == 2 {
+            for side in 0..2 {
+                if h.names[side].path is .None { h.names[side] = Name { path: stripped(git_names[side], strip) } }
+            }
         }
     }
+    if h.shown == 0 { h.shown = h.line }
     p.at = h.to
     p.line = h.line
     p.indent = h.indent
     p.strip_cr = h.strip_cr
     if reverse { h.turn() }
     h
+}
+
+priv struct Side { given: bool = false, name: Name = Name {}, gone: u8 = 0 }
+
+/// Takes a name from its line. `/dev/null` doesn't take back one from an earlier header that no hunk followed: the file
+/// of that one then counts, and a part of the patch that got lost doesn't pass unnoticed.
+priv fn Side.take(mut d: Side, s: [u8], strip: Option<u64>) {
+    let n = name_of(s, strip)
+    d.gone = nothing(s, n)
+    if is_null(s) { n.path = d.name.path.clone() }
+    d.name = move n
+    d.given = true
 }
 
 /// The start of the line before the one at `at`.
@@ -245,29 +291,6 @@ pub fn Header.turn(mut h: Header) {
     h.gone = [h.gone[1], h.gone[0]]
     h.modes = [h.modes[1], h.modes[0]]
     h.hollow = [h.hollow[1], h.hollow[0]]
-}
-
-/// `*** 1,5 ****`, which is no name.
-priv fn stars_line(s: [u8]) -> bool {
-    let at: u64 = 4
-    if !digits(s, mut at) { return false }
-    if at < s.len() && s[at] == ',' { at += 1; if !digits(s, mut at) { return false } }
-    at == s.len() || s[at] == '\n' || s[at] == '\r' || std.bytes.starts_with(s[at..], " **")
-}
-
-/// `--- 1,5 ----`
-priv fn dashes_end(s: [u8]) -> bool {
-    let e = s.len()
-    while e > 0 && blank(s[e - 1]) { e -= 1 }
-    e >= 9 && s[e - 1] == '-' && s[e - 2] == '-' && s[e - 3] == '-'
-}
-
-/// Whether the line before `at` gave the old name of a context diff.
-priv fn stars_before(d: [u8], from: u64, at: u64) -> bool {
-    let i = if at > from { at - 1 } else { return false }
-    while i > from && d[i - 1] != '\n' { i -= 1 }
-    while i < at && (d[i] == ' ' || d[i] == '\t') { i += 1 }
-    std.bytes.starts_with(d[i..], "*** ")
 }
 
 priv fn octal(s: [u8]) -> i32 {
@@ -393,11 +416,15 @@ priv fn whole_name(s: [u8], strip: Option<u64>) -> Name {
     Name { path: stripped(s[at..end], strip) }
 }
 
-/// Whether a header says there is no file on its side.
-priv fn nothing(s: [u8], n: Name) -> u8 {
+priv fn is_null(s: [u8]) -> bool {
     let at: u64 = 0
     while at < s.len() && blank(s[at]) { at += 1 }
-    if std.bytes.starts_with(s[at..], "/dev/null") && (at + 9 == s.len() || blank(s[at + 9])) { return 2 }
+    std.bytes.starts_with(s[at..], "/dev/null") && (at + 9 == s.len() || blank(s[at + 9]))
+}
+
+/// Whether a header says there is no file on its side.
+priv fn nothing(s: [u8], n: Name) -> u8 {
+    if is_null(s) { return 2 }
     if n.time is .Some(t) && t.0 == 0 { 2 } else { 0 }
 }
 

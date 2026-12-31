@@ -17,6 +17,8 @@ pub struct Hunk {
     label: Vec<u8> = []
     /// Whether the ranges of a context hunk lost their last stars to a carriage return.
     short: bool = false
+    /// Whether it came from a context diff.
+    context: bool = false
 }
 
 pub fn Hunk.line(h: Hunk, r: Row) -> [u8] { h.text[r.from..r.to] }
@@ -203,17 +205,14 @@ priv fn Input.normal(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fai
     if !p.next(mut line) { return .None }
     let h = Hunk {}
     let at: u64 = 0
-    let good = false
-    let a: (u64, Option<u64>) = (0, .None)
-    let b: (u64, Option<u64>) = (0, .None)
-    let c: u8 = 0
-    if read_range(line, mut at) is .Some(x) && at < line.len() {
-        a = x
-        c = line[at]
-        at += 1
-        if (c == 'a' || c == 'c' || c == 'd') && read_range(line, mut at) is .Some(y) { b = y; good = true }
-    }
-    if !good { p.at = back; p.line = back_line; return .None }
+    if line.len() == 0 || line[0] < '0' || line[0] > '9' { p.at = back; p.line = back_line; return .None }
+    // From here on what is wrong is an error, or the header would find the same line again.
+    let a = need_range(line, mut at, back_line, mut t)?
+    let c: u8 = if at < line.len() { line[at] } else { 0 }
+    if c == ',' { fail malformed(mut t, back_line, line) }
+    if c != 'a' && c != 'c' && c != 'd' { p.at = back; p.line = back_line; return .None }
+    at += 1
+    let b = need_range(line, mut at, back_line, mut t)?
     let old: u64 = if c == 'a' { 0 } else { span(a, back_line, line, mut t)? }
     let new: u64 = if c == 'd' { 0 } else { span(b, back_line, line, mut t)? }
     h.old_at = a.0
@@ -240,6 +239,20 @@ priv fn Input.normal(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fai
     .Some(move h)
 }
 
+/// `N` or `N,M` of a normal diff.
+priv fn need_range(line: [u8], mut at: u64, number: u64, mut t: Talk) -> (u64, Option<u64>) needs { Os } fails { Stop } {
+    let comma = at
+    while comma < line.len() && line[comma] >= '0' && line[comma] <= '9' { comma += 1 }
+    let missing = comma == at || comma < line.len() && line[comma] == ',' && (comma + 1 >= line.len() || line[comma + 1] < '0' || line[comma + 1] > '9')
+    if !missing {
+        if read_range(line, mut at) is .Some(r) { return r }
+        fail malformed(mut t, number, line)
+    }
+    let m: Vec<u8> = std.bytes.of_str("missing line number at line $number: ")
+    m.push_bytes(line)
+    fail t.fatal(m)
+}
+
 priv fn span(r: (u64, Option<u64>), number: u64, line: [u8], mut t: Talk) -> u64 needs { Os } fails { Stop } {
     let last = r.1 ?? r.0
     if last < r.0 { fail malformed(mut t, number, line) }
@@ -261,20 +274,24 @@ priv fn Input.context(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fa
     let line: Vec<u8> = []
     let (back, back_line) = (p.at, p.line)
     if !p.next(mut line) { return .None }
-    if !std.bytes.starts_with(line, "***************") { p.at = back; p.line = back_line; return .None }
+    if !std.bytes.starts_with(line, SEPARATOR) { p.at = back; p.line = back_line; return .None }
     let h = Hunk {}
+    let stars: u64 = 0
+    while stars < line.len() && line[stars] == '*' { stars += 1 }
     let end = line.len()
-    while end > 15 && line[end - 1] == '\n' { end -= 1 }
-    if end > 15 && line[end - 1] == '\r' { end -= 1 }
-    h.label = line[15..end].to_vec()
+    while end > stars && line[end - 1] == '\n' { end -= 1 }
+    if end > stars && line[end - 1] == '\r' { end -= 1 }
+    h.label = line[stars..end].to_vec()
     let number = p.line
-    if !p.next(mut line) { p.at = back; p.line = back_line; return .None }
-    let .Some(found) = context_range(line, '*') else { p.at = back; p.line = back_line; return .None }
+    // What stops here lost a hunk, and isn't the end of the patch.
+    if !p.next(mut line) { fail t.fatal("unexpected end of file in patch") }
+    let .Some(found) = context_range(line, '*') else { fail malformed(mut t, number, line) }
     let a = found
     h.short = p.at >= 2 && p.data[p.at - 2] == '\r'
     let old: Vec<Row> = []
     let new: Vec<Row> = []
     let b: Option<(u64, u64)> = .None
+    let bangs = false
     // The old half runs up to the line that begins the new one.
     while old.len() <= a.1 {
         number = p.line
@@ -282,7 +299,13 @@ priv fn Input.context(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fa
         if context_range(line, '-') is .Some(x) && (old.len() == a.1 || old.len() == 0) { b = .Some(x); break }
         if old.len() == a.1 { fail malformed(mut t, number, line) }
         old.push(p.context_row(mut h, line, '-', number, mut t)?)
-        if p.marker(mut line) { let k = old.len() - 1; old[k] = h.unended(old[k]) }
+        bangs = bangs || line[0] == '!'
+        let at_marker = p.line
+        if p.marker(mut line) {
+            if old.len() < a.1 { fail malformed(mut t, at_marker, line) }
+            let k = old.len() - 1
+            old[k] = h.unended(old[k])
+        }
     }
     let .Some(n) = b else { fail malformed(mut t, number, line) }
     let shared: u64 = 0
@@ -290,6 +313,7 @@ priv fn Input.context(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fa
     while new.len() < n.1 {
         let (at, before) = (p.at, p.line)
         let got = p.whole(mut line, mut t)
+        if new.len() == 0 && got && line.len() > 1 && (line[0] == '!' || line[0] == '+') && line[1] == '*' { fail malformed(mut t, before, line) }
         if new.len() == 0 && (!got || !begins_row(line, '+') || line[0] == '\n' && shared == n.1) { p.at = at; p.line = before; break }
         if !got {
             if n.1 - new.len() > 3 { fail t.fatal("unexpected end of file in patch") }
@@ -297,9 +321,17 @@ priv fn Input.context(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fa
             break
         }
         new.push(p.context_row(mut h, line, '+', before, mut t)?)
-        if p.marker(mut line) { let k = new.len() - 1; new[k] = h.unended(new[k]) }
+        bangs = bangs || line[0] == '!'
+        let at_marker = p.line
+        if p.marker(mut line) {
+            if new.len() < n.1 { fail malformed(mut t, at_marker, line) }
+            let k = new.len() - 1
+            new[k] = h.unended(new[k])
+        }
     }
     if new.len() == 0 && n.1 > 0 || old.len() == 0 && a.1 > 0 { h.short = false }
+    // `!` is a line that changed, so the other half has to be there. GNU patch loses such a line and says nothing.
+    if bangs && (old.len() == 0 && a.1 > 0 || new.len() == 0 && n.1 > 0) { fail t.fatal(std.bytes.of_str("replacement text or line numbers mangled in hunk at line ${back_line + 1}")) }
     // The shared lines of the half that is there stand for the other.
     let none = old.len() == 0 && a.1 == 1
     for r in new { if r.kind == ' ' { none = false } }
@@ -309,17 +341,26 @@ priv fn Input.context(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fa
     if new.len() == 0 && n.1 > 0 { for r in old { if r.kind == ' ' { new.push(r) } } }
     if old.len() != a.1 || new.len() != n.1 { fail t.fatal(std.bytes.of_str("replacement text or line numbers mangled in hunk at line ${back_line + 1}")) }
     // Shared lines have to come in the same order on both sides.
+    let from_old = back_line + 2
+    let from_new = from_old + old.len() + 1
     let i: u64 = 0
     let j: u64 = 0
     loop () {
-        while i < old.len() && old[i].kind != ' ' { i += 1 }
-        while j < new.len() && new[j].kind != ' ' { j += 1 }
+        // What changed is marked so in both halves, at the same place.
+        let marks: [bool; 2] = [false, false]
+        let from = (i, j)
+        while i < old.len() && old[i].kind != ' ' { marks[0] = marks[0] || old[i].kind == '!'; i += 1 }
+        while j < new.len() && new[j].kind != ' ' { marks[1] = marks[1] || new[j].kind == '!'; j += 1 }
+        if marks[0] != marks[1] { fail t.fatal(std.bytes.of_str("Out-of-sync patch, lines ${from_old + from.0},${from_new + from.1} -- mangled text or line numbers, maybe?")) }
         if i == old.len() || j == new.len() { break }
         i += 1
         j += 1
         continue()
     }
     if i != old.len() || j != new.len() { fail t.fatal(std.bytes.of_str("context mangled in hunk at line $back_line")) }
+    for k in 0..old.len() { if old[k].kind == '!' { old[k].kind = '-' } }
+    for k in 0..new.len() { if new[k].kind == '!' { new[k].kind = '+' } }
+    h.context = true
     h.old = move old
     h.new = move new
     h.old_at = a.0
@@ -335,5 +376,5 @@ priv fn Input.context_row(p: Input, mut h: Hunk, line: [u8], sign: u8, number: u
     if !begins_row(line, sign) { fail malformed(mut t, number, line) }
     if line[0] == '\n' || line[0] == '\t' { return h.keep(line) }
     let r = h.keep(if line.len() > 1 && line[1] != ' ' && line[1] != '\t' { line[1..] } else { line[2..] })
-    Row { kind: if line[0] == ' ' { ' ' } else { sign }, ..r }
+    Row { kind: line[0], ..r }
 }

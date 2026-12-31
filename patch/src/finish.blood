@@ -203,11 +203,12 @@ priv fn Run.keep(mut r: Run, mut g: Progress, h: Header, j: Job, b: Body, moves:
     if r.o.backup || (mismatch && (r.o.mismatch ?? true)) {
         let old = if moves { r.look_at(j.output, j.guarded) } else { j.seen }
         // What this run wrote is no original. But where no hunk fits, the file is shown as it was found.
-        if none_fit || !known(r.kept, j.output) {
+        // A move that puts another file there comes too late for that, and would only replace the original.
+        if none_fit && !(moves && known(r.saved, j.output)) || !known(r.kept, j.output) {
             let text = if !moves { b.data.clone() } else if old.there { try { contents(j.output, j.guarded, old, false)? } catch { std.os.Errno { .. } => [] } } else { [] }
             r.back_up(j.output, j.guarded, old, text, none_fit)?
         }
-        if moves && h.rename && !done && (none_fit || !known(r.kept, j.input)) { r.back_up(j.input, j.guarded, j.seen, b.data, none_fit)? }
+        if moves && h.rename && !done && (none_fit && !known(r.saved, j.input) || !known(r.kept, j.input)) { r.back_up(j.input, j.guarded, j.seen, b.data, none_fit)? }
     }
     r.kept.push(j.output.clone())
     // Nothing fits, and nothing was there: then nothing is made.
@@ -280,6 +281,7 @@ fn Run.back_up(mut r: Run, name: [u8], guarded: bool, seen: Seen, data: [u8], fr
         fail r.t.fatal_file("Can't create file", to, 13)
     }
     r.kept.push(name.to_vec())
+    r.saved.push(name.to_vec())
     let want = Wanted { mode: if seen.there { seen.mode() } else { 438 & ~r.mask }, link: seen.sort() == .Link }
     if seen.there {
         // A copy is as old as itself.
