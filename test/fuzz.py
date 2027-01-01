@@ -2,13 +2,14 @@
 """Made-up calls, answered by this diff and by the original: output, errors and exit code have to be the same.
 Calls that this diff hands over are compared too. Files also come through pipes and standard input.
 
-usage: fuzz.py SEED COUNT [files|folders]     DIFF and ORIGINAL name the two programs."""
+usage: fuzz.py SEED COUNT [files|folders|three]     DIFF and ORIGINAL name the two programs. `three` is for diff3."""
 import os, random, re, shutil, stat, subprocess, sys, tempfile, threading, time
 
-OURS = os.path.abspath(os.environ.get("DIFF", "out/diff"))
-THEIRS = os.environ.get("ORIGINAL", "/usr/bin/diff")
 seed, count = int(sys.argv[1]), int(sys.argv[2])
 mode = sys.argv[3] if len(sys.argv) > 3 else "files"
+TOOL = "diff3" if mode == "three" else "diff"
+OURS = os.path.abspath(os.environ.get("DIFF", "out/" + TOOL))
+THEIRS = os.environ.get("ORIGINAL", "/usr/bin/" + TOOL)
 rnd = random.Random(seed)
 sys.stdout.reconfigure(errors="backslashreplace")
 top = tempfile.mkdtemp(dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
@@ -73,6 +74,47 @@ RARE = ["-E", "-t", "-T", "-Ia", "-Fa", "-DX", "--zork", "--uni", "--color=x", "
         "--ignore-file-name-case", "-S", "--speed-large-files", "--unified=", "--label", "-L", "--brief=1", "--line-format=%l", "--suppress-blank-empty"]
 FORMS = [[], ["-u"], ["-u"], ["-c"], ["-U0"], ["-U", "1"], ["-U2"], ["-C1"], ["-C", "0"], ["-n"], ["--unified=5"], ["--context"], ["--normal"], ["-e"], ["-y"],
          ["-y", "-W", "40"], ["-y", "-W41"], ["--side-by-side", "--width=20"], ["-W", "60"], ["-y", "--width=200"], ["-B", "-e"], ["-n", "-B"], ["-y", "-B"], ["-up"]]
+
+
+# for diff3
+WAYS = [[], [], ["-T"], ["-e"], ["-E"], ["-A"], ["-x"], ["-X"], ["-3"], ["-e", "-i"], ["-Ai"], ["-m"], ["-m"], ["-mA"], ["-m", "-E"], ["-me"], ["-m", "-x"], ["-mX"], ["-3m"]]
+SELDOM = ["-i", "-T", "-e", "-A", "-Q", "--ed", "--merge", "--show-overlap", "--show", "--nope", "--label", "-L", "--ed=1", "--initial-tab", "--easy-only", "--overlap-only", "--", "--tex"]
+
+
+def three():
+    """Three files that have a lot in common, and a call of diff3."""
+    few = [bytes([c]) for c in rnd.choice([b"ab", b"abc", b"abcdefgh", b"a.", b"ab."])] + ([b"a\r", b"..", b"a b"] if rnd.random() < 0.2 else [])
+    old = [rnd.choice(few) for _ in range(rnd.choice([0, 1, 3, 5, 8, 14, 30, 30, 300]))]
+
+    def changed():
+        rows = list(old)
+        for _ in range(rnd.choice([0, 1, 1, 2, 3, 5])):
+            k, what = rnd.randint(0, len(rows)), rnd.random()
+            if what < 0.4: rows.insert(k, rnd.choice(few))
+            elif what < 0.7: del rows[k:k + rnd.choice([1, 1, 2])]
+            elif k < len(rows): rows[k] = rnd.choice(few)
+        return rows
+    sides = [changed(), old if rnd.random() < 0.8 else changed(), changed()]
+    if rnd.random() < 0.2: sides[2] = sides[0]
+    files, streams = ["f1", "f2", "f3"], {}
+    general = text() if rnd.random() < 0.2 else None
+    for n, rows in zip(files, sides):
+        d = b"".join(r + b"\n" for r in rows) if general is None else text(general)
+        if rnd.random() < 0.2: d = d[:-1]
+        write(n, d)
+    o = list(rnd.choice(WAYS))
+    if rnd.random() < 0.15: o.insert(0, rnd.choice(["-a", "--strip-trailing-cr", "--text", "--diff-program=diff"]))
+    if rnd.random() < 0.15:
+        for _ in range(rnd.choice([1, 2, 3, 3, 4])): o += rnd.choice([["-L", "one"], ["--label=a b"], ["-L."], ["--label", ""]])
+    if rnd.random() < 0.06: o.insert(rnd.randint(0, len(o)), rnd.choice(SELDOM))
+    if rnd.random() < 0.05: files[rnd.randrange(3)] = rnd.choice(["nope", "/dev/null", "f1", "f3", "./f2", "shared"])
+    if rnd.random() < 0.02: files = rnd.choice([files[:2], files + ["f1"], [], files[:1]])
+    if rnd.random() < 0.15 and len(files) == 3:
+        k = rnd.randrange(3)
+        if os.path.isfile(files[k]):
+            with open(files[k], "rb") as f: streams["-"] = (f.read(), rnd.random() < 0.3)
+            files[k] = "-"
+    return o, files, streams
 
 
 def options():
@@ -194,7 +236,7 @@ def call(program, args, env, streams, stay=0.15):
         else: stdin = r
         open_fds.append(r)
     try:
-        r = subprocess.run(["diff"] + args, executable=program, env=env, stdin=stdin, pass_fds=pass_fds, capture_output=True, timeout=10)
+        r = subprocess.run([TOOL] + args, executable=program, env=env, stdin=stdin, pass_fds=pass_fds, capture_output=True, timeout=10)
         out = r.stdout
         # a pipe has the time of its making
         if streams: out = re.sub(rb"(?m)^((?:\x1b\[1m)?(?:---|\+\+\+|\*\*\*) (?:-|/dev/stdin|/dev/fd/6[23]|fifo[12])\t)[^\x1b\n]*", rb"\1NOW", out)
@@ -212,14 +254,15 @@ os.mkfifo("pipe"); os.makedirs("shared/s")
 with open("shared/s/f", "w") as f: f.write("1\n")
 wrong = handed = 0
 for i in range(count):
-    for p in ("f1", "f2", "d1", "d2", "a"):
+    for p in ("f1", "f2", "f3", "d1", "d2", "a"):
         if os.path.isdir(p) and not os.path.islink(p):
             shutil.rmtree(p)
         elif os.path.lexists(p):
             os.remove(p)
     streams = {}
     twins = False
-    if mode == "folders":
+    if mode == "three": o, files, streams = three()
+    elif mode == "folders":
         wide = rnd.random() < 0.06
         folder("d1", 3 if wide else 2)
         folder("d2", 3 if wide else 2, "d1")
@@ -248,7 +291,7 @@ for i in range(count):
             # both are standard input
             # one pipe under two names: the original itself answers now one way and now another
             if "-" in files and "/dev/stdin" in files: files, streams = ["f1", "f2"], {}
-    o = options()
+    if mode != "three": o = options()
     env = {"PATH": "/usr/bin:/bin", "LC_ALL": rnd.choice(["C", "C.UTF-8", "en_US.UTF-8", "en_US.UTF-8", "en_GB.UTF-8"]), "TZ": rnd.choice(["UTC", "Europe/Berlin", "America/St_Johns", "CET-1CEST,M3.5.0,M10.5.0/3", "EST5EDT", "XYZ3", "<+03>-3"])}
     # every category by itself
     if rnd.random() < 0.2:
@@ -263,8 +306,8 @@ for i in range(count):
         wrong += 1
         if wrong <= int(os.environ.get("SHOW", 3)):
             print("DIFFERENT", {k: v for k, v in env.items() if k != "PATH"}, o, files, "(handed over)" if os.path.exists(aside + "/log") else "", {k: v[1] for k, v in streams.items()} or "")
-            if mode == "files":
-                for p in ("f1", "f2"): os.chmod(p, 0o600); print(" ", p, open(p, "rb").read()[:300])
+            if mode != "folders":
+                for p in ("f1", "f2", "f3")[:3 if mode == "three" else 2]: os.chmod(p, 0o600); print(" ", p, open(p, "rb").read()[:300])
             for name, a, b in zip(("exit", "output", "errors"), want, got):
                 if a != b:
                     k = max(0, len(os.path.commonprefix([a, b])) - 150) if isinstance(a, bytes) and isinstance(b, bytes) else 0

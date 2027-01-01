@@ -1,0 +1,564 @@
+/// `diff3` for Linux: two files that come from a third one, compared and merged. What it prints was worked out by
+/// watching GNU diff3, see docs/diff3.md.
+namespace bdiff.three
+
+/// What comes out: the blocks themselves, or what an `ed` script or a merge takes over. `All` and `Overlap` put both
+/// sides of a conflict between marks.
+@derive(Copy, Eq)
+priv enum Mode { List, Ed, Overlap, All, Only, OnlyMarked, Easy }
+
+priv struct Options { mode: Mode, merge: bool, quit: bool, text: bool, strip_cr: bool, tab: bool, labels: Vec<std.bytes.Bytes>, files: Vec<std.bytes.Bytes> }
+
+/// A file and where each of its lines begins, with the end of the last one. `raw` is the text before carriage returns
+/// were dropped.
+priv struct Source { input: bdiff.Input, text: bdiff.Text, raw: Vec<u8>, starts: Vec<u64>, closed: bool, binary: bool }
+
+/// Lines `a..b` of one file stand in the place of `c..d` of the common one.
+@derive(Copy)
+priv struct Hunk { a: u64, b: u64, c: u64, d: u64 }
+
+@derive(Copy, Eq)
+priv enum Who { First, Second, Common, Each }
+
+/// Where the files differ: `First` or `Second` alone is unlike the two others, or `Common` is, or all are.
+@derive(Copy)
+priv struct Block { who: Who, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64 }
+
+priv const LONG: [str; 13] = ["diff-program", "easy-only", "ed", "help", "initial-tab", "label", "merge", "overlap-only", "show-all", "show-overlap", "strip-trailing-cr", "text", "version"]
+
+priv const TOO_LONG: u64 = 4000000000
+
+priv fn say(program: [u8], text: [u8]) needs { bdiff.Sys } {
+    let m = std.bytes.Bytes.new()
+    m.push_bytes(program)
+    m.push_str(": ")
+    m.push_bytes(text)
+    m.push_byte('\n')
+    try { bdiff.Sys.write(2, m)?; () } catch { std.os.Errno { .. } => {} }
+}
+
+/// A call that can't be understood.
+priv fn refuse(program: [u8], text: [u8]) -> u8 needs { bdiff.Sys } {
+    say(program, text)
+    let m = std.bytes.Bytes.new()
+    m.push_str("Try '")
+    m.push_bytes(program)
+    m.push_str(" --help' for more information.")
+    say(program, m)
+    2
+}
+
+priv fn joined(a: str, b: [u8], c: str) -> std.bytes.Bytes {
+    let m = std.bytes.Bytes.new()
+    m.push_str(a)
+    m.push_bytes(b)
+    m.push_str(c)
+    m
+}
+
+/// The options, or the exit code when the call ends here.
+priv fn read_call(program: [u8], args: [std.bytes.Bytes]) -> Result<Options, u8> needs { bdiff.Sys, std.sys.Env } {
+    let o = Options { mode: .List, merge: false, quit: false, text: false, strip_cr: false, tab: false, labels: [], files: [] }
+    let clash = false
+    let i: u64 = 0
+    let only_files = false
+    let in_order = std.os.env_bytes("POSIXLY_CORRECT") is .Some(_)
+    while i < args.len() {
+        let w = args[i].view_of().to_vec()
+        i += 1
+        if only_files || w.len() < 2 || w[0] != '-' { o.files.push(std.bytes.Bytes.from_vec(w.clone())); if in_order { only_files = true }; continue }
+        if w.len() == 2 && w[1] == '-' { only_files = true; continue }
+        let letters: Vec<u8> = []
+        let value: Option<std.bytes.Bytes> = .None
+        if w[1] == '-' {
+            let eq = std.bytes.find_byte(w, 0, w.len(), '=')
+            let name = w[2..eq].to_vec()
+            let fit: Vec<u64> = []
+            for k in 0..LONG.len() {
+                let l: [u8] = LONG[k]
+                if l.eq(name) { fit.clear(); fit.push(k); break }
+                if std.bytes.starts_with(l, name) { fit.push(k) }
+            }
+            if fit.len() == 0 { return .Err(refuse(program, joined("unrecognized option '--", name, "'"))) }
+            if fit.len() > 1 {
+                let m = joined("option '", w, "' is ambiguous; possibilities:")
+                for k in fit { m.push_str(" '--${LONG[k]}'") }
+                return .Err(refuse(program, m))
+            }
+            let full = LONG[fit[0]]
+            let wants = full == "label" || full == "diff-program"
+            if eq < w.len() {
+                if !wants { return .Err(refuse(program, "option '--$full' doesn't allow an argument")) }
+                value = .Some(std.bytes.Bytes.from_vec(w[eq + 1..].to_vec()))
+            } else if wants {
+                if i >= args.len() { return .Err(refuse(program, "option '--$full' requires an argument")) }
+                value = .Some(args[i].clone())
+                i += 1
+            }
+            letters.push(match full { "diff-program" => 'P', "easy-only" => '3', "ed" => 'e', "help" => 'h', "initial-tab" => 'T', "label" => 'L', "merge" => 'm', "overlap-only" => 'x', "show-all" => 'A', "show-overlap" => 'E', "strip-trailing-cr" => 'c', "text" => 'a', _ => 'v' })
+        } else {
+            for k in 1..w.len() {
+                let c = w[k]
+                letters.push(c)
+                if c == 'L' {
+                    if k + 1 < w.len() { value = .Some(std.bytes.Bytes.from_vec(w[k + 1..].to_vec())) } else if i < args.len() { value = .Some(args[i].clone()); i += 1 }
+                    break
+                }
+            }
+        }
+        for c in letters {
+            let m: Option<Mode> = match c { 'e' => .Some(.Ed), 'E' => .Some(.Overlap), 'A' => .Some(.All), 'x' => .Some(.Only), 'X' => .Some(.OnlyMarked), '3' => .Some(.Easy), _ => .None }
+            if m is .Some(x) { if o.mode != .List && o.mode != x { clash = true }; o.mode = x; continue }
+            match c {
+                'm' => { o.merge = true },
+                'i' => { o.quit = true },
+                'a' => { o.text = true },
+                'T' => { o.tab = true },
+                'L' => {
+                    let .Some(v) = value else { return .Err(refuse(program, "option requires an argument -- 'L'")) }
+                    if o.labels.len() == 3 { return .Err(refuse(program, "too many file label options")) }
+                    o.labels.push(v.clone())
+                },
+                'v' => return .Err(inform(false)),
+                'h' => { if w[1] == '-' { return .Err(inform(true)) }; return .Err(refuse(program, "invalid option -- 'h'")) },
+                'c' | 'P' => {
+                    if w[1] != '-' { return .Err(refuse(program, joined("invalid option -- '", [c], "'"))) }
+                    if c == 'c' { o.strip_cr = true; continue }
+                    // No other program is ever started here.
+                    let v = (value ?? std.bytes.Bytes.new()).view_of().to_vec()
+                    if !(v[..].eq("diff") || v.len() > 5 && v[v.len() - 5..].eq("/diff")) { say(program, joined("unsupported --diff-program '", v, "': the comparison is built in")); return .Err(2) }
+                },
+                _ => return .Err(refuse(program, joined("invalid option -- '", [c], "'"))),
+            }
+        }
+    }
+    let marked = o.mode == .All || o.mode == .Overlap || (o.merge && o.mode == .List)
+    if clash || (o.quit && o.merge) || (o.labels.len() > 0 && !marked) { return .Err(refuse(program, "incompatible options")) }
+    if o.files.len() < 3 { return .Err(refuse(program, joined("missing operand after '", if args.len() == 0 { program.to_vec() } else { args[args.len() - 1].view_of().to_vec() }, "'"))) }
+    if o.files.len() > 3 { return .Err(refuse(program, joined("extra operand '", o.files[3], "'"))) }
+    if o.merge && o.mode == .List { o.mode = .All }
+    .Ok(o)
+}
+
+priv fn inform(help: bool) -> u8 needs { bdiff.Sys } {
+    let out = bdiff.Out { bytes: std.bytes.Bytes.new(), broken: 0 }
+    if !help { out.bytes.push_str("diff3 (GNU diffutils) 3.10\n(bdiff, written in Blood)\n") } else {
+        out.bytes.push_str("Usage: diff3 [OPTION]... MYFILE OLDFILE YOURFILE\n")
+        out.bytes.push_str("Shows how two files differ that come from a third one, or merges them.\n\n")
+        out.bytes.push_str("  -m, --merge                print the merged file, as -A unless another is given\n")
+        out.bytes.push_str("  -A, --show-all             print an ed script with all changes, conflicts between marks\n")
+        out.bytes.push_str("  -e, --ed                   an ed script that takes over what changed from OLDFILE to YOURFILE\n")
+        out.bytes.push_str("  -E, --show-overlap         the same, conflicts between marks\n")
+        out.bytes.push_str("  -3, --easy-only            only what isn't in conflict\n")
+        out.bytes.push_str("  -x, --overlap-only         only conflicts; -X does the same\n")
+        out.bytes.push_str("  -i                         end ed scripts with 'w' and 'q'\n")
+        out.bytes.push_str("  -L, --label=LABEL          name a file so in the marks, up to three times\n")
+        out.bytes.push_str("  -T, --initial-tab          put a tab before each line\n")
+        out.bytes.push_str("  -a, --text                 take all files for text\n")
+        out.bytes.push_str("      --strip-trailing-cr    drop carriage returns at the end of lines\n")
+        out.bytes.push_str("      --diff-program=PROGRAM accepted for 'diff'; the comparison is built in\n")
+        out.bytes.push_str("      --help, -v, --version\n\n")
+        out.bytes.push_str("A FILE of '-' is standard input. Ends with 0, 1 after conflicts, 2 after trouble.\n")
+    }
+    out.flush()
+    if out.broken != 0 { 2 } else { 0 }
+}
+
+/// Finds out what kind of file it is. `.Some` is what is wrong with it.
+priv fn Source.look(mut s: Source) -> Option<str> needs { bdiff.Sys, std.os.Libc } {
+    if s.input.stat is .Some(_) { return .None }
+    if s.input.standard {
+        let st = bdiff.Stat.empty()
+        try { bdiff.Sys.fstat(0, mut st.words)?; () } catch { std.os.Errno { code } => return .Some(bdiff.reason(code)) }
+        s.input.stat = .Some(st)
+    } else {
+        try { s.input.stat = .Some(bdiff.stat(s.input.path, false)?) } catch { std.os.Errno { code } => return .Some(bdiff.reason(code)) }
+    }
+    .None
+}
+
+/// Reads a file, once for all. `.Some` is what is wrong with it.
+priv fn Source.fetch(mut s: Source, strip: bool) -> Option<str> needs { bdiff.Sys, std.os.Libc } {
+    if s.closed { return .None }
+    if s.input.is_folder() { return .None }
+    let fd: i32 = try { bdiff.open_input(s.input, false)? } catch { std.os.Errno { code } => return .Some(bdiff.reason(code)) }
+    let bad: i32 = try { bdiff.load(s.input, fd, mut s.text)?; 0 } catch { std.os.Errno { code } => code }
+    bdiff.close_input(s.input, fd)
+    if bad != 0 { return .Some(bdiff.reason(bad)) }
+    if s.text.len > TOO_LONG { return .Some(bdiff.reason(27)) }
+    s.closed = true
+    // Carriage returns count here, though they may not later.
+    s.binary = bdiff.has_zero(s.input, s.text.view())
+    if strip {
+        s.raw = s.text.view().to_vec()
+        bdiff.strip_cr(mut s.text)
+    }
+    let d: [u8] = s.text.view()
+    let at: u64 = 0
+    while at < d.len() {
+        s.starts.push(at)
+        at = std.num.min(std.bytes.find_byte(d, at, d.len(), '\n') + 1, d.len())
+    }
+    s.starts.push(d.len())
+    .None
+}
+
+priv fn Source.count(s: Source) -> u64 { if s.starts.len() == 0 { 0 } else { s.starts.len() - 1 } }
+
+/// Lines `a..b`.
+priv fn Source.lines(s: Source, a: u64, b: u64) -> [u8] { s.text.view()[s.starts[a]..s.starts[b]] }
+
+/// Whether the last line has no end.
+priv fn Source.unended(s: Source) -> bool { s.text.len > 0 && s.text.data[s.text.len - 1] != '\n' }
+
+/// What differs between two files, as `diff --horizon-lines=100` says it, which is what GNU diff3 asks for. `.Err` is
+/// what its diff would complain about.
+priv fn between(a: Source, b: Source, name_a: [u8], name_b: [u8], text: bool) -> Result<Vec<Hunk>, std.bytes.Bytes> needs { bdiff.Sys, std.tasks.Tasks, bdiff.edit.Memory } {
+    let (x, y) = (a.text.view(), b.text.view())
+    if a.input.is_folder() || b.input.is_folder() {
+        if a.input.is_folder() && b.input.is_folder() { return .Ok([]) }
+        let m = joined("diff failed: File ", name_a, "")
+        if a.input.stat is .Some(s) { m.push_str(" is a ${bdiff.kind_name(s)} while file ") }
+        m.push_bytes(name_b)
+        if b.input.stat is .Some(s) { m.push_str(" is a ${bdiff.kind_name(s)}") }
+        return .Err(m)
+    }
+    let head = bdiff.edit.same_start(x, y)
+    if head == x.len() && head == y.len() { return .Ok([]) }
+    if !text && (a.binary || b.binary) {
+        let m = joined("diff failed: Binary files ", name_a, " and ")
+        m.push_bytes(name_b)
+        m.push_str(" differ")
+        return .Err(m)
+    }
+    let s = bdiff.edit.compare(x, y, head, false, bdiff.edit.Ignore { space: .All, any_case: false, tabsize: 0 }, 100)
+    let out: Vec<Hunk> = []
+    for c in bdiff.print.changes(s) { out.push(Hunk { a: real(s.a.skips, s.before, c.a_from), b: real(s.a.skips, s.before, c.a_to), c: real(s.b.skips, s.before, c.b_from), d: real(s.b.skips, s.before, c.b_to) }) }
+    .Ok(out)
+}
+
+/// How many lines come before listed line `i`. One that is listed can stand for many.
+priv fn real(skips: Vec<bdiff.edit.Skip>, before: u64, i: u64) -> u64 {
+    let n = before + i
+    for s in skips { if s.at < i { n += s.lines - 1 } }
+    n
+}
+
+/// Lines of `a` and of `b`, whether they are the same. With `loose` a missing line end at the very end is no matter.
+priv fn alike(x: [u8], y: [u8], loose: bool) -> bool {
+    let (m, n) = (x.len(), y.len())
+    if loose {
+        if m > 0 && x[m - 1] == '\n' { m -= 1 }
+        if n > 0 && y[n - 1] == '\n' { n -= 1 }
+        // An empty line isn't no line.
+        if (x.len() == 0) != (y.len() == 0) { return false }
+    }
+    x[..m].eq(y[..n])
+}
+
+/// Changes of both files that touch the same lines of the common one, or lines next to each other, are one block.
+priv fn blocks(p: Vec<Hunk>, q: Vec<Hunk>, a: Source, b: Source, loose: bool) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let (i, j) = (0u64, 0u64)
+    // How much further the line of the file is than that of the common one, behind its last change.
+    let (da, db) = (0i64, 0i64)
+    while i < p.len() || j < q.len() {
+        let first = j == q.len() || i < p.len() && p[i].c <= q[j].c
+        let (lo, hi) = if first { (p[i].c, p[i].d) } else { (q[j].c, q[j].d) }
+        let (i0, j0) = (i, j)
+        if first { i += 1 } else { j += 1 }
+        loop {
+            if i < p.len() && p[i].c <= hi { hi = std.num.max(hi, p[i].d); i += 1 }
+            else if j < q.len() && q[j].c <= hi { hi = std.num.max(hi, q[j].d); j += 1 }
+            else { break }
+        }
+        let (a0, a1) = place(p, i0, i, lo, hi, mut da)
+        let (b0, b1) = place(q, j0, j, lo, hi, mut db)
+        let who: Who = if j == j0 { .First } else if i == i0 { .Second } else if alike(a.lines(a0, a1), b.lines(b0, b1), loose) { .Common } else { .Each }
+        out.push(Block { who, a: a0, b: a1, c: b0, d: b1, e: lo, f: hi })
+    }
+    out
+}
+
+/// Which lines of a file stand for `lo..hi` of the common one, with its changes `from..to` in there.
+priv fn place(h: Vec<Hunk>, from: u64, to: u64, lo: u64, hi: u64, mut off: i64) -> (u64, u64) {
+    if from == to { return ((lo.to_i64() + off).to_u64(), (hi.to_i64() + off).to_u64()) }
+    let (x, y) = (h[from], h[to - 1])
+    off = y.b.to_i64() - y.d.to_i64()
+    (x.a - (x.c - lo), y.b + (hi - y.d))
+}
+
+/// `3a`, `3c` or `3,5c`: behind line 3, or the lines themselves.
+priv fn push_range(mut out: std.bytes.Bytes, a: u64, b: u64, what: u8) {
+    if a == b { out.push_u64(a); out.push_byte('a'); return }
+    out.push_u64(a + 1)
+    if b > a + 1 { out.push_byte(','); out.push_u64(b) }
+    out.push_byte(what)
+}
+
+priv fn listing(mut out: bdiff.Out, o: Options, all: Vec<Block>, f: [u64; 3], files: Vec<Source>) needs { bdiff.Sys } {
+    for b in all {
+        let spans: [(u64, u64); 3] = [(0, 0); 3]
+        spans[f[0]] = (b.a, b.b)
+        spans[f[1]] = (b.c, b.d)
+        spans[f[2]] = (b.e, b.f)
+        // The one that is unlike the others comes last of all but for the first file, and of the others only the second is shown.
+        let odd: u64 = match b.who { .First => f[0], .Second => f[1], .Common => f[2], .Each => 3 }
+        out.bytes.push_str("====")
+        if odd < 3 { out.bytes.push_u64(odd + 1) }
+        out.bytes.push_byte('\n')
+        let order: [u64; 3] = if odd == 1 { [0, 2, 1] } else { [0, 1, 2] }
+        let mute: u64 = match odd { 0 => 1, 1 => 0, 2 => 0, _ => 3 }
+        for k in order {
+            out.bytes.push_u64(k + 1)
+            out.bytes.push_byte(':')
+            push_range(mut out.bytes, spans[k].0, spans[k].1, 'c')
+            out.bytes.push_byte('\n')
+            if k == mute { continue }
+            for i in spans[k].0..spans[k].1 {
+                let l = files[k].lines(i, i + 1)
+                out.bytes.push_str(if o.tab { "\t" } else { "  " })
+                out.bytes.push_bytes(l)
+                if l[l.len() - 1] != '\n' { out.bytes.push_str("\n\\ No newline at end of file\n") }
+                out.settle()
+            }
+        }
+    }
+}
+
+/// Lines for a script: a dot in front of those that begin with one, and a line end for each. Whether there was such a one.
+priv fn push_lines(mut out: bdiff.Out, s: Source, a: u64, b: u64) -> bool needs { bdiff.Sys } {
+    let dots = false
+    for i in a..b {
+        let l = s.lines(i, i + 1)
+        if l[0] == '.' { out.bytes.push_byte('.'); dots = true }
+        out.bytes.push_bytes(l)
+        if l[l.len() - 1] != '\n' { out.bytes.push_byte('\n') }
+        out.settle()
+    }
+    dots
+}
+
+/// Takes the dots away again, in `n` lines from `at` on.
+priv fn push_undot(mut out: std.bytes.Bytes, at: u64, n: u64) {
+    out.push_u64(at)
+    if n > 1 { out.push_byte(','); out.push_u64(at + n - 1) }
+    out.push_str("s/^\\.//\n")
+}
+
+priv fn mark(mut out: std.bytes.Bytes, sign: str, name: [u8]) {
+    out.push_str(sign)
+    out.push_byte(' ')
+    out.push_bytes(name)
+    out.push_byte('\n')
+}
+
+/// Whether this block is taken over, and whether both sides of it are shown.
+priv fn Mode.takes(m: Mode, who: Who) -> (bool, bool) {
+    match who {
+        .First => (false, false),
+        .Second => (m == .Ed || m == .Overlap || m == .All || m == .Easy, false),
+        .Common => (m == .All, true),
+        .Each => (m != .Easy, m == .Overlap || m == .All),
+    }
+}
+
+/// The script for `ed`, from the end to the beginning so that the numbers stay right. True after a conflict.
+priv fn script(mut out: bdiff.Out, o: Options, all: Vec<Block>, files: Vec<Source>, names: [[u8]; 3]) -> bool needs { bdiff.Sys } {
+    let clash = false
+    for k in 0..all.len() {
+        let b = all[all.len() - 1 - k]
+        let (taken, both) = o.mode.takes(b.who)
+        if !taken { continue }
+        if !both {
+            if b.c == b.d {
+                if b.a < b.b { push_range(mut out.bytes, b.a, b.b, 'd'); out.bytes.push_byte('\n') }
+                continue
+            }
+            push_range(mut out.bytes, b.a, b.b, 'c')
+            out.bytes.push_byte('\n')
+            let dots = push_lines(mut out, files[2], b.c, b.d)
+            out.bytes.push_str(".\n")
+            if dots { push_undot(mut out.bytes, b.a + 1, b.d - b.c) }
+            continue
+        }
+        clash = true
+        out.bytes.push_u64(b.b)
+        out.bytes.push_str("a\n")
+        if b.who == .Common {
+            mark(mut out.bytes, ">>>>>>>", names[2])
+            out.bytes.push_str(".\n")
+            out.bytes.push_u64(b.a)
+            out.bytes.push_str("a\n")
+            mark(mut out.bytes, "<<<<<<<", names[1])
+            let dots = push_lines(mut out, files[1], b.e, b.f)
+            out.bytes.push_str("=======\n.\n")
+            if dots { push_undot(mut out.bytes, b.a + 2, b.f - b.e) }
+            continue
+        }
+        let dots = false
+        if o.mode == .All {
+            mark(mut out.bytes, "|||||||", names[1])
+            dots = push_lines(mut out, files[1], b.e, b.f)
+        }
+        out.bytes.push_str("=======\n")
+        if push_lines(mut out, files[2], b.c, b.d) { dots = true }
+        mark(mut out.bytes, ">>>>>>>", names[2])
+        out.bytes.push_str(".\n")
+        if dots { push_undot(mut out.bytes, b.b + 2, b.f - b.e + b.d - b.c + 1) }
+        out.bytes.push_u64(b.a)
+        out.bytes.push_str("a\n")
+        mark(mut out.bytes, "<<<<<<<", names[0])
+        out.bytes.push_str(".\n")
+    }
+    if o.quit { out.bytes.push_str("w\nq\n") }
+    clash
+}
+
+priv fn push_text(mut out: bdiff.Out, d: [u8]) needs { bdiff.Sys } {
+    let at: u64 = 0
+    while at < d.len() {
+        let n = std.num.min(d.len() - at, 1048576)
+        out.bytes.push_bytes(d[at..at + n])
+        out.settle()
+        at += n
+    }
+}
+
+/// The merged file. True after a conflict. What no block touches keeps its carriage returns.
+priv fn merged(mut out: bdiff.Out, o: Options, all: Vec<Block>, files: Vec<Source>, names: [[u8]; 3]) -> bool needs { bdiff.Sys } {
+    let clash = false
+    let own = files[0]
+    // Where the lines begin in the text as it was.
+    let full: Vec<u64> = []
+    if o.strip_cr {
+        let at: u64 = 0
+        while at < own.raw.len() { full.push(at); at = std.num.min(std.bytes.find_byte(own.raw, at, own.raw.len(), '\n') + 1, own.raw.len()) }
+        full.push(own.raw.len())
+    }
+    let at: u64 = 0
+    for b in all {
+        let (taken, both) = o.mode.takes(b.who)
+        if !taken { continue }
+        push_text(mut out, if o.strip_cr { own.raw[full[at]..full[b.a]] } else { own.lines(at, b.a) })
+        at = b.b
+        if !both { push_text(mut out, files[2].lines(b.c, b.d)); continue }
+        clash = true
+        if b.who == .Common {
+            mark(mut out.bytes, "<<<<<<<", names[1])
+            push_text(mut out, files[1].lines(b.e, b.f))
+        } else {
+            mark(mut out.bytes, "<<<<<<<", names[0])
+            push_text(mut out, own.lines(b.a, b.b))
+            if o.mode == .All { mark(mut out.bytes, "|||||||", names[1]); push_text(mut out, files[1].lines(b.e, b.f)) }
+        }
+        out.bytes.push_str("=======\n")
+        push_text(mut out, files[2].lines(b.c, b.d))
+        mark(mut out.bytes, ">>>>>>>", names[2])
+    }
+    push_text(mut out, if o.strip_cr { own.raw[full[at]..] } else { own.lines(at, own.count()) })
+    clash
+}
+
+/// Whether the last change of a pair reaches a last line without an end, for each of the two.
+priv fn loose_ends(h: Vec<Hunk>, a: Source, b: Source) -> u64 {
+    if h.len() == 0 { return 0 }
+    let l = h[h.len() - 1]
+    (if a.unended() && l.b == a.count() && l.b > l.a { 1 } else { 0 }) + (if b.unended() && l.d == b.count() && l.d > l.c { 1 } else { 0 })
+}
+
+priv fn is_same(a: Source, b: Source) -> bool {
+    let (.Some(x), .Some(y)) = (a.input.stat, b.input.stat) else { return false }
+    a.input.standard == b.input.standard && x.same(y)
+}
+
+priv fn is_utf8(l: [u8]) -> bool {
+    for e in ["UTF-8", "utf8", "UTF8"] { if l.len() > e.len() && l[l.len() - e.len()..].eq(e) { return true } }
+    false
+}
+
+priv fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { bdiff.Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
+    let program = std.os.argv0_bytes() ?? std.bytes.Bytes.from_vec(std.bytes.of_str("diff3"))
+    let o = match read_call(program, args) { .Ok(x) => x, .Err(code) => return code }
+    // For messages when memory runs out. Nothing else takes over then.
+    let name = program.clone()
+    name.push_byte(0)
+    bdiff.Sys.guard(name)
+    bdiff.Sys.begin()
+    let files: Vec<Source> = []
+    let dashes: u64 = 0
+    for p in o.files {
+        let standard = p.view_of().eq("-")
+        if standard { dashes += 1 }
+        files.push(Source { input: bdiff.Input { path: p.clone(), stat: .None, standard }, text: bdiff.Text { data: [], len: 0 }, raw: [], starts: [], closed: false, binary: false })
+    }
+    // Which file both others are compared with. Standard input can't be read twice.
+    let usual: u64 = if o.mode == .List { 2 } else { 1 }
+    let common = if files[usual].input.standard { 3 - usual } else { usual }
+    if dashes == 3 || files[usual].input.standard && dashes > 1 { say(program, "'-' specified for more than one input file"); return 2 }
+    let other: u64 = 3 - common
+    let scripted = o.mode != .List && !o.merge
+    let pairs: [Vec<Hunk>; 2] = [[], []]
+    // The other file and the common one first, then mine.
+    for turn in 0..2 {
+        let k: u64 = if turn == 0 { other } else { 0 }
+        let failed = false
+        for f in [k, common] { if files[f].look() is .Some(why) { bdiff.complain("diff", o.files[f], why); failed = true } }
+        // One file under two names is never read.
+        if !failed && k != common && is_same(files[k], files[common]) { continue }
+        if !failed { for f in [k, common] {
+            // A second `-` finds nothing more to read.
+            if files[f].fetch(o.strip_cr) is .Some(why) { bdiff.complain("diff", o.files[f], why); failed = true }
+        } }
+        if failed { say(program, "subsidiary program 'diff' failed (exit status 2)"); return 2 }
+        match between(files[k], files[common], o.files[k], o.files[common], o.text) { .Ok(h) => {
+            if scripted { for _i in 0..loose_ends(h, files[k], files[common]) { say(program, "No newline at end of file") } }
+            pairs[turn] = h.clone()
+        }, .Err(m) => { say(program, m); return 2 } }
+    }
+    let all = blocks(pairs[1], pairs[0], files[0], files[other], scripted)
+    // Scripts and merged files go by what the second and the third file are.
+    if o.mode != .List && common == 2 {
+        for b in mut all {
+            let (c, d) = (b.c, b.d)
+            b.c = b.e
+            b.d = b.f
+            b.e = c
+            b.f = d
+            b.who = match b.who { .Second => .Common, .Common => .Second, x => x }
+        }
+    }
+    let out = bdiff.Out { bytes: std.bytes.Bytes.new(), broken: 0 }
+    let names: [[u8]; 3] = [if o.labels.len() > 0 { o.labels[0].view_of() } else { o.files[0].view_of() }, if o.labels.len() > 1 { o.labels[1].view_of() } else { o.files[1].view_of() }, if o.labels.len() > 2 { o.labels[2].view_of() } else { o.files[2].view_of() }]
+    let clash = false
+    if o.mode == .List { listing(mut out, o, all, [0, other, common], files) }
+    else if o.merge {
+        // It is opened once more for this, by its name.
+        let why: Option<str> = if files[0].input.standard { .Some(bdiff.reason(2)) } else { files[0].fetch(o.strip_cr) }
+        if why is .Some(w) {
+            let wide = is_utf8(bdiff.locale("LC_CTYPE")) && !bdiff.locale_fails()
+            let (l, r) = if wide { ("\u{2018}", "\u{2019}") } else { ("'", "'") }
+            let m = joined("failed to reopen $l", o.files[0], "$r with mode ${l}r$r: $w")
+            say(program, m)
+            return 2
+        }
+        if files[0].input.is_folder() { say(program, "read failed"); return 2 }
+        clash = merged(mut out, o, all, files, names)
+    } else {
+        clash = script(mut out, o, all, files, names)
+    }
+    // The original says it in other words when it had to write before the end.
+    let early = out.broken != 0 || out.bytes.len() > 4096
+    out.flush()
+    if out.broken != 0 { say(program, if early { "write failed" } else { "standard output: ${bdiff.reason(out.broken)}" }); return 2 }
+    if clash { 1 } else { 0 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.os.Libc, bdiff.Sys, bdiff.start.StartSys, bdiff.memory.MemSys, bdiff.gate.GateSys, std.tasks.PoolTasks, bdiff.edit.Memory } {
+        bdiff.start.start_root_hooks()
+        bdiff.memory.memory_root_hooks()
+        bdiff.gate.gate_root_hooks()
+        run(std.os.args_bytes())
+    }
+}

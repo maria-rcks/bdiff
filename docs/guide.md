@@ -2,7 +2,7 @@
 
 GNU `diff` for Linux, rewritten in [Blood](https://blood-lang.org): it prints what GNU diff 3.10 prints, in less time, and hands over the calls it isn't sure about.
 
-It is checked against GNU diffutils 3.10 as Debian 13 ships it. An independent check of 4956ea7 found no wrong output and no wrong exit code in 64,000 real edits, about 284,000 made-up pairs and more than 150,000 folders. For x86-64 only. [patch](patch.md) has a separate build. `diff3` and `sdiff` are to follow.
+It is checked against GNU diffutils 3.10 as Debian 13 ships it. An independent check of 4956ea7 found no wrong output and no wrong exit code in 64,000 real edits, about 284,000 made-up pairs and more than 150,000 folders. For x86-64 only. [patch](patch.md) and [diff3](diff3.md) are programs of their own. `sdiff` is to follow.
 
 ## The same edit as GNU
 
@@ -120,7 +120,7 @@ Only programs that print the same edit. Blood's own bdiff is ahead when two 100 
 ## Tests
 
 ```sh
-test/fuzz.py 1 5000            # made-up calls, also through pipes; `folders` as third argument for trees
+test/fuzz.py 1 5000            # made-up calls, also through pipes; `folders` as third argument for trees, `three` for diff3
 test/real.py https://github.com/nginx/nginx.git 20000 -- -u
 test/small.py 6 3              # all pairs of files with up to 6 lines of 3 kinds
 test/hard.sh                   # files made to break the short way for mostly equal files
