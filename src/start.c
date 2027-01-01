@@ -15,7 +15,7 @@ int bdiff_claim_give_up(void) { return atomic_flag_test_and_set(&give_up_first) 
 /* Has the memory at d[at] brought closer. Only a hint: any address will do. */
 void bdiff_fetch(const uint64_t *d, uint64_t at) { __builtin_prefetch((const void *)((uintptr_t)d + at * 8)); }
 
-/* Blood 0.0.28 rejects exporting reserved libc symbols directly (llvm_unit_input/verify.blood). */
+/* Blood 0.0.30 rejects exporting reserved libc symbols directly (llvm_unit_input/verify.blood). */
 typedef long ssize_t;
 typedef long off_t;
 ssize_t bdiff_pread(int fd, void *to, size_t want, off_t at);

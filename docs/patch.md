@@ -11,7 +11,7 @@ out/patch -p1 --dry-run -i change.patch
 
 It takes unified, context, normal and git diffs and scripts for `ed`, several files in one input, and all options of GNU patch 2.8 (`patch --help` lists them). That includes offsets and fuzz, `-R`, `-N`, `-f` and `-t`, new, deleted, renamed, copied and empty files, symbolic links and modes from git diffs, CRLF, missing newlines at the end, backup names, `-D`, `-o`, `-r` and the questions at a terminal.
 
-For bos, build from the repository root with Blood 0.0.28, clang 16 or newer, lld and musl-dev. Set `MUSL` to the directory containing `crt1.o` and `libc.a` if needed. Package `out/patch` as `patch` alongside `out/diff`. The two builds are independent.
+For bos, build from the repository root with Blood 0.0.30, clang 16 or newer, lld and musl-dev. Set `MUSL` to the directory containing `crt1.o` and `libc.a` if needed. Package `out/patch` as `patch` alongside `out/diff`. The two builds are independent.
 
 ## Safety
 

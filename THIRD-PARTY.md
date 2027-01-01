@@ -4,7 +4,7 @@ No code of another project is in this repository. The finished program contains 
 
 ## Blood
 
-The runtime and standard library of [Blood](https://github.com/anomalyco/blood) 0.0.28.
+The runtime and standard library of [Blood](https://github.com/anomalyco/blood) 0.0.30.
 
 ```text
 MIT License

@@ -3,7 +3,7 @@ Package {
     name: "bdiff"
     src: "src"
     entry: "bdiff.main"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     ffi: Ffi {
         symbols: ["open", "close", "read", "lseek", "write", "fstat", "stat", "lstat", "readlink", "isatty", "iswalpha", "regcomp", "regexec", "regfree", "getdents", "localtime_r", "clock_gettime", "sigaction", "sigprocmask", "pause", "strlen", "_exit", "syscall", "memset", "memcpy", "pread", "pthread_create", "pthread_join", "getrlimit", "sched_getaffinity", "madvise", "mremap", "__errno_location", "bdiff_*"]
         linux: Link { c_sources: ["src/start.c"], c_flags: ["-O2"] }

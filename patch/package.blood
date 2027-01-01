@@ -2,7 +2,7 @@ Package {
     name: "bpatch"
     src: "src"
     entry: "bpatch.main"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     ffi: Ffi {
         symbols: ["openat", "close", "read", "write", "fstat", "fstatat", "readlinkat", "symlinkat", "mkdirat", "unlinkat", "renameat", "fchmod", "fchown", "fsync", "futimens", "faccessat", "chdir", "getrandom", "getdents", "umask", "gmtime_r", "mktime", "__errno_location"]
     }
