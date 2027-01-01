@@ -226,7 +226,7 @@ priv fn Run.choose(r: Run, h: Header, mut j: Job) needs { Os } {
     for k in 0..3 {
         let side: u64 = if k == INDEX || !r.o.reverse { k } else { 1 - k }
         if side == INDEX && !none && !r.o.posix { continue }
-        if h.names[side].path is .Some(n) && is_safe(n) { names.push(n.clone()); sides.push(side) }
+        if h.names[side].path is .Some(n) && is_safe(n) && !(n.len() > 0 && n[n.len() - 1] == '/') { names.push(n.clone()); sides.push(side) }
     }
     let there: Vec<bool> = []
     let seen: Vec<Seen> = []

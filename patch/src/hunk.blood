@@ -384,7 +384,6 @@ priv fn Input.context(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fa
             if new[k].to > new[k].from + 1 { new[k] = h.unended(new[k]) }
         }
     }
-    if h.short && (new.len() == 0 && n.1 > 0 || old.len() == 0 && a.1 > 0) { h.short = false; h.turned = true }
     // `!` is a line that changed, so the other half has to be there. GNU patch loses such a line and says nothing.
     if bangs && (old.len() == 0 && a.1 > 0 || new.len() == 0 && n.1 > 0) { fail t.fatal(std.bytes.of_str("replacement text or line numbers mangled in hunk at line ${back_line + 1}")) }
     // The shared lines of the half that is there stand for the other.
@@ -392,6 +391,7 @@ priv fn Input.context(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fa
     for r in new { if r.kind == ' ' { none = false } }
     // `*** 5 ****` is one line, or none behind the fifth.
     if none { a.1 = 0 }
+    if h.short && (new.len() == 0 && n.1 > 0 || old.len() == 0 && a.1 > 0) { h.short = false; h.turned = true }
     if old.len() == 0 && a.1 > 0 { for r in new { if r.kind == ' ' { old.push(r) } } }
     if new.len() == 0 && n.1 > 0 { for r in old { if r.kind == ' ' { new.push(r) } } }
     if old.len() != a.1 || new.len() != n.1 { fail t.fatal(std.bytes.of_str("replacement text or line numbers mangled in hunk at line ${back_line + 1}")) }

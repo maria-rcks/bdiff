@@ -286,9 +286,11 @@ priv fn Hunk.three_ways(h: Hunk, s: i64, e: i64, places: Vec<i64>, strict: bool)
     .Some((move changes, move gaps))
 }
 
-/// Leaves it where a change is there already and another comes behind it: the original puts that in a wrong place.
-priv fn Hunk.orderly(h: Hunk, b: Body, all: Option<(Vec<Change>, Vec<Gap>)>) -> Option<(Vec<Change>, Vec<Gap>)> {
+/// Leaves it where a change is there already and another comes behind it: with a conflict, and always when that shows the
+/// old lines too, the original puts the second in a wrong place.
+priv fn Hunk.orderly(h: Hunk, b: Body, all: Option<(Vec<Change>, Vec<Gap>)>, full_marks: bool) -> Option<(Vec<Change>, Vec<Gap>)> {
     let .Some((c, x)) = all else { return .None }
+    if !full_marks && h.is_clean(b, c, x) { return .Some((c.clone(), x.clone())) }
     for k in 0..c.len() { if k + 1 < c.len() && b.reads(x[k], h, c[k]) { return .None } }
     .Some((c.clone(), x.clone()))
 }
@@ -327,10 +329,61 @@ priv fn Hunk.alone(h: Hunk, b: Body, all: Vec<Pick>, cost: i64, lost: i64, chang
     true
 }
 
+/// Whether the lines from `s` on are what the patch leaves.
+priv fn Hunk.is_done(h: Hunk, b: Body, s: i64) -> bool {
+    if s + h.new.len().to_i64() - 1 > b.lines() || h.new.len() == 0 { return false }
+    for k in 0..h.new.len() { if !b.line(s + k.to_i64()).eq(h.line(h.new[k])) { return false } }
+    true
+}
+
+/// All changes of the hunk, with their places in a text that has them from line `s` on.
+priv fn Hunk.as_done(h: Hunk, s: i64) -> (Vec<Change>, Vec<Gap>) {
+    let all = h.changes()
+    let gaps: Vec<Gap> = []
+    for c in all { gaps.push(Gap { from: s + c.new.to_i64(), to: s + c.new_to.to_i64() }) }
+    (move all, move gaps)
+}
+
+/// Whether the original sees that the text at `p` has the patch already. It does if no other place is closer to the old
+/// lines, but not always at an end of the file, or behind the first change if it shows the old lines too.
+priv fn Hunk.is_known_done(h: Hunk, p: Pick, lead: i64, tail: i64, full_marks: bool) -> bool {
+    let n = h.old.len().to_i64()
+    let one = h.changes().len() == 1
+    if full_marks && (!one || p.key[1] > 3) { return false }
+    if lead == tail { return true }
+    let half = (n + p.key[0] + p.s - p.e) / 2 * 2 <= n
+    half && (one || lead < tail)
+}
+
+/// For a merge without a conflict, mostly because the text has some of the patch already. That is easier to be sure of:
+/// then it is enough that the nearest of the best places is close to where the hunk should be, and has most of it in one
+/// way only or is what the patch leaves. In the style that shows the old lines the original goes wrong behind a change that is there already.
+priv fn Hunk.is_plain(h: Hunk, b: Body, p: Pick, places: Vec<i64>, only: bool, lead: i64, tail: i64, cost: i64, full_marks: bool) -> Option<(Vec<Change>, Vec<Gap>)> {
+    let around = std.num.max(lead, tail)
+    let n = h.old.len().to_i64()
+    if around < 2 || !only || p.key[1] > 3 || tail < lead && (p.s == 1 || h.old_at <= 1) { return .None }
+    let .Some((changes, gaps)) = h.three_ways(p.s, p.e, places, false) else { return .None }
+    if !h.is_clean(b, changes, gaps) { return .None }
+    let kept = n - (n + cost + p.s - p.e) / 2
+    // With more, how the original pairs the lines isn't always the shortest way.
+    if kept * 2 <= n || cost > 5 { return .None }
+    // One of these once more right beside it could be taken for the other.
+    for k in [p.s - 1, p.e] { if k >= 1 && k <= b.lines() && h.keeps(b.line(k)) { return .None } }
+    if full_marks {
+        for k in 0..gaps.len() { if k + 1 < gaps.len() && b.reads(gaps[k], h, changes[k]) { return .None } }
+        let sure = if lead == tail { kept >= 6 } else { tail < lead || cost * 2 <= n }
+        return if sure { .Some((changes, gaps)) } else { .None }
+    }
+    let left = p.e - p.s == h.new.len().to_i64()
+    if left { for k in 0..h.new.len() { if !b.line(p.s + k.to_i64()).eq(h.line(h.new[k])) { left = false } } }
+    let sure = if lead == tail { around > 2 && (cost * 2 <= n || left) } else if tail < lead { cost * 10 <= n * 6 } else { left }
+    if sure { .Some((changes, gaps)) } else { .None }
+}
+
 /// For all other hunks. In which order the original weighs lost lines, foreign ones and the way from where the hunk
 /// should be isn't known. So several are tried, and only if all come to the same text it is taken. But in the middle of
 /// a file the place where the hunk should be is taken if no other has fewer lost and foreign lines.
-priv fn Hunk.agreed(h: Hunk, b: Body, g: Progress, mut behind: i64) -> Option<(Vec<Change>, Vec<Gap>)> {
+priv fn Hunk.agreed(h: Hunk, b: Body, g: Progress, full_marks: bool, mut behind: i64) -> Option<(Vec<Change>, Vec<Gap>)> {
     let n = h.old.len().to_i64()
     let lead = h.lead().to_i64()
     let tail = h.tail().to_i64()
@@ -344,6 +397,8 @@ priv fn Hunk.agreed(h: Hunk, b: Body, g: Progress, mut behind: i64) -> Option<(V
     // What the best place costs that begins anywhere else.
     let rest = DEAREST + 1
     let all: Vec<Pick> = []
+    // Where the text is what the patch leaves.
+    let ready = Pick {}
     let (cheap, long, kept, start, full, like, near) = (Pick {}, Pick {}, Pick {}, Pick {}, Pick {}, Pick {}, Pick {})
     let width = (DEAREST * 2 + 1).to_u64()
     let far = DEAREST + 1
@@ -388,6 +443,7 @@ priv fn Hunk.agreed(h: Hunk, b: Body, g: Progress, mut behind: i64) -> Option<(V
             let e = s + w
             if w < 0 || e > end || tail < lead && e != end { continue }
             let (c, d) = (row[k], one[k])
+            if c <= DEAREST && w == h.new.len().to_i64() && h.is_done(b, s) { ready.offer(c, off, 0, s, e) }
             if c <= DEAREST {
                 if off > 0 { rest = std.num.min(rest, c) }
                 all.push(Pick { key: [c, (n + c - w) / 2, 0], s, e })
@@ -405,30 +461,37 @@ priv fn Hunk.agreed(h: Hunk, b: Body, g: Progress, mut behind: i64) -> Option<(V
     }
     if cheap.s == 0 { return .None }
     let cost = cheap.key[0]
+    if ready.s > 0 && ready.key[0] == cost && around > 1 && h.is_known_done(ready, lead, tail, full_marks) {
+        behind = ready.e
+        return .Some(h.as_done(ready.s))
+    }
     if lead == tail && around > 0 && full.key[0] == 0 && full.key[1] == cost && rest > cost && cost <= around + 1 && cost * 2 < n {
         let (places, _, only) = b.pair(h, full.s, full.e)
         if only {
             let .Some((changes, gaps)) = h.three_ways(full.s, full.e, places, false) else { return .None }
             if !h.alone(b, all, cost, (n + cost + full.s - full.e) / 2, changes, gaps) { return .None }
             behind = full.e
-            return h.orderly(b, .Some((changes, gaps)))
+            return h.orderly(b, .Some((changes, gaps)), full_marks)
         }
     }
     let (places, _, only) = b.pair(h, cheap.s, cheap.e)
+    if h.is_plain(b, cheap, places, only, lead, tail, cost, full_marks) is .Some(x) { behind = cheap.e; return .Some((x.0.clone(), x.1.clone())) }
     // The original loses its way where a hunk of the end goes up to the beginning, and where there is little to go by.
-    if !only || tail < lead && (cheap.s == 1 || h.old_at <= 1) { return .None }
-    // With more, how it pairs the lines isn't always the shortest way either.
-    if around > 0 && cost > std.num.min(around * 2, 5) { return .None }
-    if tail < lead && (cost > around * 2 || cost * 10 > n * 6) || lead < tail && (cost > 3 || cost * 10 > n * 6) || around == 0 && cost * 10 >= n * 4 { return .None }
+    if !only || tail < lead && (cheap.s == 1 || h.old_at <= 1) || around == 0 && cost * 10 >= n * 4 { return .None }
     let .Some((changes, gaps)) = h.three_ways(cheap.s, cheap.e, places, false) else { return .None }
     for p in [long, kept, start, like, near] { if p.s == 0 || !h.same_there(b, p, changes, gaps, false) { return .None } }
-    if !h.alone(b, all, cost, (n + cost + cheap.s - cheap.e) / 2, changes, gaps) || cost > around && cheap.key[1] > 0 { return .None }
-    if !h.is_clean(b, changes, gaps) {
-        if around == 0 || n + cost + cheap.s - cheap.e >= n { return .None }
-        if tail < lead && cost * 10 >= n * 4 && cost > around || lead < tail && (cost * 10 >= n * 4 || cost > around) { return .None }
+    if !h.alone(b, all, cost, (n + cost + cheap.s - cheap.e) / 2, changes, gaps) { return .None }
+    let moved = cost > around && cheap.key[1] > 0
+    if h.is_clean(b, changes, gaps) {
+        if (n + cost + cheap.s - cheap.e) >= n || moved && (full_marks || cheap.key[1] > 3) || cost > 5 || lead < tail && cost > 3 { return .None }
+    } else {
+        // With more, how it pairs the lines isn't always the shortest way either.
+        if around == 0 || moved || cost > std.num.min(around * 2, 5) || n + cost + cheap.s - cheap.e >= n { return .None }
+        if tail < lead && cost * 10 >= n * 4 && cost > around { return .None }
+        if lead < tail && (cost * 10 >= n * 4 || cost > around) { return .None }
     }
     behind = cheap.e
-    h.orderly(b, .Some((changes, gaps)))
+    h.orderly(b, .Some((changes, gaps)), full_marks)
 }
 
 priv fn ends(line: [u8]) -> bool { line.len() > 0 && line[line.len() - 1] == '\n' }
@@ -485,7 +548,7 @@ fn Run.settle_hunk(mut r: Run, mut g: Progress, b: Body, h: Hunk, number: u64) -
     let behind: i64 = 0
     if h.gaps(b, g.settled, all, g.forced) is .Some(x) { gaps = x.clone(); behind = gaps[gaps.len() - 1].to + h.tail().to_i64() }
     else if h.weave(b, g.settled, mut behind) is .Some((c, x)) { all = c.clone(); gaps = x.clone() }
-    else if h.agreed(b, g, mut behind) is .Some((c, x)) { all = c.clone(); gaps = x.clone() }
+    else if h.agreed(b, g, r.o.merge is .Diff3, mut behind) is .Some((c, x)) { all = c.clone(); gaps = x.clone() }
     else { return false }
     g.forced = true
     g.covered = std.num.max(g.covered, behind - 1)

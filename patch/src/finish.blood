@@ -225,15 +225,20 @@ fn Run.keep(mut r: Run, mut g: Progress, h: Header, j: Job, b: Body, moves: bool
         // What this run wrote is no original.
         if none_fit && !old.there && !moves && h.gone[OLD] == 0 && h.gone[NEW] != 2 { r.t.say(r.named("Cannot stat file ", j.output, ", skipping backup\n")) }
         else if !known(r.kept, j.output) || leaves && (h.git || h.gone[NEW] != 2) || h.rename && (done || goes) {
+            // One that was made for an earlier patch and can't be written again stays.
+            let to = r.backup_name(j.output, j.guarded)
+            let stays = (leaves || known(r.kept, j.output)) && r.look_at(to, false).there && r.is_read_only(Job { seen: Seen.nothing(), reverse: false, input: to.clone(), guarded: false })
             let text = if !moves && !leaves { b.data.clone() } else if old.there { try { r.text_of(j.output, j.guarded, old, false)? } catch { std.os.Errno { .. } => [] } } else { [] }
-            r.back_up(j.output, j.guarded, old, text)?
+            if !stays { r.back_up(j.output, j.guarded, old, text)? }
         }
         with_input = moves && h.rename && !done && !vanishes
     }
     // Nothing fits, and nothing was there: then nothing is made.
     if none_fit && !j.seen.there {
         // The original says that it takes the file away, even where it only overlooked that there is one.
-        if goes && !moves { r.queue.push(Waiting { path: j.output.clone(), guarded: j.guarded, from: j.seen, data: .None, want: move want, only_said: known(r.passed, j.output) }) }
+        let twice = false
+        for w in r.queue { if w.data is .None && is(w.path, j.output) { twice = true } }
+        if goes && !moves && (h.git || !twice) { r.queue.push(Waiting { path: j.output.clone(), guarded: j.guarded, from: j.seen, data: .None, want: move want, only_said: known(r.passed, j.output) }) }
         return
     }
     // And a file that stays as it was isn't touched. One that is given a mode counts as written, even if it had that.

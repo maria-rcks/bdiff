@@ -36,7 +36,7 @@ As with GNU patch, binary git diffs are named, skipped, and make the exit code 1
 
 ## Merging
 
-With `--merge`, a hunk that fits is applied as usual. One that doesn't gets the conflict written into the file, or is reported as merged or already applied, when it is clear which part of the file it is about. There are three ways to be sure.
+With `--merge`, a hunk that fits is applied as usual. One that doesn't gets the conflict written into the file, or is reported as merged or already applied, when it is clear which part of the file it is about. There are five ways to be sure.
 
 The lines around its changes are in the file as they are, in one place only, and:
 
@@ -60,11 +60,23 @@ All other hunks are tried in a third way. Every part of the file that differs fr
 - lost and foreign lines are five at most and no more than twice the lines around, or no more than those if it isn't where it should be. At the beginning of a file it is three;
 - where it comes to a conflict, more than half of the old lines are still there, and at the beginning of a file no more are lost and foreign than there are lines around.
 
+A merge that has no conflict is easier to be sure of, and mostly means that the file has some of the patch already. Then it is also enough that:
+
+- the lines at one place are exactly what the patch leaves, and no other place is closer to the old lines. Such a file stays as it is, and the hunk counts as applied already;
+- or the closest place is within three lines of where the hunk should be, has more than half of its old lines in one way only, and five lines at most are lost or foreign.
+
 A hunk comes behind all lines that the one before it was about. One with fewer lines around it before its changes than behind belongs to the beginning of the file, and the other way round to its end.
 
 GNU patch also merges the rest, by looking for the text that is most alike. What it takes among several places depends on sizes and distances in ways that are only known from measuring. Everything else is refused, and the file stays as it was. That is mostly where more was edited than there are lines around, where a hunk has little around its changes, and where one place could be taken for another. When a change that is there already is followed by one that isn't, in one hunk, GNU patch writes the second in a wrong place, so that is refused as well.
 
-With files of 4 to 60 lines and one to three edits on each side, 6 of 100 merges are refused that GNU patch does without a conflict, and 67 of 100 of those where it writes one.
+Nothing is changed in any file when one hunk of a patch is refused. The patch is tried in memory first. Only when somebody at a terminal is asked something can it still stop half way, and the message says so then.
+
+Of 16,542 made-up merges with files of 3 to 50 lines and one to three edits on each side, this many of 100 are refused:
+
+| | GNU patch merges cleanly | GNU patch writes a conflict |
+|---|---:|---:|
+| the file was made from the old one | 8 | 69 |
+| it was made from the patched one | 39 | 95 |
 
 ## Meant to be different
 
@@ -82,16 +94,24 @@ With files of 4 to 60 lines and one to three edits on each side, 6 of 100 merges
 
 ## Known differences
 
-Found with random patches, all of them rare:
+Found with random patches. Of 6,115 made with `ed` at hand, 224 end differently, 196 of them among 1,454 damaged ones. By cause:
 
-- `--merge`, a hunk that only takes lines out and is applied already: the message can name another line.
-- `-u` or `-c` with a diff of the other kind: which part is taken for garbage.
-- Damaged patches: when both give up, the message may name another line. In about one of 45 one program accepts a line that the other doesn't. It's nearly always GNU patch that does, and it can write that line into the file.
-- Git diffs that change, move or copy one file several times in one input, which git doesn't write. GNU patch then sometimes patches the text from before, or leaves an earlier patch out. Here each follows the one before it.
-- A git diff that moves a file to its own name and changes it, when it isn't there: GNU patch reports success and makes nothing, unless `-b` is given. Here the text is written. The same goes for a new file under a name that a move had already filled with nothing.
+- Both give up on a damaged patch, with the same files and exit code but other words: 145.
+- After an error GNU patch leaves what `-o` had so far, or an empty file: 31. Here nothing is written.
+- GNU patch takes a damaged hunk and can write the damaged line into the file: 16. Here it is an error.
+- A file without a line feed at its end, when lines go behind it: GNU patch glues the first one to the last line: 7.
+- GNU patch can't replace its own read-only backup when a file is patched twice, and stops or crashes: 6. Here the file is patched as far as it goes.
+- Only a backup differs, after several git patches about one file: 4.
+- GNU patch fails later than it should and leaves a temporary file or an empty folder: 5.
+- Broken scripts for `ed`, which GNU patch sometimes hands on: 3.
+- `-u` or `-c` with a diff of the other kind: which part is taken for garbage: 1.
+- Others, one of a kind: 8. Mostly git diffs that change, move or copy one file several times in one diff, which git doesn't write. GNU patch then sometimes patches the text from before, or leaves an earlier patch out. Here each follows the one before it.
+
+Also known:
+
+- `--merge`, a hunk that is applied already: of two equal lines the message can name the other one. And GNU patch sometimes writes a conflict around text that is exactly what the patch leaves, which stays as it is here.
+- A git diff that moves a file to its own name and changes it, when it isn't there: GNU patch reports success and makes nothing, unless `-b` is given. Here the text is written.
 - A file name with a line feed in it: both refuse to write it, with different words.
-- A file without a line feed at its end, when a hunk that fits only with fuzz adds lines behind it: GNU patch glues the first one to the last line.
-- Backups in an input with several patches: GNU patch sometimes leaves one out, it seems by the number of a file on the disk, which can be used again.
 
 ## Checks
 
@@ -99,21 +119,21 @@ Found with random patches, all of them rare:
 
 Scripts for `ed` need an `ed` that GNU patch can call, and are left out without one. Debian 13's ed 1.21 was used.
 
-Of 5,608 hand-written cases, 1,008 with times in the header, and 42 dialogues at a terminal none differ, except where the lists above say so. Of 1,353 good patches with one line lost, doubled, changed or added, none is taken that GNU patch refuses, and none ends in another file. 10,136 normal diffs have one byte lost, added or swapped with the next, or a command with odd ranges. All of them end the same, but for a few on which GNU patch hangs.
+Of 6,994 hand-written cases, 1,386 of them two git patches about one file, 1,008 with times in the header, and 42 dialogues at a terminal none differ, except where the lists above say so. Of 1,353 good patches with one line lost, doubled, changed or added, none is taken that GNU patch refuses, and none ends in another file. 10,136 normal diffs have one byte lost, added or swapped with the next, or a command with odd ranges. All of them end the same, but for a few on which GNU patch hangs.
 
-The last part makes up patches at random. A run of 25 seconds for each kind, with seed 31337:
+The last part makes up patches at random. A run of 60 seconds for each kind, with seed 31337:
 
-| Kind | Cases | Differ | Same end, other words | Refused, file untouched |
+| Kind | Cases | Differ | Same end, other words | Refused, no file touched |
 |---|---:|---:|---:|---:|
-| one file, unified, context or normal | 1,125 | 1 | 0 | |
-| several files and formats | 818 | 3 | 4 | |
-| git diffs that change, move and copy the same few files | 755 | 15 | 0 | |
-| damaged patches | 850 | 15 | 86 | |
-| scripts for `ed` | 1,080 | 0 | 0 | |
-| `--merge`, mostly hunks that fit | 1,324 | 0 | 0 | 692 |
-| `--merge`, with the same places changed on both sides | 1,270 | 0 | 0 | 725 |
-
-For `--merge` alone, 108,668 more merges were made up with the last three kinds and with pieces of real code. Three differed: GNU patch wrote a conflict in two that merge cleanly here, and in one the marks stand two lines apart.
+| one file, unified, context or normal | 2,399 | 0 | 0 | |
+| several files and formats | 1,764 | 4 | 10 | |
+| git diffs that change, move and copy the same few files | 1,695 | 8 | 0 | |
+| damaged patches | 1,817 | 44 | 188 | |
+| scripts for `ed` | 4,634 | 0 | 0 | |
+| `--merge`, mostly hunks that fit | 2,421 | 0 | 10 | 952 |
+| `--merge`, with the same places changed on both sides | 2,280 | 0 | 1 | 1,052 |
+| `--merge`, both sides changed anywhere | 2,290 | 0 | 4 | 984 |
+| `--merge` over several files | 1,370 | 4 | 0 | 1,108 |
 
 Run it as an ordinary user. As root, or with `unshare -r`, every file can be written, and the cases with read-only files test nothing.
 

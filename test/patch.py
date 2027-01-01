@@ -6,7 +6,7 @@
 GNU_PATCH names the original, which has to be 2.8: 2.7.6 answers differently. The hand-written cases, the
 questions at a terminal and the checks for safety always run. Random patches follow for SECONDS, 20 by default.
 """
-import collections, difflib, itertools, os, pty, random, select, shutil, signal, stat, subprocess, sys, tempfile, time
+import collections, difflib, itertools, os, pty, random, re, select, shutil, signal, stat, subprocess, sys, tempfile, time
 from concurrent.futures import ProcessPoolExecutor
 
 OURS = os.path.abspath(os.environ.get('PATCH', 'out/patch'))
@@ -30,6 +30,17 @@ def meant(name):
 def spared(c, a, b):
     """Whether ours only kept a backup of a file that two git patches are about, where GNU patch has another or none."""
     return c[0].startswith('pair: ') and a[:3] == b[:3] and all(a[3].get(k) == b[3].get(k) for k in set(a[3]) | set(b[3]) if not k.endswith('.orig'))
+
+
+def left_alone(c, a, b):
+    """Whether ours only says that the text has all of a merge already. GNU patch may name another of two equal lines, or
+    write a conflict around text that is what the patch leaves."""
+    if not any(x.startswith('--merge') for x in c[2]) or b[2]: return False
+    said = [re.sub(rb'(?<=[ ,-])\d+(?=[-,. \n])', b'N', re.sub(rb'\d+-\d+', b'0', x[1])) if b'already applied' in x[1] else x[1] for x in (a, b)]
+    if (a[0], a[2], a[3], said[0]) == (b[0], b[2], b[3], said[1]): return True
+    if b[0] != 0: return False
+    hunks = [l for l in b[1].split(b'\n') if l.startswith(b'Hunk #')]
+    return bool(hunks) and all(b' already applied at ' in l and b'merged at' not in l for l in hunks) and c[1].get('f') is not None and b[3].get('f') == ('file', '0o644', c[1]['f'][0])
 
 
 def refused(c, b):
@@ -666,7 +677,8 @@ def apart(r):
         return s
     n = r.randrange(4, 61); w = r.random()
     old = [b'line %d %s' % (i, line()) for i in range(n)] if w < .5 else [line() for _ in range(n)] if w < .8 else [r.choice((b'a', b'b', b'c', b'd', b'e', b'f', b'g', b'h', b'i', b'j')) for _ in range(n)]
-    old, new, mine = (b''.join(x + b'\n' for x in s) for s in (old, change(old), change(old)))
+    new = change(old); mine = change(new if r.random() < .4 else old)
+    old, new, mine = (b''.join(x + b'\n' for x in s) for s in (old, new, mine))
     d = body(diff(r, old, new, r.choice([['-u'], ['-u'], ['-u'], ['-U1'], ['-U5'], ['-c']])))
     return {'f': (mine, 0o644)}, [r.choice(['--merge', '--merge=diff3']), '-p0'], (b'*** f\n--- f\n' if d.startswith(b'****') else b'--- f\n+++ f\n') + d
 
@@ -683,7 +695,7 @@ def together(r):
         if x < .25: w = r.choice([b'rename', b'copy']); out += b'similarity index 90%%\n%s from %s\n%s to %s\n' % (w, a, w, b)
         elif x < .35: out += b'old mode 100644\nnew mode 100755\n'
         elif x < .45: out += b'new file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,2 @@\n+new\n+file\n' % b; files.pop(n); continue
-        out += b'--- a/%s\n+++ b/%s\n' % (a, b) + d
+        if d: out += b'--- a/%s\n+++ b/%s\n' % (a, b) + d
     return files, [o, '-p1' if git and b'diff --git' in out else '-p0'] + r.choice([[], [], [], ['-b'], ['--verbose'], ['-s'], ['-f'], ['-N']]), out
 
 
@@ -819,6 +831,7 @@ def at_random(job):
         if b'certain enough for --merge' in b[2]: count['refused' if refused(c, b) else 'TOUCHED'] += 1; continue
         if a == b: continue
         if a[0] == b[0] == 2 and a[3] == b[3]: count['other words'] += 1; continue
+        if left_alone(c, a, b): count['left alone'] += 1; continue
         count['differ'] += 1; bad.append((len(c[3]), s, c[1:], a, b))
     shutil.rmtree(tmp)
     return kind, count, sorted(bad, key=lambda x: x[:2])[:3]
