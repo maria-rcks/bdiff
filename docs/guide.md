@@ -83,6 +83,25 @@ If the original cannot run, unsupported requests print a diagnostic on stderr an
 
 The native renderer uses terminal colors for `--color=auto` unless `TERM=dumb`. In UTF-8 locales it measures characters for `-y` and recognizes letters outside ASCII for `-p`, including in directories and on stdin.
 
+### What is missing where there is no original
+
+On a system without GNU diff these calls end with code 2. They were found by trying each option of `diff --help` with GNU's program out of reach.
+
+| Missing | What it would take |
+|---|---|
+| `-F`, `--line-format`, `--old-line-format` and the like, `--old-group-format` and the like | small for `-F`, medium for the formats |
+| `--horizon-lines` above 0, `--speed-large-files` | the same edit as GNU's with other limits: medium |
+| `-l` (`--paginate`) | pages and their heads, as `pr` makes them, without starting it: small |
+| `--ignore-file-name-case`, `--palette`, `-p` with other formats | small each |
+| Shortened long options such as `--unif`, and GNU's words for wrong calls | small |
+| `--from-file` and `--to-file` with several files or with folders | small |
+| `-I` with groups, `\|` or back-references | the reader of patterns that brep has: medium |
+| `-x` and `-X` with `[`, `\`, `/` or letters outside of ASCII | the matcher for names that brep has: small |
+| `-D` with `%` in the name | small |
+| Names in the order of an English locale, other locales, `POSIXLY_CORRECT` | that language's order of letters: large |
+| Two different files above 4 GB, and too little memory | medium |
+| A processor without AVX2 | a second build of the inner loops: medium |
+
 ## Known differences
 
 - Files over 4 GB that differ: two plain files go to the original. In folders or through a pipe the call ends with an error.

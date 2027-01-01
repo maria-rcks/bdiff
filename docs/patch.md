@@ -24,9 +24,11 @@ For bos, build from the repository root with Blood 0.0.28, clang 16 or newer, ll
 
 These end with exit code 2, before anything is written for that file.
 
-- `--merge` where a hunk doesn't fit and its place isn't beyond doubt. See [below](#merging).
-- `--merge` together with `-l`.
-- `-x` with a number other than 0.
+- `--merge` where a hunk doesn't fit and its place isn't beyond doubt. See [below](#merging). To take more of them, more of how GNU patch chooses has to be measured: large.
+- `--merge` together with `-l`. It would take the same search with blanks left out of account: medium.
+- `-x` with a number other than 0, which prints GNU patch's own state while it works. There is nothing here to print.
+
+Every other option of GNU patch 2.8 is taken.
 
 As with GNU patch, binary git diffs are named, skipped, and make the exit code 1. `-g` is accepted, but no version control system is asked for files.
 
