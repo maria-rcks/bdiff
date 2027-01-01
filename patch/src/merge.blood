@@ -3,13 +3,13 @@ namespace bpatch
 
 /// One change of a hunk: which of its old and new lines it is about. Lines that stay are around it.
 @derive(Copy)
-priv struct Change { old: u64, old_to: u64, new: u64, new_to: u64 }
+struct Change { old: u64, old_to: u64, new: u64, new_to: u64 }
 
 /// What stands in the text where a change belongs: the lines from `from` up to `to`, that one left out.
 @derive(Copy)
 priv struct Gap { from: i64, to: i64 }
 
-priv fn Hunk.changes(h: Hunk) -> Vec<Change> {
+fn Hunk.changes(h: Hunk) -> Vec<Change> {
     let all: Vec<Change> = []
     let i: u64 = 0
     let j: u64 = 0

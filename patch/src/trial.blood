@@ -1,0 +1,86 @@
+/// A run in memory. `--merge` refuses hunks that the original would take, and a folder that is half patched then is worse
+/// than one that isn't patched. So everything is tried first, and nothing is written when a hunk would be refused.
+namespace bpatch
+
+/// A file as the patches before would have left it. `.None` when they took it away.
+struct Draft { path: Vec<u8>, data: Option<Vec<u8>>, seen: Seen }
+
+/// What a run in memory has so far.
+struct Trial {
+    drafts: Vec<Draft> = []
+}
+
+/// Whether the whole patch can be applied. Says so if not.
+pub fn Run.try_first(mut r: Run, data: Vec<u8>) needs { Os } fails { Stop } {
+    if r.o.merge is .No || r.o.dry { return }
+    let t = Run { o: r.o.clone(), t: Talk { mute: true, silent: true }, mask: r.mask, trying: true }
+    try { t.all(data.clone())? } catch { Stop { .. } => {} }
+    // Somebody at a terminal may send the real run another way.
+    if t.t.asked { return }
+    if t.refusal.len() > 0 {
+        let m = t.refusal.clone()
+        m.push_str("; nothing was changed; try without it")
+        fail r.t.fatal(m)
+    }
+}
+
+/// `name` without the parts that lead nowhere.
+priv fn plain(name: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    if name.len() > 0 && name[0] == '/' { out.push('/') }
+    while at < name.len() {
+        let e = std.bytes.find_byte(name, at, name.len(), '/')
+        if e > at && !name[at..e].eq(".") {
+            if out.len() > 0 && out[out.len() - 1] != '/' { out.push('/') }
+            out.push_bytes(name[at..e])
+        }
+        at = e + 1
+    }
+    out
+}
+
+/// The last draft of a file, by its name or because it is the same file as `real`.
+priv fn Trial.find(t: Trial, name: [u8], real: Seen) -> Option<u64> {
+    let want = plain(name)
+    for k in 0..t.drafts.len() { if is(t.drafts[k].path, want) || t.drafts[k].seen.same(real) { return .Some(k) } }
+    .None
+}
+
+/// What `look_at` finds, with the drafts in place of the files.
+fn Trial.look(t: Trial, name: [u8], real: Seen) -> Seen {
+    if t.find(name, real) is .Some(k) {
+        if t.drafts[k].data is .Some(_) { return t.drafts[k].seen }
+        return Seen.nothing()
+    }
+    real
+}
+
+/// The text of a file that has a draft.
+fn Trial.text(t: Trial, name: [u8], seen: Seen) -> Option<Vec<u8>> {
+    if t.find(name, seen) is .Some(k) { if t.drafts[k].data is .Some(d) { return .Some(d.clone()) } }
+    .None
+}
+
+/// Whether a file that was made stands in this folder.
+fn Trial.makes(t: Trial, folder: [u8]) -> bool {
+    let want = plain(folder)
+    want.push('/')
+    for d in t.drafts { if d.data is .Some(_) && std.bytes.starts_with(d.path, want) { return true } }
+    false
+}
+
+fn Trial.write(mut t: Trial, name: [u8], real: Seen, data: Option<Vec<u8>>, mode: i32, link: bool) {
+    let old = t.find(name, real)
+    let seen = if old is .Some(k) { t.drafts[k].seen } else { real }
+    if !seen.there {
+        // No other file is on this device.
+        seen.words[0] = -1
+        seen.words[1] = t.drafts.len().to_i64() + 1
+    }
+    seen.there = true
+    seen.words[3] = seen.words[3] - (seen.words[3] & 0xffffffff) + (mode & 0xfff).to_i64() + (if link { 0xa000i64 } else { 0x8000i64 })
+    if data is .Some(d) { seen.words[6] = d.len().to_i64() }
+    let x = Draft { path: plain(name), data: data.clone(), seen }
+    if old is .Some(k) { t.drafts[k] = move x } else { t.drafts.push(move x) }
+}

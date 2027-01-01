@@ -39,6 +39,7 @@ priv fn start(mut r: Run) needs { Os, std.sys.Env } fails { Stop } {
             contents(name, false, s, true)?
         } catch { std.os.Errno { code } => { fail r.t.fatal_file("Can't open patch file", name, code) } }
     }
+    r.try_first(data)?
     let ended_well = try { r.all(move data)?; true } catch { Stop { .. } => false }
     // What was done before an error stays done.
     if !ended_well { r.write_out()? }

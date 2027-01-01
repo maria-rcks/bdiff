@@ -163,11 +163,13 @@ pub fn Progress.apply(mut p: Progress, b: Body, h: Hunk, at: i64, define: Option
         let line = at + gone.to_i64()
         if i > gone || j > come { p.keep(b, line - 1) }
         if define is .Some(name) {
+            // Whether the last line that goes has no end in the patch either.
+            let bare = i > gone && h.line(h.old[i - 1])[h.line(h.old[i - 1]).len - 1] != '\n'
             if i > gone {
                 p.directive("#ifndef ", name)
                 p.keep(b, line + (i - gone).to_i64() - 1)
                 if j > come {
-                    let unended = !h.context && p.open
+                    let unended = !h.context && p.open && bare
                     p.directive("#else", "")
                     // The original ends such a line twice, but not in a context diff.
                     if unended { p.out.push('\n') }

@@ -17,6 +17,8 @@ pub struct Hunk {
     label: Vec<u8> = []
     /// Whether the first range of a context hunk doesn't end with a star.
     short: bool = false
+    /// The original took it for the old style at first, and says so.
+    turned: bool = false
     /// Whether it came from a context diff.
     context: bool = false
     /// Whether the lines behind its last change don't count as such, so that it only fits at the end of the file.
@@ -382,7 +384,7 @@ priv fn Input.context(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fa
             if new[k].to > new[k].from + 1 { new[k] = h.unended(new[k]) }
         }
     }
-    if new.len() == 0 && n.1 > 0 || old.len() == 0 && a.1 > 0 { h.short = false }
+    if h.short && (new.len() == 0 && n.1 > 0 || old.len() == 0 && a.1 > 0) { h.short = false; h.turned = true }
     // `!` is a line that changed, so the other half has to be there. GNU patch loses such a line and says nothing.
     if bangs && (old.len() == 0 && a.1 > 0 || new.len() == 0 && n.1 > 0) { fail t.fatal(std.bytes.of_str("replacement text or line numbers mangled in hunk at line ${back_line + 1}")) }
     // The shared lines of the half that is there stand for the other.
@@ -418,6 +420,8 @@ priv fn Input.context(mut p: Input, mut t: Talk) -> Option<Hunk> needs { Os } fa
     h.new = move new
     h.old_at = a.0
     h.new_at = n.0
+    // With two changes and not at the first line it sees that as well.
+    if h.short && a.0 > 1 && h.changes().len() > 1 { h.short = false; h.turned = true }
     .Some(move h)
 }
 

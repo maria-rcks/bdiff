@@ -12,9 +12,13 @@ pub struct Talk {
     silent: bool = false
     verbose: bool = false
     failed: bool = false
+    /// Says nothing at all, and remembers whether somebody would have been asked.
+    mute: bool = false
+    asked: bool = false
 }
 
 pub fn Talk.say(mut t: Talk, text: [u8]) needs { Os } {
+    if t.mute { return }
     t.out.push_bytes(text)
     if t.out.len() > 65536 { t.flush() }
 }
@@ -30,6 +34,7 @@ pub fn Talk.flush(mut t: Talk) needs { Os } {
 
 /// To standard error, behind what was said so far.
 pub fn Talk.wrong(mut t: Talk, text: [u8]) needs { Os } {
+    if t.mute { return }
     t.flush()
     try { write_all(2, text)? } catch { std.os.Errno { .. } => {} }
 }
@@ -70,6 +75,10 @@ pub fn Talk.ask(mut t: Talk, question: [u8]) -> Vec<u8> needs { Os } {
     t.flush()
     let answer: Vec<u8> = []
     let fd = try { Os.open(HERE, "/dev/tty\0", 0x80000, 0)? } catch { std.os.Errno { .. } => -1 }
+    if t.mute {
+        if fd >= 0 { shut(fd); t.asked = true }
+        return []
+    }
     let ended = fd < 0
     let one = Vec.zeroed_u8(1)
     while !ended {

@@ -13,14 +13,15 @@ fn Run.hunks(mut r: Run, mut p: Input, mut h: Header, mut j: Job, b: Body, moves
         let hunk = got.clone()
         total += 1
         // The first hunk settles this for all.
-        if total == 1 { short = hunk.short }
+        if total == 1 { short = hunk.short } else if short && hunk.turned { short = false } else { hunk.turned = false }
+        if hunk.turned { r.fascinate() }
         if j.reverse { hunk.turn() }
         let at: i64 = 0
         let fuzz: i64 = 0
         let shift = g.shift
         let most = std.num.min(r.o.fuzz, std.num.max(hunk.lead(), hunk.tail())).to_i64()
         if !j.skip && !(r.o.merge is .No) {
-            let forced = r.merge(mut g, b, hunk, total)?
+            let forced = r.merge(mut g, b, hunk, total, j.output)?
             mismatch = mismatch || forced || g.shift != 0
             continue
         }
@@ -80,9 +81,7 @@ fn Run.hunks(mut r: Run, mut p: Input, mut h: Header, mut j: Job, b: Body, moves
         }
     }
     if h.form is .Unified | .Context && total == 0 && !h.git { fail r.t.fatal("malformed patch") }
-    // Those of git wait for the end, and so does the complaint about a backup.
-    let deferred = h.git && failed > 0 && failed == total && known(r.kept, j.output)
-    if !j.skip && !deferred { r.keep(mut g, h, j, b, moves, done, link, failed > 0 && failed == total, mismatch)? }
+    if !j.skip { r.keep(mut g, h, j, b, moves, done, link, failed > 0 && failed == total, mismatch, total == 0 && h.gone[OLD] != 2)? }
     // A normal diff without a hunk changes nothing, and what comes later still finds the original.
     if total == 0 && h.form is .Normal && r.kept.len() > 0 && !r.o.dry && r.o.output is .None && !j.skip { r.kept.truncate(r.kept.len() - 1) }
     if failed > 0 && j.quiet { r.status = 1 }
@@ -102,20 +101,23 @@ fn Run.hunks(mut r: Run, mut p: Input, mut h: Header, mut j: Job, b: Body, moves
         r.t.say(m)
         if into is .Some(f) { r.save_rejects(f, j.guarded && r.o.rejects is .None && r.o.output is .None, rejects)? }
     }
-    if deferred && !j.skip { r.keep(mut g, h, j, b, moves, done, link, true, mismatch)? 
-    }
 }
 
 /// Applies a hunk that fits, or one whose place is certain. For any other nothing is written.
 /// True when it didn't fit.
-priv fn Run.merge(mut r: Run, mut g: Progress, b: Body, h: Hunk, number: u64) -> bool needs { Os } fails { Stop } {
+priv fn Run.merge(mut r: Run, mut g: Progress, b: Body, h: Hunk, number: u64, name: [u8]) -> bool needs { Os } fails { Stop } {
     let settled = g.settled
     g.settled = std.num.max(settled, g.covered)
     let at = g.find(b, h, 0, r.o.loose)
     g.settled = settled
     if at == 0 || g.is_late(h, at) || g.forced && h.tail() < h.lead() {
         if at == 0 && !r.o.loose && r.settle_hunk(mut g, b, h, number) { return true }
-        fail r.t.fatal(std.bytes.of_str("hunk #$number doesn't fit, and its place isn't certain enough for --merge; try without it"))
+        let m = r.t.quote(name)
+        m.push_str(": hunk #$number doesn't fit, and its place isn't certain enough for --merge")
+        r.refusal = m.clone()
+        // Only after a question at a terminal can there be files that are written already.
+        m.push_str(if r.o.dry { "; try without it" } else if r.kept.len() > 0 { "; the files before it are changed; try without it" } else { "; nothing was changed; try without it" })
+        fail r.t.fatal(m)
     }
     if r.t.verbose {
         // Each change is named by where it was, and how long it is now.
@@ -169,6 +171,7 @@ fn beside(name: [u8], suffix: [u8], short: [u8]) -> Vec<u8> {
 
 /// Several patches of a run share a file of rejects, but one from an earlier run is replaced.
 priv fn Run.save_rejects(mut r: Run, name: [u8], guarded: bool, text: [u8]) needs { Os } fails { Stop } {
+    if r.trying { return }
     let all: Vec<u8> = []
     if known(r.rejected, name) {
         let s = r.look_at(name, guarded)
@@ -179,7 +182,9 @@ priv fn Run.save_rejects(mut r: Run, name: [u8], guarded: bool, text: [u8]) need
 }
 
 /// Decides what becomes of the file, and does it now or when all of a git diff is read.
-fn Run.keep(mut r: Run, mut g: Progress, h: Header, j: Job, b: Body, moves: bool, done: bool, link: bool, none_fit: bool, mismatch: bool) needs { Os } fails { Stop } {
+fn Run.keep(mut r: Run, mut g: Progress, h: Header, j: Job, b: Body, moves: bool, done: bool, link: bool, none_fit: bool, mismatch: bool, untouched: bool) needs { Os } fails { Stop } {
+    // The original doesn't make a file where one has moved to just now, and doesn't say so.
+    if h.gone[OLD] == 2 && !moves && r.o.file is .None && (known(r.passed, j.output) || known(r.arrived, j.output)) { return }
     g.keep(b, b.lines())
     let empty = g.out.len() == 0
     if r.o.output is .Some(_) {
@@ -211,27 +216,35 @@ fn Run.keep(mut r: Run, mut g: Progress, h: Header, j: Job, b: Body, moves: bool
     if (r.o.set_time || r.o.set_utc) && !none_fit && !r.o.force && j.seen.there && h.names[NEW].path is .Some(_) && is_blank(h.names[NEW].stamp) {
         r.t.tell(r.named("Not setting time of file ", j.output, " (time mismatch)\n"))
     }
+    let with_input = false
     if r.o.backup || (mismatch && (r.o.mismatch ?? !r.o.posix)) {
-        let old = if moves { r.look_at(j.output, j.guarded) } else { j.seen }
+        // One that is about to move away is still there.
+        let leaves = false
+        for w in r.queue { if w.data is .None && is(w.path, j.output) { leaves = true } }
+        let old = if moves || leaves { r.look_at(j.output, j.guarded) } else { j.seen }
         // What this run wrote is no original.
         if none_fit && !old.there && !moves && h.gone[OLD] == 0 && h.gone[NEW] != 2 { r.t.say(r.named("Cannot stat file ", j.output, ", skipping backup\n")) }
-        else if !known(r.kept, j.output) {
-            let text = if !moves { b.data.clone() } else if old.there { try { contents(j.output, j.guarded, old, false)? } catch { std.os.Errno { .. } => [] } } else { [] }
+        else if !known(r.kept, j.output) || leaves && (h.git || h.gone[NEW] != 2) || h.rename && (done || goes) {
+            let text = if !moves && !leaves { b.data.clone() } else if old.there { try { r.text_of(j.output, j.guarded, old, false)? } catch { std.os.Errno { .. } => [] } } else { [] }
             r.back_up(j.output, j.guarded, old, text)?
         }
-        if moves && h.rename && !done && !vanishes && !known(r.kept, j.input) { r.back_up(j.input, j.guarded, j.seen, b.data)? }
+        with_input = moves && h.rename && !done && !vanishes
     }
-    r.kept.push(j.output.clone())
     // Nothing fits, and nothing was there: then nothing is made.
-    if none_fit && !j.seen.there { return }
-    // And a file that stays as it was isn't touched.
-    if none_fit && !moves && !goes && mode == j.seen.mode() { return }
+    if none_fit && !j.seen.there {
+        // The original says that it takes the file away, even where it only overlooked that there is one.
+        if goes && !moves { r.queue.push(Waiting { path: j.output.clone(), guarded: j.guarded, from: j.seen, data: .None, want: move want, only_said: known(r.passed, j.output) }) }
+        return
+    }
+    // And a file that stays as it was isn't touched. One that is given a mode counts as written, even if it had that.
+    if (none_fit || untouched) && !moves && !goes && (h.modes[NEW] == 0 || h.modes[NEW] == h.modes[OLD]) && want.times is .None { return }
+    r.kept.push(j.output.clone())
     let data: Option<Vec<u8>> = if goes { .None } else { .Some(std.mem.take(mut g.out)) }
     r.queue.push(Waiting { path: j.output.clone(), guarded: j.guarded, from: j.seen, data: move data, want: move want })
     // A new file is there at once, for a later patch to find.
     if h.gone[OLD] == 2 && !moves { r.write_last()? }
     if h.rename && moves && !done && !vanishes && !is(j.input, j.output) {
-        r.queue.push(Waiting { path: j.input.clone(), guarded: j.guarded, from: j.seen, data: .None, want: Wanted { mode: 0 } })
+        r.queue.push(Waiting { path: j.input.clone(), guarded: j.guarded, from: j.seen, data: .None, want: Wanted { mode: 0 }, backup: with_input })
     }
     if !h.git { r.write_out()? }
 }
@@ -239,6 +252,18 @@ fn Run.keep(mut r: Run, mut g: Progress, h: Header, j: Job, b: Body, moves: bool
 /// No file gets a name with a line feed in it.
 priv fn Run.check_name(mut r: Run, name: [u8]) needs { Os } fails { Stop } {
     if std.bytes.find_byte(name, 0, name.len(), '\n') < name.len() { fail r.t.fatal_file("Can't create file", name, 84) }
+}
+
+priv fn Run.write_text(mut r: Run, name: [u8], guarded: bool, data: [u8], want: Wanted) needs { Os } fails { Stop } {
+    if r.in_memory(name, guarded, .Some(data.to_vec()), want) { return }
+    try { put(name, guarded, data, want)? } catch { std.os.Errno { code } => { fail r.unwritten(name, code) } }
+}
+
+/// Keeps what would be written or taken away, if this is only a trial.
+priv fn Run.in_memory(mut r: Run, name: [u8], guarded: bool, data: Option<Vec<u8>>, want: Wanted) -> bool needs { Os } {
+    let real = try { look(name, guarded, r.o.follow)? } catch { std.os.Errno { .. } => Seen.nothing() }
+    if r.trying { r.trial.write(name, real, data, want.mode, want.link) }
+    r.trying
 }
 
 /// Writes only the text that was added last.
@@ -249,7 +274,7 @@ priv fn Run.write_last(mut r: Run) needs { Os } fails { Stop } {
     for x in r.queue { if !is(x.path, w.path) { left.push(x.clone()) } }
     r.queue = move left
     r.check_name(w.path)?
-    try { put(w.path, w.guarded, d, w.want)? } catch { std.os.Errno { code } => { fail r.unwritten(w.path, code) } }
+    r.write_text(w.path, w.guarded, d, w.want)?
 }
 
 /// Writes the new texts that wait. What is to go stays until the end, so that a file that moves is always there
@@ -260,7 +285,7 @@ pub fn Run.write_out(mut r: Run) needs { Os } fails { Stop } {
     for i in 0..all.len() {
         if all[i].data is .Some(d) {
             r.check_name(all[i].path)?
-            try { put(all[i].path, all[i].guarded, d, all[i].want)? } catch { std.os.Errno { code } => { fail r.unwritten(all[i].path, code) } }
+            r.write_text(all[i].path, all[i].guarded, d, all[i].want)?
             continue
         }
         // Unless another patch puts something there.
@@ -275,7 +300,14 @@ pub fn Run.settle(mut r: Run) needs { Os } fails { Stop } {
     r.write_out()?
     let all = std.mem.take(mut r.queue)
     for i in 0..all.len() {
+        if r.in_memory(all[i].path, all[i].guarded, .None, all[i].want) { continue }
+        if all[i].backup {
+            let seen = r.look_at(all[i].path, all[i].guarded)
+            let text = try { contents(all[i].path, all[i].guarded, seen, false)? } catch { std.os.Errno { .. } => [] }
+            if seen.there { r.back_up(all[i].path, all[i].guarded, seen, text)? }
+        }
         if r.t.verbose { r.t.say(r.named("Removing file ", all[i].path, "\n")) }
+        if all[i].only_said { continue }
         let gone: u64 = 0
         try { gone = unlink(all[i].path, all[i].guarded, true)? } catch {
             std.os.Errno { code } => { if code != 2 { fail r.t.fatal_file("Can't remove file", all[i].path, code) } }
@@ -293,13 +325,12 @@ pub fn Run.settle(mut r: Run) needs { Os } fails { Stop } {
 
 /// Saves the old text under another name. The file itself stays where it is until the new one takes its place.
 fn Run.back_up(mut r: Run, name: [u8], guarded: bool, seen: Seen, data: [u8]) needs { Os } fails { Stop } {
+    if r.trying { r.kept.push(name.to_vec()); return }
     let to = r.backup_name(name, guarded)
     // One that this run made may be protected as its original was.
     if known(r.kept, name) && r.is_read_only(Job { seen: Seen.nothing(), reverse: false, input: to.clone(), guarded: guarded && r.o.prefix.len() == 0 }) && r.look_at(to, false).there {
         fail r.t.fatal_file("Can't create file", to, 13)
     }
-    r.kept.push(name.to_vec())
-    r.saved.push(name.to_vec())
     let want = Wanted { mode: if seen.there { seen.mode() } else { 438 & ~r.mask }, link: seen.sort() == .Link }
     if seen.there {
         // A copy is as old as itself.

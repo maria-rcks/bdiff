@@ -10,6 +10,10 @@ pub struct Waiting {
     /// `.None` takes the file away.
     data: Option<Vec<u8>>
     want: Wanted
+    /// A file that moves away gets its backup when it goes.
+    backup: bool = false
+    /// It isn't taken away after all.
+    only_said: bool = false
 }
 
 pub struct Run {
@@ -19,16 +23,21 @@ pub struct Run {
     /// Where a git patch found that its file has moved already. GNU patch finds none there for the git patches that
     /// follow, so what they say isn't applied.
     passed: Vec<Vec<u8>> = []
+    /// Where files of this git diff have moved or were copied to.
+    arrived: Vec<Vec<u8>> = []
     /// Files that have their backup, and files of rejects that were begun. Later ones add to them.
     kept: Vec<Vec<u8>> = []
     rejected: Vec<Vec<u8>> = []
-    /// Files whose backup this run made.
-    saved: Vec<Vec<u8>> = []
     /// What `-o` collects.
     collected: Vec<u8> = []
     wrote: bool = false
     status: u8 = 0
     mask: i32 = 18
+    /// Set while everything is only tried.
+    trying: bool = false
+    trial: Trial = Trial {}
+    /// What --merge refused.
+    refusal: Vec<u8> = []
 }
 
 fn known(list: Vec<Vec<u8>>, name: [u8]) -> bool { for x in list { if is(x, name) { return true } }; false }
@@ -115,6 +124,11 @@ priv fn Run.introduce(mut r: Run, p: Input, h: Header) needs { Os } {
     r.t.say("--------------------------\n")
 }
 
+/// What the original says about a context diff that looked like one of the old kind.
+fn Run.fascinate(mut r: Run) needs { Os } {
+    if r.t.verbose { r.t.say("(Fascinating -- this is really a new-style context diff but without\nthe telltale extra asterisks on the *** line that usually indicate\nthe new style...)\n") }
+}
+
 /// Whether the first hunk has no lines on a side, which may mean that there is no file there. A context hunk has to
 /// be read for that, and complains now if it's broken.
 priv fn Run.empty_sides(mut r: Run, mut p: Input, form: Form) -> [bool; 2] needs { Os } fails { Stop } {
@@ -126,7 +140,10 @@ priv fn Run.empty_sides(mut r: Run, mut p: Input, form: Form) -> [bool; 2] needs
             sides = [at_nothing(s, " -0"), at_nothing(s, " +0")]
         }
     } else if form is .Context {
-        if p.hunk(form, mut r.t)? is .Some(h) { sides = [h.old.len() == 0 && h.old_at == 0, h.new.len() == 0 && h.new_at == 0] }
+        if p.hunk(form, mut r.t)? is .Some(h) {
+            if h.turned { r.fascinate() }
+            sides = [h.old.len() == 0 && h.old_at == 0, h.new.len() == 0 && h.new_at == 0]
+        }
     }
     p.at = at
     p.line = number
@@ -168,14 +185,14 @@ priv fn best(names: Vec<Vec<u8>>, use: Vec<bool>) -> Option<u64> {
 }
 
 /// How many folders are missing on the way to `name`.
-priv fn missing_folders(name: [u8]) -> u64 needs { Os } {
+priv fn Run.missing_folders(r: Run, name: [u8]) -> u64 needs { Os } {
     let n = parts(name)
     let at: u64 = 0
     while at < name.len() {
         let e = std.bytes.find_byte(name, at, name.len(), '/')
         if e == name.len() { break }
         let there = try { look(name[..e], true, true)?.there } catch { std.os.Errno { .. } => false }
-        if !there { return n }
+        if !there && !(r.trying && r.trial.makes(name[..e])) { return n }
         n -= 1
         while e < name.len() && name[e] == '/' { e += 1 }
         at = e
@@ -184,7 +201,13 @@ priv fn missing_folders(name: [u8]) -> u64 needs { Os } {
 }
 
 fn Run.look_at(r: Run, name: [u8], guarded: bool) -> Seen needs { Os } {
-    try { look(name, guarded, r.o.follow)? } catch { std.os.Errno { .. } => Seen.nothing() }
+    let real = try { look(name, guarded, r.o.follow)? } catch { std.os.Errno { .. } => Seen.nothing() }
+    if r.trying { r.trial.look(name, real) } else { real }
+}
+
+fn Run.text_of(r: Run, name: [u8], guarded: bool, seen: Seen, follow: bool) -> Vec<u8> needs { Os } fails { std.os.Errno } {
+    if r.trying { if r.trial.text(name, seen) is .Some(d) { return d } }
+    contents(name, guarded, seen, follow)?
 }
 
 /// Finds the file by the names in the patch.
@@ -212,7 +235,7 @@ priv fn Run.choose(r: Run, h: Header, mut j: Job) needs { Os } {
         let s = r.look_at(n, true)
         // A file that a waiting patch takes away is gone for those that follow.
         for w in r.queue { if w.data is .None && is(w.path, n) { s = Seen.nothing() } }
-        if h.gone[OLD] == 0 && !j.empty[OLD] { for x in r.passed { if is(x, n) { s = Seen.nothing() } } }
+        for x in r.passed { if is(x, n) { s = Seen.nothing() } }
         there.push(s.there)
         seen.push(s)
         if s.there { any = true }
@@ -230,7 +253,7 @@ priv fn Run.choose(r: Run, h: Header, mut j: Job) needs { Os } {
     if !any && (creates || h.gone[NEW] == 2 || j.empty[NEW]) && names.len() > 0 && !r.o.posix {
         let least = std.u64.MAX
         let costs: Vec<u64> = []
-        for n in names { let c = missing_folders(n); costs.push(c); if c < least { least = c } }
+        for n in names { let c = r.missing_folders(n); costs.push(c); if c < least { least = c } }
         let use: Vec<bool> = []
         for c in costs { use.push(c == least) }
         if best(names, use) is .Some(i) { j.input = names[i].clone(); return }
@@ -339,9 +362,9 @@ priv fn Run.one(mut r: Run, mut p: Input, mut h: Header, first: bool) needs { Os
         let mine = if from is .Some(a) { moves && is_safe(a) } else { h.gone[OLD] == 2 }
         if mine { r.t.say(r.named("Ignoring potentially dangerous file name ", n, "\n")) }
     }
-    if !h.git { r.passed = [] }
+    if !h.git { r.passed = []; r.arrived = [] }
     r.choose(h, mut j)
-    // Whether it had something in it before all this. One that is empty now isn't taken for a missing one.
+    // Whether it had something in it before the patches that wait.
     let full = j.seen.there && j.seen.size() > 0
     // Two edits of one file follow each other, but what moves or is copied is the file as it was.
     if j.found && (!moves || is(j.input, h.path(NEW))) && r.waits_for(j) {
@@ -352,7 +375,8 @@ priv fn Run.one(mut r: Run, mut p: Input, mut h: Header, first: bool) needs { Os
     if j.found && moves && !is(j.input, h.path(NEW)) {
         let taken = false
         for w in r.queue { if w.data is .Some(_) && is(w.path, h.path(NEW)) { taken = true } }
-        if taken { r.write_out()?; r.choose(h, mut j) }
+        // It is still about the file that it found before.
+        if taken { r.write_out()?; j.seen = r.look_at(j.input, j.guarded) }
     }
     j.output = j.input.clone()
     if moves && j.found {
@@ -375,7 +399,7 @@ priv fn Run.one(mut r: Run, mut p: Input, mut h: Header, first: bool) needs { Os
         let leaves_none = j.empty[NEW]
         let begin: str = if j.reverse { "The next patch, when reversed, would " } else { "The next patch would " }
         if moves && !(leaves_none && (!j.seen.there || j.seen.size() == 0)) {}
-        else if h.gone[OLD] == 2 && j.seen.there && (full || j.seen.size() > 0) {
+        else if h.gone[OLD] == 2 && j.seen.there && full {
             turned = r.turn_around(mut j, r.named("${begin}create the file ", j.input, ",\nwhich already exists!"))
         } else if !j.seen.there && (h.gone[NEW] == 2 || leaves_none) {
             turned = r.turn_around(mut j, r.named("${begin}delete the file ", j.input, ",\nwhich does not exist!"))
@@ -383,8 +407,9 @@ priv fn Run.one(mut r: Run, mut p: Input, mut h: Header, first: bool) needs { Os
             if !j.skip {
                 j.seen = r.look_at(j.input, j.guarded)
                 for w in r.queue { if w.data is .None && is(w.path, j.input) { j.seen = Seen.nothing() } }
+                if known(r.passed, j.input) { j.seen = Seen.nothing() }
             }
-        } else if j.seen.there && j.seen.size() == 0 && (leaves_none || h.gone[NEW] == 2) && !h.hollow[OLD] {
+        } else if j.seen.there && !full && (leaves_none || h.gone[NEW] == 2) && !h.hollow[OLD] {
             turned = r.turn_around(mut j, r.named("${begin}empty out the file ", j.input, ",\nwhich is already empty!"))
         }
         if turned {
@@ -432,7 +457,7 @@ priv fn Run.one(mut r: Run, mut p: Input, mut h: Header, first: bool) needs { Os
     }
     let data: Vec<u8> = []
     if !j.skip && j.seen.there {
-        data = try { contents(j.input, j.guarded, j.seen, r.o.follow)? } catch {
+        data = try { r.text_of(j.input, j.guarded, j.seen, r.o.follow)? } catch {
             std.os.Errno { code } => { fail r.t.fatal_file("Can't open file", j.input, code) }
         }
         if h.prereq.len() > 0 { r.check_version(data, h.prereq)? }
@@ -445,7 +470,7 @@ priv fn Run.one(mut r: Run, mut p: Input, mut h: Header, first: bool) needs { Os
         }
         if j.skip { return }
         let g = Progress { settled: b.lines(), out: move text }
-        r.keep(mut g, h, j, b, false, false, link, false, false)?
+        r.keep(mut g, h, j, b, false, false, link, false, false, false)?
         return
     }
     if !j.skip {
@@ -459,8 +484,9 @@ priv fn Run.one(mut r: Run, mut p: Input, mut h: Header, first: bool) needs { Os
         m.push('\n')
         r.t.tell(m)
     }
-    if done && h.rename && !j.skip && !to_file { r.passed.push(j.output.clone()) }
     r.hunks(mut p, mut h, mut j, Body.of(move data), moves, done, link)?
+    if moves && !j.skip && !to_file && !r.o.dry { r.arrived.push(j.output.clone()) }
+    if done && h.rename && !j.skip && !to_file && !r.o.dry { r.passed.push(j.output.clone()) }
 }
 
 /// Whether a link on the way to a file that isn't there leads out of the folder.
@@ -476,6 +502,7 @@ priv fn Run.waits_for(r: Run, j: Job) -> bool {
 }
 
 fn Run.is_read_only(r: Run, j: Job) -> bool needs { Os } {
+    if r.trying { return r.o.read_only is .Fail && j.seen.there && j.seen.mode() & 128 == 0 }
     try {
         let p = locate(j.input, j.guarded, false)?
         let no = try { Os.access(p.dir, p.leaf, 2, 0x200)?; false } catch { std.os.Errno { .. } => true }
@@ -507,7 +534,8 @@ priv fn Run.worded(r: Run, before: str, word: [u8], after: str) -> Vec<u8> {
 
 /// Whether file and patch end their lines in different ways, by the lines where it should go.
 fn other_endings(b: Body, h: Hunk, near: i64) -> bool {
-    if b.lines() == 0 || h.old.len() == 0 { return false }
+    if b.lines() == 0 { return false }
+    if h.old.len() == 0 { return ends_cr(b.line(std.num.max(1, std.num.min(near, b.lines())))) }
     ends_cr(b.line(std.num.max(1, std.num.min(near, b.lines())))) != ends_cr(h.line(h.old[0]))
 }
 

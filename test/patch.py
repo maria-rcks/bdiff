@@ -27,11 +27,16 @@ def meant(name):
     return name.startswith(MEANT) or '0o444 fail>fail' in name or name.startswith('out ') and ('--dry-run' in name or '-R' in name)
 
 
+def spared(c, a, b):
+    """Whether ours only kept a backup of a file that two git patches are about, where GNU patch has another or none."""
+    return c[0].startswith('pair: ') and a[:3] == b[:3] and all(a[3].get(k) == b[3].get(k) for k in set(a[3]) | set(b[3]) if not k.endswith('.orig'))
+
+
 def refused(c, b):
     """Whether ours left a merge alone that it isn't certain of."""
     if b'certain enough for --merge' not in b[2]: return False
     kept = {k: ('file', oct(v[1]) if isinstance(v, tuple) else '0o644', v[0] if isinstance(v, tuple) else v) for k, v in c[1].items()}
-    return b[0] == 2 and b"certain enough for --merge" in b[2] and b[3] == kept
+    return b[0] == 2 and (b'nothing was changed' in b[2] or '--dry-run' in c[2]) and {k: v for k, v in b[3].items() if v[0] != 'dir'} == kept
 
 
 def tree(d):
@@ -666,6 +671,22 @@ def apart(r):
     return {'f': (mine, 0o644)}, [r.choice(['--merge', '--merge=diff3']), '-p0'], (b'*** f\n--- f\n' if d.startswith(b'****') else b'--- f\n+++ f\n') + d
 
 
+def together(r):
+    """For --merge, with several files, some of them moved, made, removed or patched twice."""
+    files = {}; out = b''; names = ['f', 'd/g', 'd/e/h', 'q', 'n/w']; git = r.random() < .5; o = r.choice(['--merge', '--merge=diff3'])
+    for _ in range(r.choice([2, 2, 3, 4])):
+        n = r.choice(names); c, _, d = (conflict if r.random() < .5 else apart)(r); mine = c['f'][0]; form = b'*** ' if d.startswith(b'***') else b'--- '; d = body(d); x = r.random(); a = b = n.encode()
+        if n not in files: files[n] = (mine, r.choice([0o644, 0o644, 0o755]))
+        if form == b'*** ' or not git: out += (b'*** %s\n--- %s\n' if form == b'*** ' else b'--- %s\n+++ %s\n') % (a, b) + d; continue
+        if x < .25: b = r.choice(names).encode()
+        out += b'diff --git a/%s b/%s\n' % (a, b)
+        if x < .25: w = r.choice([b'rename', b'copy']); out += b'similarity index 90%%\n%s from %s\n%s to %s\n' % (w, a, w, b)
+        elif x < .35: out += b'old mode 100644\nnew mode 100755\n'
+        elif x < .45: out += b'new file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,2 @@\n+new\n+file\n' % b; files.pop(n); continue
+        out += b'--- a/%s\n+++ b/%s\n' % (a, b) + d
+    return files, [o, '-p1' if git and b'diff --git' in out else '-p0'] + r.choice([[], [], [], ['-b'], ['--verbose'], ['-s'], ['-f'], ['-N']]), out
+
+
 def merges():
     """Every small change against every small text in its place."""
     for old, new in itertools.product(('', 'c', 'cd', 'cde'), ('', 'X', 'XY', 'cX', 'Xc', 'XX')):
@@ -740,6 +761,21 @@ def ask(prog, files, args, patch, answers):
     st=os.waitstatus_to_exitcode(os.waitpid(pid,0)[1]); os.close(fd); os.remove(d+'/P'); t=tree(d); shutil.rmtree(d); return st,out,t
 
 
+def pairs():
+    """Two git patches about one file, as in a series of commits: whatever the first did, or failed to do."""
+    lines = b''.join(b'%d\n' % i for i in range(1, 13)); start = {'f': lines, 'w': b'x\ny\n'}
+    hunks = {'ok': b'@@ -2,3 +2,3 @@\n 2\n-3\n+three\n 4\n', 'fail': b'@@ -2,3 +2,3 @@\n q\n-r\n+s\n t\n', 'none': b''}
+    def git(a, b, head, h, old=None, new=None): return b'diff --git a/%s b/%s\n' % (a, b) + head + (b'--- %s\n+++ %s\n' % (old or b'a/' + a, new or b'b/' + b) + h if h else b'')
+    def moved(how, a, b, h): return git(a, b, b'similarity index 90%%\n%s from %s\n%s to %s\n' % (how, a, how, b), h)
+    one = {}
+    for n, h in hunks.items():
+        one |= {'edit ' + n: git(b'f', b'f', b'', h) if h else git(b'f', b'f', b'index 1..2 100644\n', h), 'mode ' + n: git(b'f', b'f', b'old mode 100644\nnew mode 100755\n', h), 'rename ' + n: moved(b'rename', b'f', b'm', h),
+                'copy ' + n: moved(b'copy', b'f', b'm', h), 'came ' + n: moved(b'rename', b'gone', b'f', h), 'onto ' + n: moved(b'copy', b'w', b'f', h)}
+    one['delete'] = git(b'f', b'f', b'deleted file mode 100644\n', b'@@ -1,12 +0,0 @@\n' + b''.join(b'-%d\n' % i for i in range(1, 13)), new=b'/dev/null')
+    for n in (b'f', b'm'): one['new ' + n.decode()] = git(n, n, b'new file mode 100644\n', b'@@ -0,0 +1,2 @@\n+n1\n+n2\n', old=b'/dev/null')
+    for (a, x), (b, y), o in itertools.product(one.items(), (one | {'edit more': git(b'f', b'f', b'', b'@@ -8,3 +8,3 @@\n 8\n-9\n+nine\n 10\n')}).items(), ([], ['-R'], ['-f', '--verbose'])): yield f'pair: {a}, {b}', start, ['-p1', *o], x + y
+
+
 def questions():
     """Questions at a terminal, and what follows each answer."""
     B=b'a\nb\nc\n'; X=b'@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n'; D=b'a\nB\nc\n'
@@ -778,7 +814,7 @@ def at_random(job):
     end = time.time() + seconds; count = collections.Counter(); bad = []; i = 0
     while time.time() < end:
         s = seed * 1000003 + i; i += 1; r = random.Random(s)
-        c = (kind,) + (merge(r) if kind == 'merge' else conflict(r) if kind == 'conflict' else apart(r) if kind == 'apart' else script(r) if kind == 'ed' else one(r, kind)); a, b = both(c); count['cases'] += 1
+        c = (kind,) + (merge(r) if kind == 'merge' else conflict(r) if kind == 'conflict' else apart(r) if kind == 'apart' else together(r) if kind == 'together' else script(r) if kind == 'ed' else one(r, kind)); a, b = both(c); count['cases'] += 1
         if a[0] == b[0] == 2 and '-o' in c[2]: a[3].pop('O', 0); b[3].pop('O', 0)  # GNU empties it first
         if b'certain enough for --merge' in b[2]: count['refused' if refused(c, b) else 'TOUCHED'] += 1; continue
         if a == b: continue
@@ -835,9 +871,9 @@ def main():
     if not said.startswith(b'GNU patch 2.8\n'): sys.exit('GNU_PATCH has to be GNU patch 2.8')
     bad = 0
     with ProcessPoolExecutor(4) as pool:
-        cases = [c for f in (everyday, formats, several, odd, names, options_given, sides, moves, backups, escapes, more, merges, scripts) for c in f()]
+        cases = [c for f in (everyday, formats, several, odd, names, options_given, sides, moves, backups, escapes, more, pairs, merges, scripts) for c in f()]
         for c, (a, b) in zip(cases, pool.map(both, cases, chunksize=16)):
-            if a != b and not meant(c[0]) and not refused(c, b): bad += 1; show(c[0], c[2], a, b)
+            if a != b and not meant(c[0]) and not refused(c, b) and not spared(c, a, b): bad += 1; show(c[0], c[2], a, b)
         print(len(cases), 'cases,', bad, 'differ')
         if not ED: print('scripts for ed: not checked, GNU patch needs an ed for them')
         cases = list(damaged()); taken = 0
@@ -859,10 +895,10 @@ def main():
         bad += taken + wrong + late + full_disk()
         if seconds > 0:
             print('seed', seed)
-            for kind, count, worst in pool.map(at_random, [(seed, seconds, k) for k in ('plain', 'multi', 'git', 'broken', 'merge', 'conflict', 'apart') + (('ed',) if ED else ())]):
+            for kind, count, worst in pool.map(at_random, [(seed, seconds, k) for k in ('plain', 'multi', 'git', 'broken', 'merge', 'conflict', 'apart', 'together') + (('ed',) if ED else ())]):
                 print(f'{kind}:', dict(count))
                 for _, s, c, a, b in worst: show(f'{kind} {s} {c[2]!r:.600}', c[1], a, b)
-                bad += count['TOUCHED'] + (count['differ'] if kind in ('plain', 'merge', 'conflict', 'apart', 'ed') else 0)
+                bad += count['TOUCHED'] + (count['differ'] if kind in ('plain', 'merge', 'conflict', 'apart', 'together', 'ed') else 0)
     sys.exit(bad != 0)
 
 
