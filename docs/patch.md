@@ -94,23 +94,28 @@ Of 16,542 made-up merges with files of 3 to 50 lines and one to three edits on e
 
 ## Known differences
 
-Found with random patches. Of 6,115 made with `ed` at hand, 224 end differently, 196 of them among 1,454 damaged ones. By cause:
+Found with random patches. Of 6,115 made with `ed` at hand, 223 end differently, 195 of them among 1,454 damaged ones. By cause:
 
 - Both give up on a damaged patch, with the same files and exit code but other words: 145.
 - After an error GNU patch leaves what `-o` had so far, or an empty file: 31. Here nothing is written.
 - GNU patch takes a damaged hunk and can write the damaged line into the file: 16. Here it is an error.
-- A file without a line feed at its end, when lines go behind it: GNU patch glues the first one to the last line: 7.
-- GNU patch can't replace its own read-only backup when a file is patched twice, and stops or crashes: 6. Here the file is patched as far as it goes.
+- A file without a line feed at its end, when lines go behind it: GNU patch glues the first one to the last line: 6.
+- GNU patch can't replace its own read-only backup when a file is patched twice, and stops or crashes: 5. Here the file is patched as far as it goes.
 - Only a backup differs, after several git patches about one file: 4.
-- GNU patch fails later than it should and leaves a temporary file or an empty folder: 5.
+- GNU patch fails later than it should and leaves a temporary file or an empty folder: 6.
 - Broken scripts for `ed`, which GNU patch sometimes hands on: 3.
 - `-u` or `-c` with a diff of the other kind: which part is taken for garbage: 1.
-- Others, one of a kind: 8. Mostly git diffs that change, move or copy one file several times in one diff, which git doesn't write. GNU patch then sometimes patches the text from before, or leaves an earlier patch out. Here each follows the one before it.
+- Others, one of a kind: 6.
+  - Two damaged patches that GNU patch takes and that are refused here.
+  - Two damaged patches where only the header of the reject file differs.
+  - Hunks out of order: the message names another line for a hunk that failed.
+  - A git diff that changes a file and then copies it and another one to the same name, which git doesn't write. GNU patch copies the text from before the change, here it is the one from after it.
 
 Also known:
 
 - `--merge`, a hunk that is applied already: of two equal lines the message can name the other one. And GNU patch sometimes writes a conflict around text that is exactly what the patch leaves, which stays as it is here.
 - A git diff that moves a file to its own name and changes it, when it isn't there: GNU patch reports success and makes nothing, unless `-b` is given. Here the text is written.
+- A git diff that says a file is new but takes lines out of it, or is deleted but adds some, with a normal diff behind it: GNU patch goes by the header, here the lines count.
 - A file name with a line feed in it: both refuse to write it, with different words.
 
 ## Checks
@@ -119,7 +124,7 @@ Also known:
 
 Scripts for `ed` need an `ed` that GNU patch can call, and are left out without one. Debian 13's ed 1.21 was used.
 
-Of 6,994 hand-written cases, 1,386 of them two git patches about one file, 1,008 with times in the header, and 42 dialogues at a terminal none differ, except where the lists above say so. Of 1,353 good patches with one line lost, doubled, changed or added, none is taken that GNU patch refuses, and none ends in another file. 10,136 normal diffs have one byte lost, added or swapped with the next, or a command with odd ranges. All of them end the same, but for a few on which GNU patch hangs.
+Of 7,414 hand-written cases, 1,386 of them two git patches about one file, 1,008 with times in the header, and 42 dialogues at a terminal none differ, except where the lists above say so. Of 1,353 good patches with one line lost, doubled, changed or added, none is taken that GNU patch refuses, and none ends in another file. 10,136 normal diffs have one byte lost, added or swapped with the next, or a command with odd ranges. All of them end the same, but for a few on which GNU patch hangs.
 
 The last part makes up patches at random. A run of 60 seconds for each kind, with seed 31337:
 

@@ -527,6 +527,10 @@ def more():
         for x in (far, bad, ok + bad, far + bad, bad + bad, bad + ok, ok + far): yield 'more: backups', {'q': q}, ['-p0', *o], x
         for t in ('no', 'd/no'): yield 'more: no such file', {'q': q}, [t, '-f', *o], bad
     for stars in (7, 8, 14, 16): yield f'more: {stars} stars', {'f': b'a\nb\nc\nd\n'}, ['-p0'], b'*** f\n--- f\n***************\n*** 1 ****\n! a\n--- 1 ----\n! A\n' + b'*' * stars + b'\n*** 4 ****\n! d\n--- 4 ----\n! D\n'
+    t = b'\t2020-01-02 03:04:05 +0100\n'; heads = [b'Index: f\n']
+    for A, B in ((b'/dev/null' + t, b'f' + t), (b'f' + t, b'/dev/null' + t), (b'f' + t, b'f\t1970-01-01 00:00:00 +0000\n')): heads += [b'*** ' + A + b'--- ' + B, b'--- ' + A + b'+++ ' + B]
+    for h, x, v, o in itertools.product(heads, (b'0a1,2\n> k\n> m\n', b'1,2d0\n< k\n< m\n', b'1,2c1\n< k\n< m\n---\n> z\n'), (None, b'', b'k\nm\n', b'k\nm\nx\n'), (['-f'], ['-N'], ['-f', '-R'], ['-f', '-E'], ['-f', '-b'])):
+        yield 'more: a normal diff whose header has a file come or go', {} if v is None else {'f': v}, ['-p0', *o], h + x
     for c in (b'1c', b'1c ', b'1,c1', b'1c1,', b'1c1\t', b'1,,2c1', b'2a'): yield f'more: normal {c!r}', {'q': q, 'f': b'x\n'}, ['-p0'], b'Index: q\n' + c + b'\n< b\n---\n> Q\n--- f\n+++ f\n@@ -1 +1 @@\n-x\n+X\n'
     for what in (b'new', b'deleted'):
         for o in ([], ['-R']):

@@ -287,6 +287,8 @@ pub fn Input.header(mut p: Input, wanted: Form, reverse: bool, strip: Option<u64
     }
     // A script says nothing about a file that comes or goes, and asks for no version.
     if h.form is .Ed { h.gone = [0, 0]; h.prereq = [] }
+    // Nor does the header of a normal diff say that a file comes or goes, except in a git patch.
+    if h.form is .Normal { h.gone = h.told }
     h.hunk = hunk
     if h.shown == 0 { h.shown = h.line }
     p.at = h.to
