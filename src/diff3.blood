@@ -11,7 +11,7 @@ priv struct Options { mode: Mode, merge: bool, quit: bool, text: bool, strip_cr:
 
 /// A file and where each of its lines begins, with the end of the last one. `raw` is the text before carriage returns
 /// were dropped.
-priv struct Source { input: bdiff.Input, text: bdiff.Text, raw: Vec<u8>, starts: Vec<u64>, closed: bool, binary: bool }
+struct Source { input: bdiff.Input, text: bdiff.Text, raw: Vec<u8>, starts: Vec<u64>, closed: bool, binary: bool }
 
 /// Lines `a..b` of one file stand in the place of `c..d` of the common one.
 @derive(Copy)
@@ -28,7 +28,7 @@ priv const LONG: [str; 13] = ["diff-program", "easy-only", "ed", "help", "initia
 
 priv const TOO_LONG: u64 = 4000000000
 
-priv fn say(program: [u8], text: [u8]) needs { bdiff.Sys } {
+fn say(program: [u8], text: [u8]) needs { bdiff.Sys } {
     let m = std.bytes.Bytes.new()
     m.push_bytes(program)
     m.push_str(": ")
@@ -38,7 +38,7 @@ priv fn say(program: [u8], text: [u8]) needs { bdiff.Sys } {
 }
 
 /// A call that can't be understood.
-priv fn refuse(program: [u8], text: [u8]) -> u8 needs { bdiff.Sys } {
+fn refuse(program: [u8], text: [u8]) -> u8 needs { bdiff.Sys } {
     say(program, text)
     let m = std.bytes.Bytes.new()
     m.push_str("Try '")
@@ -48,7 +48,7 @@ priv fn refuse(program: [u8], text: [u8]) -> u8 needs { bdiff.Sys } {
     2
 }
 
-priv fn joined(a: str, b: [u8], c: str) -> std.bytes.Bytes {
+fn joined(a: str, b: [u8], c: str) -> std.bytes.Bytes {
     let m = std.bytes.Bytes.new()
     m.push_str(a)
     m.push_bytes(b)
@@ -165,7 +165,7 @@ priv fn inform(help: bool) -> u8 needs { bdiff.Sys } {
 }
 
 /// Finds out what kind of file it is. `.Some` is what is wrong with it.
-priv fn Source.look(mut s: Source) -> Option<str> needs { bdiff.Sys, std.os.Libc } {
+fn Source.look(mut s: Source) -> Option<str> needs { bdiff.Sys, std.os.Libc } {
     if s.input.stat is .Some(_) { return .None }
     if s.input.standard {
         let st = bdiff.Stat.empty()
@@ -178,7 +178,7 @@ priv fn Source.look(mut s: Source) -> Option<str> needs { bdiff.Sys, std.os.Libc
 }
 
 /// Reads a file, once for all. `.Some` is what is wrong with it.
-priv fn Source.fetch(mut s: Source, strip: bool) -> Option<str> needs { bdiff.Sys, std.os.Libc } {
+fn Source.fetch(mut s: Source, strip: bool) -> Option<str> needs { bdiff.Sys, std.os.Libc } {
     if s.closed { return .None }
     if s.input.is_folder() { return .None }
     let fd: i32 = try { bdiff.open_input(s.input, false)? } catch { std.os.Errno { code } => return .Some(bdiff.reason(code)) }
@@ -193,14 +193,20 @@ priv fn Source.fetch(mut s: Source, strip: bool) -> Option<str> needs { bdiff.Sy
         s.raw = s.text.view().to_vec()
         bdiff.strip_cr(mut s.text)
     }
-    let d: [u8] = s.text.view()
+    s.starts = line_starts(s.text.view())
+    .None
+}
+
+/// Where each line begins, and the end.
+fn line_starts(d: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = []
     let at: u64 = 0
     while at < d.len() {
-        s.starts.push(at)
+        out.push(at)
         at = std.num.min(std.bytes.find_byte(d, at, d.len(), '\n') + 1, d.len())
     }
-    s.starts.push(d.len())
-    .None
+    out.push(d.len())
+    out
 }
 
 priv fn Source.count(s: Source) -> u64 { if s.starts.len() == 0 { 0 } else { s.starts.len() - 1 } }
@@ -430,12 +436,7 @@ priv fn merged(mut out: bdiff.Out, o: Options, all: Vec<Block>, files: Vec<Sourc
     let clash = false
     let own = files[0]
     // Where the lines begin in the text as it was.
-    let full: Vec<u64> = []
-    if o.strip_cr {
-        let at: u64 = 0
-        while at < own.raw.len() { full.push(at); at = std.num.min(std.bytes.find_byte(own.raw, at, own.raw.len(), '\n') + 1, own.raw.len()) }
-        full.push(own.raw.len())
-    }
+    let full: Vec<u64> = if o.strip_cr { line_starts(own.raw) } else { [] }
     let at: u64 = 0
     for b in all {
         let (taken, both) = o.mode.takes(b.who)

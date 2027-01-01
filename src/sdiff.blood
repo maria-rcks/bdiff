@@ -1,0 +1,447 @@
+/// `sdiff` for Linux: two files side by side, as `diff -y` shows them, and with `-o` merged into a third by asking
+/// which side to take. What it prints was worked out by watching GNU sdiff, see docs/sdiff.md.
+namespace bdiff.pair
+
+/// The file an editor gets, see sdiff.c.
+pub shareable extern service Aside {
+    fn make(@ptr mut path: [u8]) -> i32 fails { std.os.Errno } = "bdiff_make";
+    fn drop() = "bdiff_drop";
+    fn edit(@ptr editor: [u8]) -> i32 = "bdiff_edit";
+    fn create(@ptr path: [u8], flags: i32, mode: u32) -> i32 fails { std.os.Errno } = "open";
+}
+
+/// `words` are diff's own arguments, in the order and the spelling in which GNU sdiff passes them on.
+priv struct Call { words: Vec<std.bytes.Bytes>, output: Option<std.bytes.Bytes>, silent: bool, strip_cr: bool, width: Vec<std.bytes.Bytes>, tabsize: Vec<std.bytes.Bytes>, files: Vec<std.bytes.Bytes>, compared_by: Vec<u8> }
+
+priv const LONG: [str; 20] = ["diff-program", "expand-tabs", "help", "ignore-all-space", "ignore-blank-lines", "ignore-case", "ignore-matching-lines", "ignore-space-change", "ignore-tab-expansion", "ignore-trailing-space", "left-column", "minimal", "output", "speed-large-files", "strip-trailing-cr", "suppress-common-lines", "tabsize", "text", "version", "width"]
+
+priv fn bytes(s: [u8]) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(s.to_vec()) }
+
+priv fn read_call(program: [u8], args: [std.bytes.Bytes]) -> Result<Call, u8> needs { bdiff.Sys, std.sys.Env } {
+    let o = Call { words: [], output: .None, silent: false, strip_cr: false, width: [], tabsize: [], files: [], compared_by: std.bytes.of_str("diff") }
+    let i: u64 = 0
+    let only_files = false
+    let in_order = std.os.env_bytes("POSIXLY_CORRECT") is .Some(_)
+    while i < args.len() {
+        let w = args[i].view_of().to_vec()
+        i += 1
+        if only_files || w.len() < 2 || w[0] != '-' { o.files.push(bytes(w)); if in_order { only_files = true }; continue }
+        if w.len() == 2 && w[1] == '-' { only_files = true; continue }
+        let letters: Vec<u8> = []
+        let value = std.bytes.Bytes.new()
+        if w[1] == '-' {
+            let eq = std.bytes.find_byte(w, 0, w.len(), '=')
+            let name = w[2..eq].to_vec()
+            let fit: Vec<str> = []
+            for l in LONG {
+                let n: [u8] = l
+                if n.eq(name) { fit.clear(); fit.push(l.clone()); break }
+                if std.bytes.starts_with(n, name) { fit.push(l.clone()) }
+            }
+            if fit.len() == 0 { return .Err(bdiff.three.refuse(program, bdiff.three.joined("unrecognized option '--", name, "'"))) }
+            if fit.len() > 1 {
+                let m = bdiff.three.joined("option '", w, "' is ambiguous; possibilities:")
+                for l in fit { m.push_str(" '--$l'") }
+                return .Err(bdiff.three.refuse(program, m))
+            }
+            let full = fit[0]
+            let c: u8 = match full { "diff-program" => 'P', "expand-tabs" => 't', "help" => 'h', "ignore-all-space" => 'W', "ignore-blank-lines" => 'B', "ignore-case" => 'i', "ignore-matching-lines" => 'I', "ignore-space-change" => 'b', "ignore-tab-expansion" => 'E', "ignore-trailing-space" => 'Z', "left-column" => 'l', "minimal" => 'd', "output" => 'o', "speed-large-files" => 'H', "strip-trailing-cr" => 'c', "suppress-common-lines" => 's', "tabsize" => 'T', "text" => 'a', "width" => 'w', _ => 'v' }
+            let wants = c == 'P' || c == 'I' || c == 'o' || c == 'T' || c == 'w'
+            if eq < w.len() {
+                if !wants { return .Err(bdiff.three.refuse(program, "option '--$full' doesn't allow an argument")) }
+                value = bytes(w[eq + 1..])
+            } else if wants {
+                if i >= args.len() { return .Err(bdiff.three.refuse(program, "option '--$full' requires an argument")) }
+                value = args[i].clone()
+                i += 1
+            }
+            letters.push(c)
+        } else {
+            for k in 1..w.len() {
+                let c = w[k]
+                if std.bytes.find_byte("abdiltvBEHIWZosw", 0, 16, c) == 16 { return .Err(bdiff.three.refuse(program, bdiff.three.joined("invalid option -- '", [c], "'"))) }
+                letters.push(c)
+                if c == 'v' { return .Err(inform(false)) }
+                if c == 'I' || c == 'o' || c == 'w' {
+                    if k + 1 < w.len() { value = bytes(w[k + 1..]) } else if i < args.len() { value = args[i].clone(); i += 1 }
+                    else { return .Err(bdiff.three.refuse(program, bdiff.three.joined("option requires an argument -- '", [c], "'"))) }
+                    break
+                }
+            }
+        }
+        for c in letters {
+            match c {
+                'v' => return .Err(inform(false)),
+                'h' => return .Err(inform(true)),
+                'o' => { o.output = .Some(value.clone()) },
+                's' => { o.silent = true },
+                'l' => o.words.push(bytes("--left-column")),
+                'W' => o.words.push(bytes("-w")),
+                'c' => { o.strip_cr = true; o.words.push(bytes("--strip-trailing-cr")) },
+                'I' => { o.words.push(bytes("-I")); o.words.push(value.clone()) },
+                'w' => { o.words.push(bytes("-W")); o.words.push(value.clone()); o.width.push(value.clone()) },
+                'T' => { o.words.push(bytes("--tabsize")); o.words.push(value.clone()); o.tabsize.push(value.clone()) },
+                'P' => { o.compared_by = value.view_of().to_vec() },
+                _ => o.words.push(bytes(['-', c])),
+            }
+        }
+    }
+    if o.files.len() < 2 { return .Err(bdiff.three.refuse(program, bdiff.three.joined("missing operand after '", if args.len() == 0 { program.to_vec() } else { args[args.len() - 1].view_of().to_vec() }, "'"))) }
+    if o.files.len() > 2 { return .Err(bdiff.three.refuse(program, bdiff.three.joined("extra operand '", o.files[2], "'"))) }
+    // No other program compares here.
+    let v = o.compared_by.clone()
+    if !(v[..].eq("diff") || v.len() > 5 && v[v.len() - 5..].eq("/diff")) { bdiff.three.say(program, bdiff.three.joined("unsupported --diff-program '", v, "': the comparison is built in")); return .Err(2) }
+    .Ok(o)
+}
+
+/// A width or tab size that diff would refuse, in its words. Takes the sign and the zeros in front from a good one.
+priv fn wrong_number(mut words: Vec<std.bytes.Bytes>, given: Vec<std.bytes.Bytes>, option: [u8], what: str) -> Option<std.bytes.Bytes> {
+    let first: Vec<u8> = []
+    for v in given {
+        let d = v.view_of().to_vec()
+        if d.len() > 0 && d[0] == '+' { d = d[1..].to_vec() }
+        let zeros: u64 = 0
+        while zeros < d.len() && d[zeros] == '0' { zeros += 1 }
+        d = d[zeros..].to_vec()
+        let good = d.len() > 0
+        for c in d { if c < '0' || c > '9' { good = false } }
+        if !good { return .Some(bdiff.three.joined("invalid $what '", v, "'")) }
+        if first.len() > 0 && !first[..].eq(d) { return .Some(bdiff.three.joined("conflicting $what options", "", "")) }
+        first = d
+    }
+    if first.len() > 0 { for i in 1..words.len() { if words[i - 1].view_of().eq(option) && !(i > 1 && words[i - 2].view_of().eq("-I")) { words[i] = bytes(first) } } }
+    .None
+}
+
+priv fn refuse_number(m: [u8]) -> u8 needs { bdiff.Sys } {
+    if std.bytes.starts_with(m, "conflicting") { bdiff.three.say("diff", m); return 2 }
+    bdiff.three.refuse("diff", m)
+}
+
+priv fn inform(help: bool) -> u8 needs { bdiff.Sys } {
+    let out = bdiff.Out { bytes: std.bytes.Bytes.new(), broken: 0 }
+    if !help { out.bytes.push_str("sdiff (GNU diffutils) 3.10\n(bdiff, written in Blood)\n") } else {
+        out.bytes.push_str("Usage: sdiff [OPTION]... FILE1 FILE2\n")
+        out.bytes.push_str("Shows two files side by side, or merges them by asking for each difference.\n\n")
+        out.bytes.push_str("  -o, --output=FILE            ask, and write the result to FILE\n\n")
+        out.bytes.push_str("  -i, --ignore-case            take upper and lower case for the same\n")
+        out.bytes.push_str("  -E, --ignore-tab-expansion   ignore whether tabs are written as spaces\n")
+        out.bytes.push_str("  -Z, --ignore-trailing-space  ignore white space at the end of lines\n")
+        out.bytes.push_str("  -b, --ignore-space-change    ignore how much white space there is\n")
+        out.bytes.push_str("  -W, --ignore-all-space       ignore all white space\n")
+        out.bytes.push_str("  -B, --ignore-blank-lines     ignore changes of blank lines only\n")
+        out.bytes.push_str("  -I, --ignore-matching-lines=RE  ignore changes whose lines all match RE\n")
+        out.bytes.push_str("      --strip-trailing-cr      drop carriage returns at the end of lines\n")
+        out.bytes.push_str("  -a, --text                   take all files for text\n\n")
+        out.bytes.push_str("  -w, --width=NUM              use at most NUM columns, 130 if not given\n")
+        out.bytes.push_str("  -l, --left-column            print common lines on the left only\n")
+        out.bytes.push_str("  -s, --suppress-common-lines  leave common lines out\n")
+        out.bytes.push_str("  -t, --expand-tabs            print spaces for tabs\n")
+        out.bytes.push_str("      --tabsize=NUM            put tab stops every NUM columns, 8 if not given\n\n")
+        out.bytes.push_str("  -d, --minimal                find a smallest set of changes\n")
+        out.bytes.push_str("  -H, --speed-large-files      left to GNU diff, where there is one\n")
+        out.bytes.push_str("      --diff-program=PROGRAM   accepted for 'diff'; the comparison is built in\n")
+        out.bytes.push_str("      --help, -v, --version\n\n")
+        out.bytes.push_str("A FILE of '-' is standard input, without -o. Ends with 0 for equal files, 1 for\n")
+        out.bytes.push_str("differences, 2 for trouble or after 'q'.\n")
+    }
+    out.flush()
+    if out.broken != 0 { 2 } else { 0 }
+}
+
+/// What is typed, a piece at a time.
+priv struct Keys { buf: Vec<u8>, at: u64, n: u64 }
+
+/// The next line without blanks around it. `.None` at the end. A line that isn't finished there is wrong, whatever
+/// it says.
+priv fn Keys.line(mut k: Keys) -> Option<Vec<u8>> needs { bdiff.Sys } fails { std.os.Errno } {
+    let line: Vec<u8> = []
+    loop () {
+        if k.at == k.n {
+            let got = bdiff.Sys.read(0, mut k.buf)?
+            if got == 0 { if line.len() == 0 { return .None }; return .Some(std.bytes.of_str("?")) }
+            k.n = got.to_u64()
+            k.at = 0
+        }
+        let c = k.buf[k.at]
+        k.at += 1
+        if c == '\n' { break }
+        line.push(c)
+        continue()
+    }
+    let (from, to) = (0u64, line.len())
+    while from < to && (line[from] == ' ' || line[from] == '\t') { from += 1 }
+    while to > from && (line[to - 1] == ' ' || line[to - 1] == '\t') { to -= 1 }
+    .Some(line[from..to].to_vec())
+}
+
+/// The choice in a line, or '?'. Editing one side is 'L' or 'R', both 'B' or with heads 'D', and nothing 'E'.
+priv fn choice(line: [u8]) -> u8 {
+    if line.len() == 0 { return '?' }
+    if line[0] == 'e' {
+        let rest = 1u64
+        while rest < line.len() && (line[rest] == ' ' || line[rest] == '\t') { rest += 1 }
+        if rest == line.len() { return 'E' }
+        if rest + 1 != line.len() { return '?' }
+        return match line[rest] { 'l' | '1' => 'L', 'r' | '2' => 'R', 'b' => 'B', 'd' => 'D', _ => '?' }
+    }
+    if line.len() != 1 { return '?' }
+    match line[0] { 'l' | '1' => 'l', 'r' | '2' => 'r', 's' => 's', 'v' => 'v', 'q' => 'q', _ => '?' }
+}
+
+/// A file that is written in pieces.
+priv struct Sink { fd: i32, bytes: std.bytes.Bytes, total: u64, broken: i32 }
+
+priv fn Sink.flush(mut s: Sink) needs { bdiff.Sys } {
+    let at: u64 = 0
+    while at < s.bytes.len() && s.broken == 0 {
+        try { at += bdiff.Sys.write(s.fd, s.bytes.view_range(at, s.bytes.len()))?.to_u64() } catch { std.os.Errno { code } => { if code != 4 { s.broken = code } } }
+    }
+    s.bytes.clear()
+}
+
+priv fn Sink.put(mut s: Sink, d: [u8]) needs { bdiff.Sys } {
+    let at: u64 = 0
+    while at < d.len() {
+        let n = std.num.min(d.len() - at, 262144)
+        s.bytes.push_bytes(d[at..at + n])
+        if s.bytes.len() >= 65536 { s.flush() }
+        at += n
+    }
+    s.total += d.len()
+}
+
+/// One of the two files: its name, and its lines as they are in it.
+priv struct Side { name: std.bytes.Bytes, text: bdiff.three.Source, starts: Vec<u64> }
+
+/// Lines `a..b` as they are in the file, with the carriage returns that the comparison may have dropped.
+priv fn Side.lines(s: Side, a: u64, b: u64) -> [u8] { (if s.text.raw.len() > 0 { s.text.raw[..] } else { s.text.text.view() })[s.starts[a]..s.starts[b]] }
+
+priv fn head(mut out: Sink, sign: str, name: [u8], a: u64, b: u64) needs { bdiff.Sys } {
+    let m = std.bytes.Bytes.new()
+    m.push_str(sign)
+    m.push_byte(' ')
+    m.push_bytes(name)
+    m.push_byte(' ')
+    m.push_u64(a + 1)
+    if b > a + 1 { m.push_byte(','); m.push_u64(b) }
+    m.push_byte('\n')
+    out.put(m)
+}
+
+/// Has the lines edited and takes over what comes back. `.Some` is the exit code after trouble.
+priv fn edit(program: [u8], how: u8, left: Side, a: (u64, u64), right: Side, b: (u64, u64), mut into: Sink) -> Option<u8> needs { bdiff.Sys, std.sys.Env, std.os.Libc, Aside } {
+    let path: Vec<u8> = (std.os.env_bytes("TMPDIR") ?? bytes("/tmp")).view_of().to_vec()
+    path.push_str("/sdiffXXXXXX")
+    path.push(0)
+    let fd = try { Aside.make(mut path)? } catch { std.os.Errno { code } => { bdiff.three.say(program, "mkstemp: ${bdiff.reason(code)}"); return .Some(2) } }
+    let name = path[..path.len() - 1].to_vec()
+    let t = Sink { fd, bytes: std.bytes.Bytes.new(), total: 0, broken: 0 }
+    if how != 'E' && how != 'R' {
+        if how == 'D' && a.1 > a.0 { head(mut t, "---", left.name, a.0, a.1) }
+        t.put(left.lines(a.0, a.1))
+    }
+    if how != 'E' && how != 'L' {
+        if how == 'D' && b.1 > b.0 { head(mut t, "+++", right.name, b.0, b.1) }
+        t.put(right.lines(b.0, b.1))
+    }
+    t.flush()
+    bdiff.Sys.close(fd)
+    let code: u8 = 0
+    if t.broken != 0 { bdiff.three.say(program, bdiff.three.joined("", name, ": ${bdiff.reason(t.broken)}")); code = 2 } else {
+        let editor = (std.os.env_bytes("EDITOR") ?? bytes("ed")).view_of().to_vec()
+        let status = Aside.edit(bdiff.zero_ended(editor))
+        let wrong: Option<str> = if status < 0 { .Some(if status == -2 { "not found" } else { "could not be invoked" }) }
+            else if status & 127 != 0 { .Some("failed") }
+            else {
+                let n = (status >> 8) & 255
+                if n == 0 { .None } else if n == 127 { .Some("not found") } else if n == 126 { .Some("could not be invoked") } else { .Some("failed (exit status $n)") }
+            }
+        if wrong is .Some(w) { bdiff.three.say(program, bdiff.three.joined("subsidiary program '", editor, "' $w")); code = 2 } else {
+            let back = bdiff.Text { data: [], len: 0 }
+            try {
+                let input = bdiff.Input { path: bytes(name), stat: .Some(bdiff.stat(name, false)?), standard: false }
+                let f = bdiff.open_input(input, false)?
+                try { bdiff.load(input, f, mut back)?; bdiff.close_input(input, f) } catch { std.os.Errno { code: c } => { bdiff.close_input(input, f); fail std.os.Errno { code: c } } }
+                into.put(back.view())
+            } catch { std.os.Errno { code: c } => { bdiff.three.say(program, bdiff.three.joined("", name, ": ${bdiff.reason(c)}")); code = 2 } }
+        }
+    }
+    Aside.drop()
+    if code != 0 { .Some(code) } else { .None }
+}
+
+/// `file`, or the file of the other one's name in it if that is a folder.
+priv fn within(file: [u8], folder: bool, other: [u8]) -> std.bytes.Bytes {
+    if !folder { return bytes(file) }
+    let p = file.to_vec()
+    if p[p.len() - 1] != '/' { p.push('/') }
+    let to = other.len()
+    while to > 1 && other[to - 1] == '/' { to -= 1 }
+    let from = to
+    while from > 0 && other[from - 1] != '/' { from -= 1 }
+    p.push_bytes(other[from..to])
+    std.bytes.Bytes.from_vec(p)
+}
+
+priv fn is_folder(path: [u8]) -> bool needs { bdiff.Sys } {
+    if path.eq("-") { return false }
+    try { bdiff.stat(path, false)?.kind() == .Folder } catch { std.os.Errno { .. } => false }
+}
+
+priv fn open_side(program: [u8], name: [u8], strip_cr: bool) -> Result<Side, u8> needs { bdiff.Sys, std.os.Libc } {
+    let s = bdiff.three.Source { input: bdiff.Input { path: bytes(name), stat: .None, standard: false }, text: bdiff.Text { data: [], len: 0 }, raw: [], starts: [], closed: false, binary: false }
+    let wrong = s.look()
+    if wrong is .None { wrong = s.fetch(strip_cr) }
+    if wrong is .Some(w) {
+        bdiff.complain("diff", name, w)
+        bdiff.three.say(program, "subsidiary program 'diff' failed (exit status 2)")
+        return .Err(2)
+    }
+    let starts = if s.raw.len() > 0 { bdiff.three.line_starts(s.raw) } else { s.starts.clone() }
+    .Ok(Side { name: bytes(name), text: move s, starts: move starts })
+}
+
+/// `-o`: shows the files and asks.
+priv fn merge(program: [u8], o: Call, output: [u8]) -> u8 needs { bdiff.Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory, Aside } {
+    let (first, second) = (is_folder(o.files[0]), is_folder(o.files[1]))
+    if first && second { bdiff.three.say(program, "both files to be compared are directories"); return 2 }
+    let names = [within(o.files[0], first, o.files[1]), within(o.files[1], second, o.files[0])]
+    for n in names {
+        if n.view_of().eq("-") { bdiff.three.say(program, "cannot interactively merge standard input"); return 2 }
+        try { bdiff.Sys.close(bdiff.Sys.open(bdiff.zero_ended(n), 0x80000)?) } catch { std.os.Errno { code } => { bdiff.three.say(program, bdiff.three.joined("", n, ": ${bdiff.reason(code)}")); return 2 } }
+    }
+    // Like the original it is emptied before the files are read, also if it is one of them.
+    let fd = try { Aside.create(bdiff.zero_ended(output), 0x80241, 438)? } catch { std.os.Errno { code } => { bdiff.three.say(program, bdiff.three.joined("", output, ": ${bdiff.reason(code)}")); return 2 } }
+    let words = o.words.clone()
+    for (given, option, what) in [(o.width.clone(), "-W", "width"), (o.tabsize.clone(), "--tabsize", "tabsize")] {
+        if wrong_number(mut words, given, option, what) is .Some(m) { refuse_number(m); bdiff.three.say(program, "subsidiary program 'diff' failed (exit status 2)"); return 2 }
+    }
+    words.push(bytes("-y"))
+    words.push(bytes("--"))
+    for n in names { words.push(n.clone()) }
+    // Nothing takes over here, so what this diff refuses is refused.
+    let r = match bdiff.prepare(bytes(program), words, false) { .Ok(x) => x, .Err(code) => return code }
+    let left = match open_side(program, names[0], o.strip_cr) { .Ok(v) => v, .Err(code) => return code }
+    let right = match open_side(program, names[1], o.strip_cr) { .Ok(v) => v, .Err(code) => return code }
+    let (x, y) = (left.text.text.view(), right.text.text.view())
+    let out = bdiff.Out { bytes: std.bytes.Bytes.new(), broken: 0 }
+    let into = Sink { fd, bytes: std.bytes.Bytes.new(), total: 0, broken: 0 }
+    let same_from = bdiff.edit.same_start(x, y)
+    let same = same_from == x.len() && same_from == y.len()
+    if !r.o.text && (left.text.binary || right.text.binary) {
+        if same { return 0 }
+        out.bytes.push_str("Binary files ")
+        out.bytes.push_bytes(names[0])
+        out.bytes.push_str(" and ")
+        out.bytes.push_bytes(names[1])
+        out.bytes.push_str(" differ\n")
+        out.flush()
+        return if out.broken != 0 { 2 } else { 1 }
+    }
+    let g = bdiff.edit.Ignore { space: r.o.space, any_case: r.o.any_case, tabsize: if r.o.tabs.ignore { r.o.tabs.size } else { 0 } }
+    let list: Vec<bdiff.print.Change> = []
+    let p = bdiff.print.Lines { starts: [0], before: 0, skips: [], tabs: r.o.tabs }
+    let q = bdiff.print.Lines { starts: [0], before: 0, skips: [], tabs: r.o.tabs }
+    if !same {
+        let s = bdiff.edit.compare(x, y, same_from, r.o.minimal, g, 0)
+        list = bdiff.print.changes(s)
+        let bdiff.edit.Script { a, b, before } = move s
+        let bdiff.edit.Side { starts: sa, skips: ka, .. } = move a
+        let bdiff.edit.Side { starts: sb, skips: kb, .. } = move b
+        try { bdiff.drop_ignored(r, mut list, x, sa, y, sb, g, 0)? } catch { _ => { bdiff.three.say(program, "unsupported -I input"); return 2 } }
+        p = bdiff.print.Lines { starts: move sa, before, skips: move ka, tabs: r.o.tabs }
+        q = bdiff.print.Lines { starts: move sb, before, skips: move kb, tabs: r.o.tabs }
+    }
+    let k = bdiff.print.columns(r.o.width, !r.c_letters, r.o.tabs)
+    let keys = Keys { buf: Vec.zeroed_u8(4096), at: 0, n: 0 }
+    let silent = o.silent
+    // How far both files are done: places for what is shown, a line for what is written.
+    let (i, j, done) = (0u64, 0u64, 0u64)
+    let asked = 0u64
+    let end: u8 = if list.len() == 0 { 0 } else { 1 }
+    while asked < list.len() {
+        let c = list[asked]
+        asked += 1
+        let (a, b) = ((p.number(c.a_from), p.number(c.a_to)), (q.number(c.b_from), q.number(c.b_to)))
+        if !silent { bdiff.print.both(mut out.bytes, k, x, i, p.starts[c.a_from].to_u64(), y, j, q.starts[c.b_from].to_u64(), r.o.left_column) }
+        into.put(left.lines(done, a.0))
+        bdiff.print.change_rows(mut out.bytes, k, x, p, y, q, c, false)
+        i = p.starts[c.a_to].to_u64()
+        j = q.starts[c.b_to].to_u64()
+        done = a.1
+        let settled = false
+        while !settled {
+            out.bytes.push_byte('%')
+            out.flush()
+            if out.broken != 0 { bdiff.three.say(program, "write failed: ${bdiff.reason(out.broken)}"); finish(program, mut into); return 2 }
+            let line = try { keys.line()? } catch { std.os.Errno { code } => { bdiff.three.say(program, "read failed: ${bdiff.reason(code)}"); finish(program, mut into); return 2 } }
+            let what = if line is .Some(l) { choice(l) } else { 'q' }
+            settled = true
+            match what {
+                'l' => into.put(left.lines(a.0, a.1)),
+                'r' => into.put(right.lines(b.0, b.1)),
+                's' => { silent = true; settled = false },
+                'v' => { silent = false; settled = false },
+                'q' => { finish(program, mut into); return 2 },
+                '?' => { try { bdiff.Sys.write(2, std.bytes.of_str(KEYS))?; () } catch { std.os.Errno { .. } => {} }; settled = false },
+                _ => { if edit(program, what, left, a, right, b, mut into) is .Some(code) { finish(program, mut into); return code } },
+            }
+        }
+    }
+    if !silent { bdiff.print.both(mut out.bytes, k, x, i, x.len(), y, j, y.len(), r.o.left_column) }
+    into.put(left.lines(done, left.starts.len() - 1))
+    r.free_patterns()
+    out.flush()
+    if out.broken != 0 { bdiff.three.say(program, "write failed: ${bdiff.reason(out.broken)}"); finish(program, mut into); return 2 }
+    if !finish(program, mut into) { return 2 }
+    end
+}
+
+/// Writes what is left. Whether all of it got there.
+priv fn finish(program: [u8], mut s: Sink) -> bool needs { bdiff.Sys } {
+    s.flush()
+    if bdiff.Sys.close(s.fd) != 0 && s.broken == 0 { s.broken = 5 }
+    if s.broken == 0 { return true }
+    bdiff.three.say(program, "${if s.total > 4096 { "write failed" } else { "fclose" }}: ${bdiff.reason(s.broken)}")
+    false
+}
+
+priv const KEYS: str = "ed:\tEdit then use both versions, each decorated with a header.\neb:\tEdit then use both versions.\nel or e1:\tEdit then use the left version.\ner or e2:\tEdit then use the right version.\ne:\tDiscard both versions then edit a new one.\nl or 1:\tUse the left version.\nr or 2:\tUse the right version.\ns:\tSilently include common lines.\nv:\tVerbosely include common lines.\nq:\tQuit.\n"
+
+priv fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { bdiff.Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory, Aside } {
+    let program = std.os.argv0_bytes() ?? bytes("sdiff")
+    let o = match read_call(program, args) { .Ok(x) => x, .Err(code) => return code }
+    if o.output is .Some(path) {
+        // For messages when memory runs out. Nothing else takes over then.
+        let name = program.clone()
+        name.push_byte(0)
+        bdiff.Sys.guard(name)
+        bdiff.Sys.begin()
+        // A standard stream that is closed stays useless, and no file gets its number.
+        for fd in 0..3 {
+            let st = bdiff.Stat.empty()
+            try { bdiff.Sys.fstat(fd.to_i32(), mut st.words)?; () } catch { _ => { try { bdiff.Sys.open("/dev/null\0", if fd == 0 { 1 } else { 0 })?; () } catch { _ => return 2 } } }
+        }
+        return merge(program, o, path)
+    }
+    // Without -o it is `diff -y`.
+    let words = o.words.clone()
+    for (given, option, what) in [(o.width.clone(), "-W", "width"), (o.tabsize.clone(), "--tabsize", "tabsize")] {
+        if wrong_number(mut words, given, option, what) is .Some(m) { return refuse_number(m) }
+    }
+    if o.silent { words.push(bytes("--suppress-common-lines")) }
+    words.push(bytes("-y"))
+    words.push(bytes("--"))
+    for f in o.files { words.push(f.clone()) }
+    bdiff.run_as(bytes("diff"), words)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.os.Libc, bdiff.Sys, bdiff.start.StartSys, bdiff.memory.MemSys, bdiff.gate.GateSys, std.tasks.PoolTasks, bdiff.edit.Memory, Aside } {
+        bdiff.start.start_root_hooks()
+        bdiff.memory.memory_root_hooks()
+        bdiff.gate.gate_root_hooks()
+        run(std.os.args_bytes())
+    }
+}

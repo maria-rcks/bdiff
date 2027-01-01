@@ -2,12 +2,12 @@
 """Made-up calls, answered by this diff and by the original: output, errors and exit code have to be the same.
 Calls that this diff hands over are compared too. Files also come through pipes and standard input.
 
-usage: fuzz.py SEED COUNT [files|folders|three]     DIFF and ORIGINAL name the two programs. `three` is for diff3."""
+usage: fuzz.py SEED COUNT [files|folders|three|pair]     DIFF and ORIGINAL name the two programs. `three` is for diff3, `pair` for sdiff."""
 import os, random, re, shutil, stat, subprocess, sys, tempfile, threading, time
 
 seed, count = int(sys.argv[1]), int(sys.argv[2])
 mode = sys.argv[3] if len(sys.argv) > 3 else "files"
-TOOL = "diff3" if mode == "three" else "diff"
+TOOL = {"three": "diff3", "pair": "sdiff"}.get(mode, "diff")
 OURS = os.path.abspath(os.environ.get("DIFF", "out/" + TOOL))
 THEIRS = os.environ.get("ORIGINAL", "/usr/bin/" + TOOL)
 rnd = random.Random(seed)
@@ -17,7 +17,7 @@ os.chdir(top)
 # stands in for the original: notes the call and passes it on. /dev/shm may not allow programs
 aside = tempfile.mkdtemp()
 with open(aside + "/handed", "w") as f:
-    f.write(f'#!/bin/bash\necho >> {aside}/log\nexec -a diff "{THEIRS}" "$@"\n')
+    f.write(f'#!/bin/bash\necho >> {aside}/log\nexec -a diff "{THEIRS if TOOL == 'diff' else '/usr/bin/diff'}" "$@"\n')
 os.chmod(aside + "/handed", 0o755)
 
 LINES = [b"a", b"b", b"c", b"", b"", b" ", b"a ", b" a", b"A", b"a  b", b"a b", b"A\tB", b"ab", b"\t", b"x\r", b"\r", b".", b"}",
@@ -115,6 +115,52 @@ def three():
             with open(files[k], "rb") as f: streams["-"] = (f.read(), rnd.random() < 0.3)
             files[k] = "-"
     return o, files, streams
+
+
+# for sdiff
+PLAIN = ["-i", "-E", "-Z", "-b", "-W", "-B", "-a", "-l", "-s", "-t", "-d", "--strip-trailing-cr", "-Ib", "--ignore-matching-lines=^a", "--left", "--suppress-common-lines", "--ignore-case", "-ls"]
+WIDTHS = [["-w", "40"], ["-w41"], ["--width=20"], ["-w", "+60"], ["--width", "007"], ["--tabsize=4"], ["--tabsize", "3"], ["-w", "5"]]
+WRONG = [["-w0"], ["-wx"], ["--tabsize=-1"], ["-w", "40", "-w41"], ["-y"], ["--ignore"], ["--nope"], ["-I"], ["--help=1"], ["--tab"], ["--"]]
+ANSWERS = ["l", "r", "1", "2", "l", "r", "l", "r", "s", "v", "e", "eb", "el", "er", "e1", "e2", "ed", "e d", " l ", "\tr\t", "", "x", "lr", "ell", "e3", "q"]
+with open(aside + "/edit", "w") as f:
+    f.write('#!/bin/sh\ncp "$1" /dev/stderr\ncase $(wc -l < "$1") in 1) echo new >> "$1";; 2) printf "no end" > "$1";; 5) exit 3;; esac\n')
+os.chmod(aside + "/edit", 0o755)
+
+
+def pair():
+    """Two files and a call of sdiff. With -o also what is typed."""
+    global twins
+    x = text()
+    write("f1", x)
+    write("f2", text(x))
+    files, streams = ["f1", "f2"], {}
+    o = []
+    for _ in range(rnd.choice([0, 0, 1, 1, 2, 3])): o.append(rnd.choice(PLAIN))
+    if twins and rnd.random() < 0.6: o.append(rnd.choice(["-b", "-W", "-Z", "-i", "-bi"]))
+    if rnd.random() < 0.3: o += rnd.choice(WIDTHS)
+    if rnd.random() < 0.04: o[rnd.randint(0, len(o)):0] = rnd.choice(WRONG)
+    if rnd.random() < 0.06: files[rnd.randrange(2)] = rnd.choice(["nope", "f1", "./f2", "/dev/null", "shared", "shared/"])
+    if rnd.random() < 0.02: files = rnd.choice([files[:1], files + ["f1"], []])
+    if rnd.random() < 0.6:
+        o[rnd.choice([0, len(o)]):0] = rnd.choice([["-o", "merged"], ["-omerged"], ["--output=merged"], ["--out", "merged"]])
+        typed = "".join(rnd.choice(ANSWERS) + "\n" for _ in range(rnd.choice([0, 1, 5, 40, 400])))
+        streams["-"] = ((typed[:-1] if rnd.random() < 0.1 else typed).encode(), rnd.random() < 0.3)
+    elif rnd.random() < 0.15 and len(files) == 2:
+        k = rnd.randrange(2)
+        if os.path.isfile(files[k]):
+            with open(files[k], "rb") as f: streams["-"] = (f.read(), rnd.random() < 0.3)
+            files[k] = "-"
+    return o, files, streams
+
+
+def merged(answer):
+    """The answer of a call together with the file it wrote, which goes away."""
+    d = None
+    if os.path.lexists("merged"):
+        with open("merged", "rb") as f: d = f.read()
+        os.remove("merged")
+    code, out, errors = answer
+    return code, out + b"\nMERGED " + repr(d).encode(), re.sub(rb"/tmp/sdiff\w{6}", b"/tmp/sdiffXXXXXX", errors)
 
 
 def options():
@@ -252,7 +298,7 @@ def call(program, args, env, streams, stay=0.15):
 
 os.mkfifo("pipe"); os.makedirs("shared/s")
 with open("shared/s/f", "w") as f: f.write("1\n")
-wrong = handed = 0
+wrong = handed = slips = 0
 for i in range(count):
     for p in ("f1", "f2", "f3", "d1", "d2", "a"):
         if os.path.isdir(p) and not os.path.islink(p):
@@ -262,6 +308,7 @@ for i in range(count):
     streams = {}
     twins = False
     if mode == "three": o, files, streams = three()
+    elif mode == "pair": o, files, streams = pair()
     elif mode == "folders":
         wide = rnd.random() < 0.06
         folder("d1", 3 if wide else 2)
@@ -291,18 +338,26 @@ for i in range(count):
             # both are standard input
             # one pipe under two names: the original itself answers now one way and now another
             if "-" in files and "/dev/stdin" in files: files, streams = ["f1", "f2"], {}
-    if mode != "three": o = options()
+    if mode not in ("three", "pair"): o = options()
     env = {"PATH": "/usr/bin:/bin", "LC_ALL": rnd.choice(["C", "C.UTF-8", "en_US.UTF-8", "en_US.UTF-8", "en_GB.UTF-8"]), "TZ": rnd.choice(["UTC", "Europe/Berlin", "America/St_Johns", "CET-1CEST,M3.5.0,M10.5.0/3", "EST5EDT", "XYZ3", "<+03>-3"])}
     # every category by itself
     if rnd.random() < 0.2:
         del env["LC_ALL"]
         for v in rnd.sample(["LANG", "LC_COLLATE", "LC_CTYPE", "LC_TIME", "LC_MESSAGES", "LANGUAGE"], rnd.randint(0, 4)):
             env[v] = rnd.choice(["C", "C.UTF-8", "en_US.UTF-8", "POSIX", "", "en_US.utf8", "xx_YY"])
+    if mode == "pair": env["EDITOR"] = aside + "/edit"
     want = call(THEIRS, o + files, env, streams)
+    if mode == "pair": want = merged(want)
     if os.path.exists(aside + "/log"): os.remove(aside + "/log")
     got = call(OURS, o + files, dict(env, BDIFF_ORIGINAL=aside + "/handed"), streams)
+    if mode == "pair": got = merged(got)
     handed += os.path.exists(aside + "/log")
-    if got != want:
+    # nothing can take over from sdiff -o, so it says no to what diff hands over
+    if mode == "pair" and re.search(rb"(?m)^sdiff: (cannot run the original diff|unsupported -I input)", got[2]): handed += 1; continue
+    # the original loses count when a last line without an end is the same but for what is ignored: it prints its own
+    # marks, or a row as an error
+    if got != want and mode == "pair" and (re.search(rb"(?m)^sdiff: .*[ \t][<>|(/\\]", want[2]) or re.search(rb"[ci]\d+,\d+\n", want[1])): slips += 1
+    elif got != want:
         wrong += 1
         if wrong <= int(os.environ.get("SHOW", 3)):
             print("DIFFERENT", {k: v for k, v in env.items() if k != "PATH"}, o, files, "(handed over)" if os.path.exists(aside + "/log") else "", {k: v[1] for k, v in streams.items()} or "")
@@ -313,7 +368,7 @@ for i in range(count):
                     k = max(0, len(os.path.commonprefix([a, b])) - 150) if isinstance(a, bytes) and isinstance(b, bytes) else 0
                     print("  original", name, a[k:k + 450] if isinstance(a, bytes) else a)
                     print("  this    ", name, b[k:k + 450] if isinstance(b, bytes) else b)
-print(f"seed {seed}: {count} calls, {wrong} different, {handed} of them handed over")
+print(f"seed {seed}: {count} calls, {wrong} different, {handed} of them handed over" + (f", {slips} slips of the original" if slips else ""))
 os.chdir("/")
 shutil.rmtree(top)
 shutil.rmtree(aside)

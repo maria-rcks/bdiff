@@ -1,12 +1,12 @@
 #!/bin/sh
-# Builds out/diff, a static program for Linux on x86-64-v3 processors. `build.sh diff3` builds out/diff3.
+# Builds out/diff, a static program for Linux on x86-64-v3 processors. `build.sh diff3` builds out/diff3, `build.sh sdiff` out/sdiff.
 # Needs Blood 0.0.30, clang 16 or newer, lld and musl-dev. MUSL names the folder with musl's libc.a.
 set -eu
 cd "$(dirname "$0")"
 musl=${MUSL:-/usr/lib/x86_64-linux-musl}
 name=${1:-diff}
-# diff3 has no original to hand over to on an older processor, so it starts without asking for one.
-case $name in diff) main=bdiff.main start=kit_start;; diff3) main=bdiff.three.main start=_start;; *) echo "build.sh [diff|diff3]" >&2; exit 2;; esac
+# These two start without asking for an original to hand over to on an older processor.
+case $name in diff) main=bdiff.main start=kit_start;; diff3) main=bdiff.three.main start=_start;; sdiff) main=bdiff.pair.main start=_start;; *) echo "build.sh [diff|diff3|sdiff]" >&2; exit 2;; esac
 rm -rf out/ir; mkdir -p out
 blood build $main --target x86_64-linux-musl --emit ir -o out/ir
 # The runtime would put /dev/null in the place of a closed standard stream. A closed one has to stay an error, as in GNU's.
@@ -37,6 +37,7 @@ printf '%s\n' out/ir/*.ll | xargs -P 8 -I{} sh -c '
 ' _ {} "$flags"
 clang $flags -flto -c src/start.c -o out/ir/start.o
 clang $flags -flto -fno-builtin -c src/memory.c -o out/ir/memory.o
+[ $name != sdiff ] || clang $flags -flto -c src/sdiff.c -o out/ir/sdiff.o
 # for every x86-64, because it finds out what the processor can do
 clang --target=x86_64-linux-musl -O2 -march=x86-64 -ffreestanding -fno-builtin -fno-vectorize -fno-slp-vectorize -fcf-protection=none -c src/gate.c -o out/ir/gate.o
 # What small calls run comes first and close together, as src/order.txt lists it: a start then needs few pages of the

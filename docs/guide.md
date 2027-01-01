@@ -2,7 +2,7 @@
 
 GNU `diff` for Linux, rewritten in [Blood](https://blood-lang.org): it prints what GNU diff 3.10 prints, in less time, and hands over the calls it isn't sure about.
 
-It is checked against GNU diffutils 3.10 as Debian 13 ships it. An independent check of 4956ea7 found no wrong output and no wrong exit code in 64,000 real edits, about 284,000 made-up pairs and more than 150,000 folders. For x86-64 only. [patch](patch.md) and [diff3](diff3.md) are programs of their own. `sdiff` is to follow.
+It is checked against GNU diffutils 3.10 as Debian 13 ships it. An independent check of 4956ea7 found no wrong output and no wrong exit code in 64,000 real edits, about 284,000 made-up pairs and more than 150,000 folders. For x86-64 only. [patch](patch.md), [diff3](diff3.md) and [sdiff](sdiff.md) are programs of their own.
 
 ## The same edit as GNU
 
@@ -109,6 +109,7 @@ On a system without GNU diff these calls end with code 2. They were found by try
 - One pipe under two names (`diff -y - /dev/stdin`): the original itself answers now one way and now another.
 - In an English locale a tree is read to its end before it is known that the original has to answer, and then takes longer than with the original alone: 2.1 instead of 1.4 seconds for 130,000 folders with one such name in the last of them.
 - `BDIFF_ORIGINAL` can name a script. One that leads back to bdiff is passed over, but not when it hides where it leads, as in `exec "$(cat name)"`: the two then start each other without end.
+- With `-y` in a UTF-8 locale, code points that Unicode hasn't assigned count as one column. In glibc they take none.
 - GNU's limit for very different files was not checked beyond 16 million lines.
 - `diff -r` over a folder that both sides reach through a link takes 230 to 300 ms where GNU takes 9 to 25.
 - `-e` needs one and a half times GNU's memory when a last line feed is missing.
@@ -120,7 +121,7 @@ Only programs that print the same edit. Blood's own bdiff is ahead when two 100 
 ## Tests
 
 ```sh
-test/fuzz.py 1 5000            # made-up calls, also through pipes; `folders` as third argument for trees, `three` for diff3
+test/fuzz.py 1 5000            # made-up calls, also through pipes; `folders` as third argument for trees, `three` for diff3, `pair` for sdiff
 test/real.py https://github.com/nginx/nginx.git 20000 -- -u
 test/small.py 6 3              # all pairs of files with up to 6 lines of 3 kinds
 test/hard.sh                   # files made to break the short way for mostly equal files

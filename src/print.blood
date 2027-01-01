@@ -535,6 +535,16 @@ fn move_to(mut out: std.bytes.Bytes, from: u64, to: u64, tabs: bdiff.Tabs) {
     }
 }
 
+/// The room a character takes in glibc's view, which is the one that counts here.
+fn char_width(c: std.text.Char) -> u64 {
+    let n: u32 = c
+    if n < 0x3164 { return std.text.char_width(c) }
+    if n >= 0x1f1e6 && n <= 0x1f1ff || n >= 0x13430 && n <= 0x1343f || n >= 0xfff9 && n <= 0xfffb { return 1 }
+    if n >= 0x3248 && n <= 0x324f { return 2 }
+    if n == 0x3164 || n == 0xffa0 { return 0 }
+    std.text.char_width(c)
+}
+
 /// Prints as much of a line as fits in `half` columns. The column it ends in, from `start`.
 fn half_line(mut out: std.bytes.Bytes, text: [u8], k: Columns, start: u64) -> u64 {
     let half = k.half
@@ -546,8 +556,12 @@ fn half_line(mut out: std.bytes.Bytes, text: [u8], k: Columns, start: u64) -> u6
         i += 1
         if c == '\n' { break }
         if k.utf8 && c >= 128 {
-            let d = std.bytes.decode_utf8_at(text, i - 1) ?? std.text.Decoded { c: std.text.Char(0), len: 1 }
-            let width = std.text.char_width(d.c)
+            let d = try { std.bytes.decode_utf8_at(text, i - 1)? } catch { _ => {
+                // no character at all: it takes no room, but is left out where there is none
+                if wanted < half { out.push_byte(c); at = wanted }
+                continue
+            } }
+            let width = char_width(d.c)
             if wanted + width <= half {
                 out.push_bytes(text[i - 1..i - 1 + d.len])
                 at = wanted + width
@@ -626,24 +640,28 @@ pub fn side(mut out: std.bytes.Bytes, a: [u8], x: Lines, b: [u8], y: Lines, list
     let j: u64 = 0
     for c in list {
         if !only_changes { both(mut out, k, a, i, x.starts[c.a_from].to_u64(), b, j, y.starts[c.b_from].to_u64(), left_column) }
-        let p = c.a_from
-        let q = c.b_from
-        while p < c.a_to || q < c.b_to {
-            let left: [u8] = if p < c.a_to { a[x.starts[p].to_u64()..x.starts[p + 1].to_u64()] } else { a[0..0] }
-            let right: [u8] = if q < c.b_to { b[y.starts[q].to_u64()..y.starts[q + 1].to_u64()] } else { b[0..0] }
-            let mark: u8 = if left.len() == 0 { '>' } else if right.len() == 0 { '<' } else { '|' }
-            // GNU colors only one-sided rows, including padding and the final newline.
-            let paint = color && mark != '|'
-            colored(mut out, paint, if mark == '<' { RED } else { GREEN })
-            row(mut out, k, left, mark, right)
-            colored(mut out, paint, PLAIN)
-            p += 1
-            q += 1
-        }
+        change_rows(mut out, k, a, x, b, y, c, color)
         i = x.starts[c.a_to].to_u64()
         j = y.starts[c.b_to].to_u64()
     }
     if !only_changes { both(mut out, k, a, i, a.len(), b, j, b.len(), left_column) }
+}
+
+fn change_rows(mut out: std.bytes.Bytes, k: Columns, a: [u8], x: Lines, b: [u8], y: Lines, c: Change, color: bool) {
+    let p = c.a_from
+    let q = c.b_from
+    while p < c.a_to || q < c.b_to {
+        let left: [u8] = if p < c.a_to { a[x.starts[p].to_u64()..x.starts[p + 1].to_u64()] } else { a[0..0] }
+        let right: [u8] = if q < c.b_to { b[y.starts[q].to_u64()..y.starts[q + 1].to_u64()] } else { b[0..0] }
+        let mark: u8 = if left.len() == 0 { '>' } else if right.len() == 0 { '<' } else { '|' }
+        // GNU colors only one-sided rows, including padding and the final newline.
+        let paint = color && mark != '|'
+        colored(mut out, paint, if mark == '<' { RED } else { GREEN })
+        row(mut out, k, left, mark, right)
+        colored(mut out, paint, PLAIN)
+        p += 1
+        q += 1
+    }
 }
 
 /// Ignored blank edits can leave unequal numbers of lines between changes.

@@ -194,8 +194,9 @@ fn is_too_long(f: Input) -> bool { is_huge(f) && (if f.stat is .Some(s) { s.size
 
 /// Unsupported requests may be retried only before any irreversible I/O.
 /// A failed exec must never fall through to a result we cannot justify.
+/// Without `whole` there is nothing that could take over.
 fn unsupported(program: [u8], whole: [u8], why: str) -> u8 needs { Sys } {
-    Sys.become(whole)
+    if whole.len() > 0 { Sys.become(whole) }
     complain(program, "cannot run the original diff", why)
     2
 }
@@ -336,6 +337,23 @@ fn load_or_say(program: [u8], f: Input, fd: i32, mut t: Text, mut trouble: bool)
     }
 }
 
+/// Leaves out the changes that don't count with -B and -I.
+fn drop_ignored(r: Run, mut list: Vec<bdiff.print.Change>, x: [u8], starts_a: [u32], y: [u8], starts_b: [u32], g: bdiff.edit.Ignore, context: u64) needs { Sys } fails { Unsure } {
+    if r.o.blank_lines && r.regexes.len() == 0 { return }
+    for c in mut list {
+        let keep = false
+        for i in c.a_from..c.a_to { if !ignored_line(r, x, starts_a[i], starts_a[i + 1], g)? { keep = true; break } }
+        if !keep {
+            for i in c.b_from..c.b_to { if !ignored_line(r, y, starts_b[i], starts_b[i + 1], g)? { keep = true; break } }
+        }
+        c.ignored = !keep
+    }
+    // With context, ignored lines near other changes are shown after all.
+    let any = false
+    for c in list { if !c.ignored { any = true } }
+    if !any { list.clear() } else if context == 0 { list.retain() { c => !c.ignored } }
+}
+
 fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g: bdiff.edit.Ignore, unended: bool, binary: bool) -> u8 needs { Sys, std.sys.Env, std.tasks.Tasks, bdiff.edit.Memory } {
     let exact = g.nothing() && r.o.blank_lines && r.regexes.len() == 0 && !r.o.strip_cr
     let all = prints_all(r.o) && !r.o.brief
@@ -386,27 +404,12 @@ fn compare_texts(mut r: Run, a: Input, b: Input, deep: bool, x: [u8], y: [u8], g
         skips_a = move ka
         skips_b = move kb
     }
-    if !r.o.blank_lines || r.regexes.len() != 0 {
-        try {
-            for c in mut list {
-                let keep = false
-                for i in c.a_from..c.a_to { if !ignored_line(r, x, starts_a[i], starts_a[i + 1], g)? { keep = true; break } }
-                if !keep {
-                    for i in c.b_from..c.b_to { if !ignored_line(r, y, starts_b[i], starts_b[i + 1], g)? { keep = true; break } }
-                }
-                c.ignored = !keep
-            }
-        } catch {
-            Unsure { .. } => {
-                if !deep && !stream { return unsupported(r.program, r.whole, "unsupported -I input") }
-                complain(r.program, a.path, "unsupported -I input")
-                return 2
-            }
+    try { drop_ignored(r, mut list, x, starts_a, y, starts_b, g, context)? } catch {
+        Unsure { .. } => {
+            if !deep && !stream { return unsupported(r.program, r.whole, "unsupported -I input") }
+            complain(r.program, a.path, "unsupported -I input")
+            return 2
         }
-        // With context, ignored lines near other changes are shown after all.
-        let any = false
-        for c in list { if !c.ignored { any = true } }
-        if !any { list.clear() } else if context == 0 { list.retain() { c => !c.ignored } }
     }
     let status: u8 = if unended { 2 } else if list.len() == 0 { 0 } else { 1 }
     if list.len() > 0 && r.o.brief {
@@ -779,6 +782,32 @@ fn information(program: [u8], help: bool) -> u8 needs { Sys } {
 }
 
 fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
+    let program = std.os.argv0_bytes() ?? std.bytes.Bytes.from_vec(std.bytes.of_str("diff"))
+    if args.len() == 1 {
+        if args[0].view_of().eq("--help") { return information(program, true) }
+        if args[0].view_of().eq("--version") { return information(program, false) }
+    }
+    run_as(move program, args)
+}
+
+/// Does all that a call of diff does, under the name `program`.
+fn run_as(move program: std.bytes.Bytes, args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, std.tasks.Tasks, bdiff.edit.Memory } {
+    let r = match prepare(move program, args, true) { .Ok(x) => x, .Err(code) => return code }
+    // for a file that gets shorter while it is compared, or when memory runs out
+    Sys.guard(r.whole)
+    let status = compare_operands(mut r)
+    r.free_patterns()
+    r.out.flush()
+    if r.out.broken != 0 {
+        if r.out.in_copy { complain(r.program, "write failed", "") } else { complain(r.program, "standard output", reason(r.out.broken)) }
+        return 2
+    }
+    status
+}
+
+/// Reads the arguments and the surroundings. `.Err` is the exit code when it ends here. `replaceable` when the
+/// original may take over.
+fn prepare(move program: std.bytes.Bytes, args: Vec<std.bytes.Bytes>, replaceable: bool) -> Result<Run, u8> needs { Sys, std.sys.Env, std.os.Libc } {
     let messages = locale("LC_MESSAGES")
     let order = locale("LC_COLLATE")
     let sure = true
@@ -786,19 +815,16 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, 
         if !begins(messages, "en") { sure = false }
         if std.os.env_bytes("LANGUAGE") is .Some(l) { if l.len() > 0 && !begins(l, "en") { sure = false } }
     }
-    let program = std.os.argv0_bytes() ?? std.bytes.Bytes.from_vec(std.bytes.of_str("diff"))
-    if args.len() == 1 {
-        if args[0].view_of().eq("--help") { return information(program, true) }
-        if args[0].view_of().eq("--version") { return information(program, false) }
-    }
     let whole = std.bytes.Bytes.new()
-    push_arg(mut whole, program)
-    for a in args { push_arg(mut whole, a) }
+    if replaceable {
+        push_arg(mut whole, program)
+        for a in args { push_arg(mut whole, a) }
+    }
     if std.os.env_bytes("POSIXLY_CORRECT") is .Some(_) {
-        return unsupported(program, whole, "POSIXLY_CORRECT is unsupported")
+        return .Err(unsupported(program, whole, "POSIXLY_CORRECT is unsupported"))
     }
     let o = try { read_options(args, is_plain(order))? } catch {
-        Unsure { .. } => return unsupported(program, whole, "invalid or unsupported arguments")
+        Unsure { .. } => return .Err(unsupported(program, whole, "invalid or unsupported arguments"))
     }
     // Keep descriptor zero occupied even if the caller closed it. As in
     // GNU diff, reads of '-' fail, but comparing '-' to itself needs no read.
@@ -806,7 +832,7 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, 
     let closed = try { Sys.fstat(0, mut zero.words)?; false } catch { std.os.Errno { code } => code == 9 }
     if closed {
         try { Sys.open("/dev/full\0", 1)?; () } catch {
-            _ => return unsupported(program, whole, "cannot reserve closed standard input")
+            _ => return .Err(unsupported(program, whole, "cannot reserve closed standard input"))
         }
     }
     if o.color_auto && Sys.isatty(1) == 1 {
@@ -817,7 +843,7 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, 
     let ctype = locale("LC_CTYPE")
     if english && !(order.view_of().eq("en_US.UTF-8") || order.view_of().eq("en_US.utf8") || order.view_of().eq("en_GB.UTF-8")) { sure = false }
     if !is_plain(ctype) && !(ctype.view_of().eq("en_US.UTF-8") || ctype.view_of().eq("en_US.utf8") || ctype.view_of().eq("en_GB.UTF-8")) { sure = false }
-    if !sure && !locale_fails() { return unsupported(program, whole, "unsupported locale") }
+    if !sure && !locale_fails() { return .Err(unsupported(program, whole, "unsupported locale")) }
     if (o.form == .Unified || o.form == .Context) && o.labels.len() < 2 && !o.brief {
         let zone = std.os.env_bytes("TZ") ?? std.bytes.Bytes.new()
         // With no explicit transitions libc may consult local default
@@ -832,7 +858,7 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, 
                     rules += 1
                 }
             }
-            if rules != 2 { return unsupported(program, whole, "summer time requires explicit transition rules") }
+            if rules != 2 { return .Err(unsupported(program, whole, "summer time requires explicit transition rules")) }
         }
     }
     let r = Run { regexes: [], needs_characters: false, o: move o, program: move program, order: if english { .English } else { .Bytes }, settled: false, old_dates: is_c(locale("LC_TIME")), c_letters: is_c(ctype), inside: [], tree: [], whole: move whole, text_a: Text { data: [], len: 0 }, text_b: Text { data: [], len: 0 }, out: Out { bytes: std.bytes.Bytes.new(), broken: 0 } }
@@ -842,7 +868,7 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, 
         let pattern = r.o.patterns[i].view_of()
         if !portable_pattern(pattern) || Sys.compile(mut regex.words, zero_ended(pattern), 8) != 0 {
             r.free_patterns()
-            return unsupported(r.program, r.whole, "invalid or unsupported -I expression")
+            return .Err(unsupported(r.program, r.whole, "invalid or unsupported -I expression"))
         }
         if !r.c_letters {
             // The static libc compares bytes. A literal ASCII match is
@@ -851,16 +877,7 @@ fn run(args: Vec<std.bytes.Bytes>) -> u8 needs { Sys, std.sys.Env, std.os.Libc, 
         }
         r.regexes.push(move regex)
     }
-    // for a file that gets shorter while it is compared, or when memory runs out
-    Sys.guard(r.whole)
-    let status = compare_operands(mut r)
-    r.free_patterns()
-    r.out.flush()
-    if r.out.broken != 0 {
-        if r.out.in_copy { complain(r.program, "write failed", "") } else { complain(r.program, "standard output", reason(r.out.broken)) }
-        return 2
-    }
-    status
+    .Ok(move r)
 }
 
 pub fn main() -> u8 {
