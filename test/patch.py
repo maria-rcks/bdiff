@@ -647,6 +647,25 @@ def conflict(r):
     return {'f': (mine, 0o644)}, [r.choice(['--merge', '--merge', '--merge=diff3']), '-p0'] + r.choice([[], [], ['--verbose'], ['-R'], ['-b'], ['--dry-run'], ['-s'], ['-o', 'O'], ['-DX']]), (b'*** f\n--- f\n' if d.startswith(b'****') else b'--- f\n+++ f\n') + d
 
 
+def apart(r):
+    """For --merge, with both sides edited anywhere, by people who don't know of each other."""
+    words = (b'let', b'x', b'foo', b'return', b'a', b'b', b'call(y)', b'if', b'end', b'{', b'}', b'sum', b'+', b'=', b'1', b'0')
+    line = lambda: b' '.join(r.choice(words) for _ in range(r.randrange(1, 5)))
+    def change(s):
+        s = list(s)
+        for _ in range(r.randrange(1, 4)):
+            i = r.randrange(len(s) + 1); w = r.random(); m = r.choice([1, 1, 1, 2, 3])
+            if w < .35: s[i:i] = [line() for _ in range(m)]
+            elif w < .6: del s[i:i + m]
+            else: s[i:i + m] = [line() for _ in range(r.choice([1, 1, 2, 3]))]
+        return s
+    n = r.randrange(4, 61); w = r.random()
+    old = [b'line %d %s' % (i, line()) for i in range(n)] if w < .5 else [line() for _ in range(n)] if w < .8 else [r.choice((b'a', b'b', b'c', b'd', b'e', b'f', b'g', b'h', b'i', b'j')) for _ in range(n)]
+    old, new, mine = (b''.join(x + b'\n' for x in s) for s in (old, change(old), change(old)))
+    d = body(diff(r, old, new, r.choice([['-u'], ['-u'], ['-u'], ['-U1'], ['-U5'], ['-c']])))
+    return {'f': (mine, 0o644)}, [r.choice(['--merge', '--merge=diff3']), '-p0'], (b'*** f\n--- f\n' if d.startswith(b'****') else b'--- f\n+++ f\n') + d
+
+
 def merges():
     """Every small change against every small text in its place."""
     for old, new in itertools.product(('', 'c', 'cd', 'cde'), ('', 'X', 'XY', 'cX', 'Xc', 'XX')):
@@ -759,7 +778,7 @@ def at_random(job):
     end = time.time() + seconds; count = collections.Counter(); bad = []; i = 0
     while time.time() < end:
         s = seed * 1000003 + i; i += 1; r = random.Random(s)
-        c = (kind,) + (merge(r) if kind == 'merge' else conflict(r) if kind == 'conflict' else script(r) if kind == 'ed' else one(r, kind)); a, b = both(c); count['cases'] += 1
+        c = (kind,) + (merge(r) if kind == 'merge' else conflict(r) if kind == 'conflict' else apart(r) if kind == 'apart' else script(r) if kind == 'ed' else one(r, kind)); a, b = both(c); count['cases'] += 1
         if a[0] == b[0] == 2 and '-o' in c[2]: a[3].pop('O', 0); b[3].pop('O', 0)  # GNU empties it first
         if b'certain enough for --merge' in b[2]: count['refused' if refused(c, b) else 'TOUCHED'] += 1; continue
         if a == b: continue
@@ -840,10 +859,10 @@ def main():
         bad += taken + wrong + late + full_disk()
         if seconds > 0:
             print('seed', seed)
-            for kind, count, worst in pool.map(at_random, [(seed, seconds, k) for k in ('plain', 'multi', 'git', 'broken', 'merge', 'conflict') + (('ed',) if ED else ())]):
+            for kind, count, worst in pool.map(at_random, [(seed, seconds, k) for k in ('plain', 'multi', 'git', 'broken', 'merge', 'conflict', 'apart') + (('ed',) if ED else ())]):
                 print(f'{kind}:', dict(count))
                 for _, s, c, a, b in worst: show(f'{kind} {s} {c[2]!r:.600}', c[1], a, b)
-                bad += count['TOUCHED'] + (count['differ'] if kind in ('plain', 'merge', 'conflict', 'ed') else 0)
+                bad += count['TOUCHED'] + (count['differ'] if kind in ('plain', 'merge', 'conflict', 'apart', 'ed') else 0)
     sys.exit(bad != 0)
 
 

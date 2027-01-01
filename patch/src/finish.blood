@@ -109,7 +109,10 @@ fn Run.hunks(mut r: Run, mut p: Input, mut h: Header, mut j: Job, b: Body, moves
 /// Applies a hunk that fits, or one whose place is certain. For any other nothing is written.
 /// True when it didn't fit.
 priv fn Run.merge(mut r: Run, mut g: Progress, b: Body, h: Hunk, number: u64) -> bool needs { Os } fails { Stop } {
+    let settled = g.settled
+    g.settled = std.num.max(settled, g.covered)
     let at = g.find(b, h, 0, r.o.loose)
+    g.settled = settled
     if at == 0 || g.is_late(h, at) || g.forced && h.tail() < h.lead() {
         if at == 0 && !r.o.loose && r.settle_hunk(mut g, b, h, number) { return true }
         fail r.t.fatal(std.bytes.of_str("hunk #$number doesn't fit, and its place isn't certain enough for --merge; try without it"))
@@ -139,6 +142,7 @@ priv fn Run.merge(mut r: Run, mut g: Progress, b: Body, h: Hunk, number: u64) ->
     }
     for x in h.new { if x.kind == '+' { g.added += 1 } }
     g.apply(b, h, at, .None)
+    g.covered = std.num.max(g.covered, at + h.old.len().to_i64() - 1)
     false
 }
 

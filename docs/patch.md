@@ -36,7 +36,7 @@ As with GNU patch, binary git diffs are named, skipped, and make the exit code 1
 
 ## Merging
 
-With `--merge`, a hunk that fits is applied as usual. One that doesn't gets the conflict written into the file, or is reported as merged or already applied, when it is clear which part of the file it is about. There are two ways to be sure.
+With `--merge`, a hunk that fits is applied as usual. One that doesn't gets the conflict written into the file, or is reported as merged or already applied, when it is clear which part of the file it is about. There are three ways to be sure.
 
 The lines around its changes are in the file as they are, in one place only, and:
 
@@ -53,7 +53,18 @@ Or lines around the changes were edited too, and:
 
 Then old, new and present lines are merged three ways, and changes of both sides without a common line in between are one conflict.
 
-GNU patch also merges the rest, by looking for the text that is most alike. What it takes among several places depends on sizes and distances in ways that were measured only for these forms. Everything else is refused, and the file stays as it was. That is mostly where more was edited than there are lines around, where a hunk has little around its changes, and where one place could be taken for another. When a change that is there already is followed by one that isn't, in one hunk, GNU patch writes the second in a wrong place, so that is refused as well.
+All other hunks are tried in a third way. Every part of the file that differs from the old lines by 12 lines at most is a place they could mean, and there are several ways to choose: the fewest lost and foreign lines, the fewest when one in the place of another counts once, the nearest to where the hunk should be, the longest. A hunk is merged when:
+
+- all of these come to the same text, or in the middle of a file the place where the hunk should be has fewer lost and foreign lines than any other;
+- no place that is as close gives another text or leaves a choice of which lines are the same, and none that keeps as many lines and is hardly further off;
+- lost and foreign lines are five at most and no more than twice the lines around, or no more than those if it isn't where it should be. At the beginning of a file it is three;
+- where it comes to a conflict, more than half of the old lines are still there, and at the beginning of a file no more are lost and foreign than there are lines around.
+
+A hunk comes behind all lines that the one before it was about. One with fewer lines around it before its changes than behind belongs to the beginning of the file, and the other way round to its end.
+
+GNU patch also merges the rest, by looking for the text that is most alike. What it takes among several places depends on sizes and distances in ways that are only known from measuring. Everything else is refused, and the file stays as it was. That is mostly where more was edited than there are lines around, where a hunk has little around its changes, and where one place could be taken for another. When a change that is there already is followed by one that isn't, in one hunk, GNU patch writes the second in a wrong place, so that is refused as well.
+
+With files of 4 to 60 lines and one to three edits on each side, 6 of 100 merges are refused that GNU patch does without a conflict, and 67 of 100 of those where it writes one.
 
 ## Meant to be different
 
@@ -102,7 +113,7 @@ The last part makes up patches at random. A run of 25 seconds for each kind, wit
 | `--merge`, mostly hunks that fit | 1,324 | 0 | 0 | 692 |
 | `--merge`, with the same places changed on both sides | 1,270 | 0 | 0 | 725 |
 
-For `--merge` alone, 46,000 more merges were made up: 20,774 with the last two kinds, and others where the file and the diff both have several edits. One differed, in a line number of a message.
+For `--merge` alone, 108,668 more merges were made up with the last three kinds and with pieces of real code. Three differed: GNU patch wrote a conflict in two that merge cleanly here, and in one the marks stand two lines apart.
 
 Run it as an ordinary user. As root, or with `unshare -r`, every file can be written, and the cases with read-only files test nothing.
 
