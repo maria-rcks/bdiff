@@ -94,7 +94,7 @@ Of 16,542 made-up merges with files of 3 to 50 lines and one to three edits on e
 
 ## Known differences
 
-Found with random patches. Of 6,115 made with `ed` at hand, 223 end differently, 195 of them among 1,454 damaged ones. By cause:
+Found with random patches. Of 6,115 made with `ed` at hand, 221 end differently, 193 of them among 1,454 damaged ones. By cause:
 
 - Both give up on a damaged patch, with the same files and exit code but other words: 145.
 - After an error GNU patch leaves what `-o` had so far, or an empty file: 31. Here nothing is written.
@@ -105,8 +105,7 @@ Found with random patches. Of 6,115 made with `ed` at hand, 223 end differently,
 - GNU patch fails later than it should and leaves a temporary file or an empty folder: 6.
 - Broken scripts for `ed`, which GNU patch sometimes hands on: 3.
 - `-u` or `-c` with a diff of the other kind: which part is taken for garbage: 1.
-- Others, one of a kind: 6.
-  - Two damaged patches that GNU patch takes and that are refused here.
+- Others, one of a kind: 4.
   - Two damaged patches where only the header of the reject file differs.
   - Hunks out of order: the message names another line for a hunk that failed.
   - A git diff that changes a file and then copies it and another one to the same name, which git doesn't write. GNU patch copies the text from before the change, here it is the one from after it.
